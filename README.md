@@ -32,6 +32,15 @@ vanflick quit
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
 
+## The Dock app
+
+`moon run player:install` builds `VanFlick.app` (the same binary, in a normal app bundle with an icon), copies it to `~/Applications`, links `vanflick` into `~/.local/bin` so the command line and the app are one program, and adds the app to the end of your Dock once.
+
+- Copy a YouTube link (a video, a youtu.be link, a Short, a live stream, or a video inside a playlist), then click VanFlick in the Dock. It plays that video, replacing what was playing.
+- Click it with no YouTube link copied and it shows "Copy a YouTube link, then click VanFlick" and waits, using about 15 MB.
+- VanFlick reads the clipboard only when you click it. It keeps only the video's ID, rebuilds a plain `youtube.com/watch` link from it, and hands that link to yt-dlp. Nothing else from your clipboard is kept or sent anywhere.
+- macOS may ask once whether VanFlick may paste from other apps; allow it so clicks work without asking again.
+
 ## For AI agents and scripts
 
 - Every command prints JSON on stdout and exits with 0 (done), 1 (failed; the JSON says why), 2 (usage) or 3 (the app is not running).

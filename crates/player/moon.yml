@@ -14,5 +14,14 @@ tasks:
     # Release build with build-machine paths remapped out of the binary, then the PII screen on the artifact.
     script: "../../scripts/build.sh"
     options: { cache: false }
+  bundle:
+    # The macOS app bundle around the same binary (signed ad hoc unless CODESIGN_IDENTITY is set), screened.
+    script: "../../scripts/bundle.sh"
+    options: { cache: false }
+  install:
+    # Copy the bundle to ~/Applications, link the command into ~/.local/bin, add it to the Dock once.
+    script: "../../scripts/install-macos.sh"
+    deps: ["~:bundle"]
+    options: { cache: false, runInCI: false }
   check:
-    deps: ["~:fmt", "~:lint", "~:test", "~:build"]
+    deps: ["~:fmt", "~:lint", "~:test", "~:build", "~:bundle"]
