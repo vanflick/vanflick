@@ -16,7 +16,18 @@ export interface Rule {
   allow?: (m: RegExpMatchArray) => boolean;
 }
 
-const PLACEHOLDER_USERS = new Set(["you", "me", "user", "username", "name", "example", "shared", "runner", "someone"]);
+const PLACEHOLDER_USERS = new Set([
+  "you",
+  "me",
+  "user",
+  "username",
+  "name",
+  "example",
+  "shared",
+  "runner",
+  "someone",
+  "localhost",
+]);
 
 const isPublicIp = (ip: string): boolean => {
   const o = ip.split(".").map(Number);
