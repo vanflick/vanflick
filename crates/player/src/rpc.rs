@@ -91,6 +91,26 @@ pub fn schema() -> Value {
                 "videos": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url", "published"], "properties": {
                     "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": "string"}, "channel_id": {"type": "string"},
                     "published": {"type": "string", "description": "RFC 3339"}, "url": {"type": "string"}}}}}}},
+            {"name": "history", "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Refused while a video plays.",
+             "cli": "history [--limit <n>] [--show]",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "show": {"type": "boolean", "default": false}}},
+             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "history"}, "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
+                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
+                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
+                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
+                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}}, "extractor_ms": {"type": "integer"}}}},
+            {"name": "watch_later", "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Refused while a video plays.",
+             "cli": "watch-later [--limit <n>] [--show]",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "show": {"type": "boolean", "default": false}}},
+             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "watch_later"}, "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
+                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
+                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
+                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
+                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}}, "extractor_ms": {"type": "integer"}}}},
             {"name": "pause", "summary": "Pause.", "cli": "pause", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "resume", "summary": "Resume (from the start after the end).", "cli": "resume", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "toggle", "summary": "Pause when playing, otherwise resume.", "cli": "toggle", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
@@ -117,6 +137,7 @@ pub fn schema() -> Value {
             {"name": "config", "summary": "The settings folder and the effective settings with where each value came from.", "cli": "config path | config show [--origin]"},
             {"name": "add", "summary": "Add one entry to the settings folder as a new file.", "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit] | add channel --url <channel address, @handle or channel id> [--title <t>] [--note <n>] [--no-commit]"},
             {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark | list channel"},
+            {"name": "signin", "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket.", "cli": "signin set | signin status | signin remove"},
             {"name": "mcp", "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host).", "cli": "mcp"},
             {"name": "version", "summary": "Version and build facts.", "cli": "version"}
         ],

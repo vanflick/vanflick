@@ -14,7 +14,7 @@ VanFlick works with no settings at all: its defaults are built in, and updating 
 - **See what is in effect and where each value came from:** `vanflick config show --origin`.
 - **Add an entry without editing a file:** `vanflick add bookmark --title "Big Buck Bunny" --url "https://www.youtube.com/watch?v=aqz-KE-bpKQ"` writes one new file in `bookmarks.d/`, and commits it when the folder is a git repository. AI agents should only ever add entries this way ([examples/settings/AGENTS.md](examples/settings/AGENTS.md)).
 - **Several computers:** make the folder a private git repository and clone it on each computer (the `.local.toml` files stay on their computer if you list them in that repository's `.gitignore`), or keep the folder in a cloud drive and point `--config-dir` at it. Never keep your settings in a fork of this public repository.
-- **Never in the folder:** cookies, passwords or tokens. Sign-in, when it arrives, keeps your YouTube cookie in the macOS Keychain.
+- **Never in the folder:** cookies, passwords or tokens. Sign-in keeps your YouTube cookie in the macOS Keychain.
 
 ## Playing a video
 
@@ -52,6 +52,18 @@ vanflick feed --show             # also list them in the window
 ```
 
 `add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them under the search field.
+
+## Signing in (history and Watch Later)
+
+> **YouTube may restrict or suspend an account used this way.** Signing in hands your account's cookie to yt-dlp, a third-party client that YouTube does not authorise, and yt-dlp warns that accounts used with it can be banned. Use an account you can afford to lose, or do not sign in. Everything else in VanFlick works without an account.
+
+Sign-in is off by default. To turn it on:
+
+1. In a browser where you are signed in to YouTube, export your youtube.com cookies in the cookies.txt format (or copy the `Cookie` request header from the developer tools).
+2. `vanflick signin set`, paste them, then press Control-D. They go straight into your macOS login Keychain; VanFlick never writes them to a file or a log, never prints them, and never sends them over its socket or MCP.
+3. Add `signin.enabled = true` to your settings (`[signin]` then `enabled = true`).
+
+Then `vanflick history` and `vanflick watch-later` list those videos (also `--show`, the window's menu, and the socket and MCP methods `history` and `watch_later`), and every video you play goes into your YouTube history. Like search, they run yt-dlp only while no video plays. The cookie reaches yt-dlp over a private socket for each run (`--cookies /dev/fd/3`), not through a file. `vanflick signin status` says whether one is stored; `vanflick signin remove` deletes it. After a rebuild, macOS may ask once whether the new binary may read it.
 
 ## The Dock app
 
@@ -95,7 +107,7 @@ GStreamer is linked dynamically from your own installation (LGPL) and is not shi
 
 ## Using YouTube
 
-VanFlick is an independent project, not made or endorsed by YouTube or Google. Watching through a third-party client is not something YouTube's terms authorise, and signing in with an account may put that account at risk (yt-dlp warns about this too). Sign-in will stay off unless you turn it on.
+VanFlick is an independent project, not made or endorsed by YouTube or Google. Watching through a third-party client is not something YouTube's terms authorise, and **signing in with an account may get that account restricted or suspended** (yt-dlp warns about this too). Sign-in stays off unless you turn it on (see "Signing in" above).
 
 ## Licence
 

@@ -3,7 +3,10 @@
 use crate::settings::Extractor as ExtractorSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -60,6 +63,8 @@ pub struct Request<'a> {
     /// Codec names in preference order (vp9, h264, av1), already filtered to what this Mac decodes in hardware.
     pub codecs: &'a [String],
     pub max_height: u32,
+    /// Sign-in cookies (cookies.txt text) when sign-in is on.
+    pub cookies: Option<&'a str>,
 }
 
 pub trait Extractor {
@@ -108,10 +113,29 @@ pub struct Run {
 
 impl YtDlp<'_> {
     /// Run the extractor once with `args` (the settings' extra arguments come after them), wait for it within the time
-    /// limit, and parse its JSON. `cancel` stops it early (a video started playing).
-    pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>) -> Result<Run, String> {
+    /// limit, and parse its JSON. `cancel` stops it early (a video started playing). `cookies` (sign-in) reach it over
+    /// one end of a socket pair as its descriptor 3 (`--cookies /dev/fd/3`), never through a file; what it writes back
+    /// there when it exits is read and dropped.
+    pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>, cookies: Option<&str>) -> Result<Run, String> {
         let t0 = Instant::now();
         let mut cmd = Command::new(&self.0.command);
+        let pair = match cookies {
+            Some(_) => Some(UnixStream::pair().map_err(|e| format!("socket pair: {e}"))?),
+            None => None,
+        };
+        if let Some((_, theirs)) = &pair {
+            let fd = theirs.as_raw_fd();
+            cmd.arg("--cookies").arg("/dev/fd/3");
+            // SAFETY: only async-signal-safe calls between fork and exec.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::dup2(fd, 3) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         cmd.args(args)
             .args(&self.0.args)
             .stdin(Stdio::null())
@@ -121,6 +145,23 @@ impl YtDlp<'_> {
             .spawn()
             .map_err(|e| format!("could not start the extractor ({}): {e}", self.0.command))?;
         let pid = child.id() as i32;
+        let cookie_t = match (pair, cookies) {
+            (Some((mut ours, theirs)), Some(text)) => {
+                drop(theirs); // the child holds its own copy as descriptor 3
+                let text = text.to_string();
+                Some(std::thread::spawn(move || {
+                    let _ = ours.write_all(text.as_bytes());
+                    let mut text = text;
+                    // SAFETY: zero bytes are valid UTF-8; the string is dropped right after.
+                    unsafe { text.as_bytes_mut().fill(0) };
+                    let _ = ours.shutdown(std::net::Shutdown::Write);
+                    let mut sink = [0u8; 4096];
+                    while ours.read(&mut sink).is_ok_and(|n| n > 0) {}
+                    sink.fill(0);
+                }))
+            }
+            _ => None,
+        };
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let out_t = std::thread::spawn(move || {
             let mut s = Vec::new();
@@ -156,6 +197,9 @@ impl YtDlp<'_> {
         };
         let out = out_t.join().unwrap_or_default();
         let err = err_t.join().unwrap_or_default();
+        if let Some(t) = cookie_t {
+            let _ = t.join();
+        }
         if !status.success() {
             let tail: String = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no message").to_string();
             return Err(format!("the extractor failed ({status}): {tail}"));
@@ -175,7 +219,7 @@ impl YtDlp<'_> {
             return Err("search needs a query".into());
         }
         let term = format!("ytsearch{}:{q}", limit.clamp(1, MAX_RESULTS));
-        let mut run = self.run(&["--no-warnings", "--flat-playlist", "-J", "--", &term], cancel)?;
+        let mut run = self.run(&["--no-warnings", "--flat-playlist", "-J", "--", &term], cancel, None)?;
         let results = parse_search(&run.json);
         run.json = Value::Null;
         Ok((results, run))
@@ -183,6 +227,25 @@ impl YtDlp<'_> {
 }
 
 pub const MAX_RESULTS: u32 = 50;
+
+impl YtDlp<'_> {
+    /// The videos of an account list (history, Watch Later) with the sign-in cookies, newest first, at most `limit`.
+    pub fn account_list(
+        &self,
+        url: &str,
+        limit: u32,
+        cookies: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(Vec<SearchResult>, Run), String> {
+        check_url(url)?;
+        let items = format!("1:{}", limit.clamp(1, MAX_RESULTS));
+        let args = ["--no-warnings", "--flat-playlist", "-J", "--playlist-items", &items, "--", url];
+        let mut run = self.run(&args, cancel, Some(cookies))?;
+        let results = parse_search(&run.json);
+        run.json = Value::Null;
+        Ok((results, run))
+    }
+}
 
 /// One search result.
 #[derive(Debug, Clone, Serialize)]
@@ -228,7 +291,12 @@ impl Extractor for YtDlp<'_> {
     fn resolve(&self, req: &Request) -> Result<Resolved, String> {
         check_url(req.url)?;
         let selector = format_selector(req.codecs, req.max_height);
-        let run = self.run(&["--no-warnings", "--no-playlist", "-J", "-f", &selector, "--", req.url], None)?;
+        let mut args = vec!["--no-warnings", "--no-playlist", "-J", "-f", &selector];
+        if req.cookies.is_some() {
+            args.push("--mark-watched"); // signed in: the view goes into the account's history
+        }
+        args.extend(["--", req.url]);
+        let run = self.run(&args, None, req.cookies)?;
         let mut r = parse(&run.json)?;
         r.extractor_ms = run.ms;
         r.extractor_peak_mb = run.peak_mb;
