@@ -1,0 +1,8 @@
+{
+  "name": "@vanflick/checks",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "vf-checks": "src/cli.ts"
+  }
+}

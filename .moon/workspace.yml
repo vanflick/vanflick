@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/workspace.json
+# Explicit project map: one project per directory.
+projects:
+  repo: "."
+  checks: "packages/checks"
+
+vcs:
+  client: "git"
+  defaultBranch: "main"

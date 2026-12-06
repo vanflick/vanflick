@@ -1,0 +1,7 @@
+# The only place the visible name lives. System identifiers stay neutral so the name can change later.
+display_name = "VanFlick"
+# The command people type. Must match [[bin]] name in crates/player/Cargo.toml (checked by `moon run checks:brand`).
+command = "vanflick"
+# Neutral identifiers: never derived from the display name.
+bundle_id = "com.vanjobber.player"
+config_dir = "vanjobber-player"

@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+# Repository-wide tasks: hook wiring and the privacy gates over the whole tree.
+layer: "configuration"
+language: "bash"
+tags: ["layer/repo"]
+
+fileGroups:
+  everything: ["**/*"]
+
+tasks:
+  hooks:
+    script: "scripts/install-hooks.sh"
+    options: { cache: false }
+  tracked:
+    script: "bun packages/checks/src/cli.ts tracked"
+    options: { cache: false }
+  pii:
+    script: "bun packages/checks/src/cli.ts pii tracked"
+    options: { cache: false }
+  brand:
+    script: "bun packages/checks/src/cli.ts brand"
+    options: { cache: false }
+  check:
+    deps: ["~:tracked", "~:pii", "~:brand"]
