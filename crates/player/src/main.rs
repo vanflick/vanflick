@@ -7,6 +7,7 @@ mod extractor;
 mod ffi;
 mod link;
 mod mcp;
+mod player;
 mod rpc;
 mod settings;
 
@@ -124,7 +125,7 @@ fn dock_launch(g: &Global) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match load_settings(g) {
-        Ok(l) => match app::run(l.settings, g.socket.clone(), true, true) {
+        Ok(l) => match app::run(l.settings, g.socket.clone(), g.config_dir.clone(), true, true) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(1, e),
         },
@@ -244,7 +245,18 @@ fn main() -> ExitCode {
                 Ok(l) => l,
                 Err(e) => return fail(1, e),
             };
-            match app::run(loaded.settings, g.socket.clone(), bundled(), false) {
+            match app::run(loaded.settings, g.socket.clone(), g.config_dir.clone(), bundled(), false) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(1, e),
+            }
+        }
+        "player" => {
+            let show_errors = take_flag(&mut args, "--show-errors");
+            let loaded = match load_settings(&g) {
+                Ok(l) => l,
+                Err(e) => return fail(1, e),
+            };
+            match player::run(loaded.settings, g.socket.clone(), show_errors) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => fail(1, e),
             }
@@ -265,7 +277,7 @@ fn main() -> ExitCode {
                 Ok(l) => l,
                 Err(e) => return fail(1, e),
             };
-            let codecs = app::codec_order(&l.settings, codec.as_deref());
+            let codecs = player::codec_order(&l.settings, codec.as_deref());
             use extractor::Extractor;
             match extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
                 url,
@@ -284,8 +296,8 @@ fn main() -> ExitCode {
                 Ok(l) => l,
                 Err(e) => return fail(1, e),
             };
-            let hw: BTreeMap<&str, bool> = ["vp9", "h264", "av1"].into_iter().map(|c| (c, app::hw_supported(c))).collect();
-            out(&json!({"hardware_decode": hw, "auto_order": app::codec_order(&l.settings, None)}));
+            let hw: BTreeMap<&str, bool> = ["vp9", "h264", "av1"].into_iter().map(|c| (c, player::hw_supported(c))).collect();
+            out(&json!({"hardware_decode": hw, "auto_order": player::codec_order(&l.settings, None)}));
             ExitCode::SUCCESS
         }
         "config" => {

@@ -1,26 +1,34 @@
-//! The GUI host: AppKit on the main thread, the control socket on its own threads, one playback session at a time.
-use crate::engine::{Options, Session};
-use crate::extractor::{Extractor, Request, Resolved, YtDlp};
+//! The app: the control socket, the Dock behaviour and the player process. AppKit runs on the main thread (for the Dock
+//! icon and the short hint window); the socket runs on its own threads.
+//!
+//! Playback runs in a separate player process (player.rs, the same binary), started for a video and ended when the
+//! video stops or its window closes. A process gives back everything it held when it exits, which GStreamer cannot do
+//! in place: its plugins, type system and caches stay for the life of a process, and the memory a video leaves behind is
+//! too fragmented for malloc to return. So the app itself never loads GStreamer and stays at its idle footprint between
+//! videos (docs/memory.md).
 use crate::settings::Settings;
-use crate::{brand, ffi, link, rpc};
+use crate::{brand, ffi, link, player, rpc};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+struct Player {
+    child: Child,
+    /// Held open for the player's life: when the app goes away, the player sees end of input and exits.
+    _stdin: ChildStdin,
+    socket: PathBuf,
+}
 
 struct Ctl {
-    settings: Settings,
-    session: Option<Session>,
-    resolved: Option<Resolved>,
-    url: Option<String>,
-    resolving: bool,
-    generation: u64,
+    player: Option<Player>,
+    /// Why the last player ended, when it did not end because it was asked to.
     error: Option<String>,
     volume: f64,
     mute: bool,
     socket: PathBuf,
+    config_dir: PathBuf,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -30,156 +38,129 @@ fn ctl() -> &'static Arc<Mutex<Ctl>> {
     CTL.get().expect("controller initialised")
 }
 
-/// Codecs to ask for: the requested one, or (auto) the settings order filtered to what this Mac decodes in hardware.
-pub fn codec_order(settings: &Settings, requested: Option<&str>) -> Vec<String> {
-    match requested {
-        Some(c) if c != "auto" => vec![c.to_string()],
-        _ => {
-            let hw: Vec<String> = settings.player.codecs.iter().filter(|c| hw_supported(c)).cloned().collect();
-            if hw.is_empty() { settings.player.codecs.clone() } else { hw }
-        }
-    }
+fn player_call(p: &Player, method: &str, params: Value) -> Result<Value, String> {
+    rpc::call(&p.socket, method, params, Duration::from_secs(10))
+        .map_err(|e| e.unwrap_or_else(|| "the player process is not answering".into()))
 }
 
-pub fn hw_supported(codec: &str) -> bool {
-    match codec {
-        "vp9" => ffi::hw_decode_supported(b"vp09"),
-        "av1" => ffi::hw_decode_supported(b"av01"),
-        "h264" => ffi::hw_decode_supported(b"avc1"),
-        _ => false,
-    }
-}
-
-fn memory() -> Value {
-    match ffi::footprint(std::process::id() as i32) {
-        Some((now, peak)) => json!({"footprint_mb": mb(now), "peak_mb": mb(peak)}),
-        None => json!({}),
-    }
-}
-fn mb(b: u64) -> f64 {
-    (b as f64 / 1_048_576.0 * 10.0).round() / 10.0
-}
-
+/// The app's status: the player's own when a video is loaded, with the app's pid and both processes' memory.
 fn status_of(c: &Ctl) -> Value {
-    let mut v = json!({
-        "state": "idle", "error": c.error, "url": c.url, "title": null, "video_id": null,
-        "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
-        "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
-        "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
-    });
-    if let Some(r) = &c.resolved {
-        v["title"] = json!(r.title);
-        v["video_id"] = json!(r.id);
-        v["duration_s"] = json!(r.duration_s);
-        v["stream"] = json!({
-            "vcodec": r.vcodec, "video_format": r.video_format, "audio_format": r.audio_format,
-            "width": r.width, "height": r.height, "fps": r.fps,
-            "extractor_ms": r.extractor_ms, "extractor_peak_mb": r.extractor_peak_mb.map(|m| (m * 10.0).round() / 10.0),
-        });
+    let idle = || {
+        json!({
+            "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
+            "video_id": null, "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
+            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
+            "window_id": null, "window_on_screen": false,
+        })
+    };
+    let mut v = match &c.player {
+        Some(p) => player_call(p, "status", json!({})).unwrap_or_else(|_| {
+            let mut v = idle();
+            v["state"] = json!("resolving"); // still starting
+            v
+        }),
+        None => idle(),
+    };
+    let mut memory = player::memory();
+    if let Some(p) = &c.player {
+        v["player_pid"] = json!(p.child.id());
+        memory["player"] = v.get("memory").cloned().unwrap_or(Value::Null);
     }
-    if c.resolving {
-        v["state"] = json!("resolving");
-    } else if let Some(s) = &c.session {
-        let snap = s.snapshot();
-        let (vol, mute) = s.volume();
-        v["state"] = json!(snap.state);
-        if snap.error.is_some() {
-            v["error"] = json!(snap.error);
-        }
-        v["position_s"] = json!(snap.position_s.map(|p| (p * 1000.0).round() / 1000.0));
-        if snap.duration_s.is_some() {
-            v["duration_s"] = json!(snap.duration_s);
-        }
-        v["buffering"] = json!(s.is_buffering());
-        v["hardware_decoder"] = json!(snap.hardware_decoder);
-        v["decoders"] = json!(snap.decoders);
-        v["frames"] = json!(snap.frames);
-        v["volume"] = json!(vol);
-        v["muted"] = json!(mute);
-    } else if c.error.is_some() {
-        v["state"] = json!("error");
-    }
+    v["memory"] = memory;
+    v["pid"] = json!(std::process::id());
     v
 }
 
+/// Ask the player to stop and wait until its process is gone (it is killed if it does not exit within 3 s).
 fn stop_locked(c: &mut Ctl) {
-    c.generation += 1;
-    c.resolving = false;
-    if let Some(s) = c.session.take() {
-        drop(s); // stops the pipeline and joins its threads
+    let Some(mut p) = c.player.take() else { return };
+    let _ = rpc::call(&p.socket, "stop", json!({}), Duration::from_secs(2));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(3) {
+        if p.child.try_wait().ok().flatten().is_some() {
+            let _ = std::fs::remove_file(&p.socket);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
+    let _ = p.child.kill();
+    let _ = p.child.wait();
+    let _ = std::fs::remove_file(&p.socket);
+}
+
+/// Start a player process on a private socket next to the app's and wait until it answers.
+fn start_player(c: &Ctl) -> Result<Player, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let socket = c.socket.with_extension("player.sock");
+    let _ = std::fs::remove_file(&socket);
+    let mut cmd = Command::new(exe);
+    cmd.arg("player")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--config-dir")
+        .arg(&c.config_dir);
+    if LAUNCH.get().is_some_and(|l| l.0) {
+        cmd.arg("--show-errors");
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the player: {e}"))?;
+    let stdin = child.stdin.take().ok_or("no pipe to the player")?;
+    let mut p = Player {
+        child,
+        _stdin: stdin,
+        socket,
+    };
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(15) {
+        if rpc::call(&p.socket, "status", json!({}), Duration::from_secs(2)).is_ok() {
+            return Ok(p);
+        }
+        if let Ok(Some(s)) = p.child.try_wait() {
+            return Err(format!("the player did not start ({s})"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = p.child.kill();
+    let _ = p.child.wait();
+    Err("the player did not start in time".into())
 }
 
 fn play(params: &Value) -> Result<Value, String> {
-    let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?.to_string();
-    crate::extractor::check_url(&url)?;
-    let codec = params.get("codec").and_then(Value::as_str).map(str::to_string);
-    if let Some(c) = &codec
-        && !["auto", "vp9", "h264", "av1"].contains(&c.as_str())
+    let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?;
+    crate::extractor::check_url(url)?;
+    if let Some(c) = params.get("codec").and_then(Value::as_str)
+        && !["auto", "vp9", "h264", "av1"].contains(&c)
     {
         return Err(format!("unknown codec {c}"));
     }
-    let start_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
-    let gen_now;
-    let (settings, mute) = {
-        let mut c = ctl().lock().unwrap();
+    let mut c = ctl().lock().unwrap();
+    if let Some(m) = params.get("mute").and_then(Value::as_bool) {
+        c.mute = m;
+    }
+    c.error = None;
+    // One player per video: a new video replaces the old one in the same player process, so its window stays.
+    if c.player.as_mut().is_some_and(|p| p.child.try_wait().ok().flatten().is_some()) {
         stop_locked(&mut c);
-        if let Some(m) = params.get("mute").and_then(Value::as_bool) {
-            c.mute = m;
-        }
-        c.resolving = true;
-        c.error = None;
-        c.resolved = None;
-        c.url = Some(url.clone());
-        gen_now = c.generation;
-        (c.settings.clone(), c.mute)
-    };
-    std::thread::spawn(move || {
-        let codecs = codec_order(&settings, codec.as_deref());
-        let res = YtDlp(&settings.extractor).resolve(&Request {
-            url: &url,
-            codecs: &codecs,
-            max_height: settings.player.max_height,
-        });
-        let mut c = ctl().lock().unwrap();
-        if c.generation != gen_now {
-            return; // replaced or stopped while resolving
-        }
-        c.resolving = false;
-        match res {
-            Err(e) => {
-                if LAUNCH.get().is_some_and(|l| l.0) || ffi::window_visible() {
-                    ffi::window_message("This video could not be played.");
-                    ffi::window_show(brand::DISPLAY_NAME);
-                }
-                c.error = Some(e)
-            }
-            Ok(r) => {
-                let o = Options {
-                    volume: c.volume,
-                    mute,
-                    lookahead_ms: settings.player.lookahead_ms,
-                    start_s,
-                };
-                match Session::start(&r, &o) {
-                    Ok(s) => {
-                        ffi::window_message("");
-                        ffi::window_show(&format!("{} — {}", r.title, brand::DISPLAY_NAME));
-                        c.session = Some(s);
-                    }
-                    Err(e) => c.error = Some(e),
-                }
-                c.resolved = Some(r);
-            }
-        }
-    });
-    Ok(status_of(&ctl().lock().unwrap()))
+    }
+    if c.player.is_none() {
+        let p = start_player(&c)?;
+        c.player = Some(p);
+    }
+    let mut fwd = params.clone();
+    fwd["mute"] = json!(c.mute);
+    let p = c.player.as_ref().expect("player started");
+    player_call(p, "volume", json!({"volume": c.volume, "mute": c.mute}))?;
+    player_call(p, "play", fwd)?;
+    ffi::window_hide(); // the hint, if it was showing
+    Ok(status_of(&c))
 }
 
-fn with_session(f: impl FnOnce(&Session) -> Result<(), String>) -> Result<Value, String> {
+fn forward(method: &str, params: &Value) -> Result<Value, String> {
     let c = ctl().lock().unwrap();
-    let s = c.session.as_ref().ok_or("nothing is playing")?;
-    f(s)?;
+    let p = c.player.as_ref().ok_or("nothing is playing")?;
+    player_call(p, method, params.clone())?;
     Ok(status_of(&c))
 }
 
@@ -196,41 +177,31 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     let fail = |e: String| (-32000, e);
     match method {
         "play" => play(params).map_err(fail),
-        "pause" => with_session(|s| s.pause()).map_err(fail),
-        "resume" => with_session(|s| s.resume()).map_err(fail),
-        "toggle" => with_session(|s| if s.is_playing() { s.pause() } else { s.resume() }).map_err(fail),
+        "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
             let pos = params.get("position_s").and_then(Value::as_f64);
             let delta = params.get("delta_s").and_then(Value::as_f64);
             if pos.is_none() == delta.is_none() {
                 return Err((-32602, "seek needs exactly one of position_s or delta_s".into()));
             }
-            with_session(|s| {
-                let target = pos.unwrap_or_else(|| s.position().unwrap_or(0.0) + delta.unwrap_or(0.0));
-                s.seek(target).map(|_| ())
-            })
-            .map_err(fail)
+            forward(method, params).map_err(fail)
         }
         "volume" => {
-            let vol = params.get("volume").and_then(Value::as_f64);
-            let mute = params.get("mute").and_then(Value::as_bool);
             let mut c = ctl().lock().unwrap();
-            if let Some(v) = vol {
+            if let Some(v) = params.get("volume").and_then(Value::as_f64) {
                 c.volume = v.clamp(0.0, 1.0);
             }
-            if let Some(m) = mute {
+            if let Some(m) = params.get("mute").and_then(Value::as_bool) {
                 c.mute = m;
             }
-            if let Some(s) = &c.session {
-                s.set_volume(vol, mute);
+            if let Some(p) = &c.player {
+                player_call(p, "volume", params.clone()).map_err(fail)?;
             }
             Ok(status_of(&c))
         }
         "stop" => {
             let mut c = ctl().lock().unwrap();
             stop_locked(&mut c);
-            c.resolved = None;
-            c.url = None;
             c.error = None;
             Ok(status_of(&c))
         }
@@ -238,7 +209,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "schema" => Ok(rpc::schema()),
         "quit" => {
             std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(100)); // let the answer go out first
+                std::thread::sleep(Duration::from_millis(100)); // let the answer go out first
                 quit();
             });
             Ok(json!({"quitting": true}))
@@ -247,46 +218,27 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     }
 }
 
-fn serve_conn(stream: UnixStream) {
-    let mut w = match stream.try_clone() {
-        Ok(w) => w,
-        Err(_) => return,
-    };
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let resp = match serde_json::from_str::<Value>(&line) {
-            Err(e) => rpc::err(&Value::Null, -32700, e.to_string()),
-            Ok(req) => {
-                let id = req.get("id").cloned().unwrap_or(Value::Null);
-                match req.get("method").and_then(Value::as_str) {
-                    None => rpc::err(&id, -32600, "no method"),
-                    Some(m) => {
-                        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-                        match handle(m, &params) {
-                            Ok(r) => rpc::ok(&id, r),
-                            Err((code, msg)) => rpc::err(&id, code, msg),
-                        }
-                    }
-                }
+/// Notice a player that ended by itself: its window was closed (a normal stop), Q was pressed (quit the app too), or it
+/// failed (kept as the error until the next play or stop).
+fn watch_player() {
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let mut c = ctl().lock().unwrap();
+        let Some(p) = c.player.as_mut() else { continue };
+        let Ok(Some(status)) = p.child.try_wait() else { continue };
+        let socket = p.socket.clone();
+        c.player = None;
+        let _ = std::fs::remove_file(&socket);
+        match status.code() {
+            Some(0) => {}
+            Some(player::EXIT_QUIT) => {
+                drop(c);
+                quit();
+                return;
             }
-        };
-        if writeln!(w, "{resp}").is_err() {
-            break;
+            _ => c.error = Some(format!("the player process ended unexpectedly ({status})")),
         }
     }
-}
-
-fn bind(sock: &Path) -> Result<UnixListener, String> {
-    if UnixStream::connect(sock).is_ok() {
-        return Err(format!("the app is already running (socket {})", sock.display()));
-    }
-    let _ = std::fs::remove_file(sock);
-    let l = UnixListener::bind(sock).map_err(|e| format!("cannot listen on {}: {e}", sock.display()))?;
-    std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    Ok(l)
 }
 
 /// The message shown when the app is clicked without a YouTube link on the clipboard.
@@ -295,7 +247,7 @@ pub fn copy_hint() -> String {
 }
 
 /// The Dock behaviour: play the YouTube link on the clipboard, replacing what plays; otherwise show a short hint when
-/// idle, or just bring the window forward when something is playing. Only the rebuilt link leaves the app.
+/// idle, or just bring the video window forward when something is playing. Only the rebuilt link leaves the app.
 fn clipboard_action() {
     match ffi::clipboard_text().and_then(|t| link::canonical(&t)) {
         Some(url) => {
@@ -303,40 +255,27 @@ fn clipboard_action() {
             let _ = handle("play", &json!({"url": url, "start_s": start}));
         }
         None => {
-            let busy = {
-                let c = ctl().lock().unwrap();
-                c.session.is_some() || c.resolving
-            };
-            if !busy {
-                ffi::window_message(&copy_hint());
-                ffi::window_show(brand::DISPLAY_NAME);
-            } else {
-                ffi::window_show("");
+            let c = ctl().lock().unwrap();
+            match &c.player {
+                Some(p) => {
+                    ffi::yield_activation(p.child.id());
+                    let _ = player_call(p, "show", json!({}));
+                }
+                None => {
+                    ffi::window_message(&copy_hint());
+                    ffi::window_show(brand::DISPLAY_NAME);
+                }
             }
         }
     }
 }
 
-extern "C" fn on_window_event(event: i32, value: f64) {
-    std::thread::spawn(move || {
-        let _ = match event {
-            ffi::EV_CLOSE => handle("stop", &json!({})),
-            ffi::EV_TOGGLE => handle("toggle", &json!({})),
-            ffi::EV_SEEK_BY => handle("seek", &json!({"delta_s": value})),
-            ffi::EV_QUIT => {
-                quit();
-                Ok(Value::Null)
-            }
-            ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => {
-                clipboard_action();
-                Ok(Value::Null)
-            }
-            ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => {
-                clipboard_action();
-                Ok(Value::Null)
-            }
-            _ => Ok(Value::Null),
-        };
+extern "C" fn on_window_event(event: i32, _value: f64) {
+    std::thread::spawn(move || match event {
+        ffi::EV_QUIT => quit(),
+        ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => clipboard_action(),
+        ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => clipboard_action(),
+        _ => {} // the app's own window only shows the hint; closing it changes nothing
     });
 }
 
@@ -344,31 +283,27 @@ extern "C" fn on_window_event(event: i32, value: f64) {
 ///
 /// `bundled`: the binary runs from inside an app bundle, so a click on its Dock icon plays the copied link.
 /// `dock_launch`: it was started with no command (from Finder or the Dock), so it reads the clipboard at launch too.
-pub fn run(settings: Settings, sock: PathBuf, bundled: bool, dock_launch: bool) -> Result<(), String> {
-    let listener = bind(&sock)?;
+pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool, dock_launch: bool) -> Result<(), String> {
+    let listener = player::bind(&sock)?;
     let _ = LAUNCH.set((bundled, dock_launch));
-    gstreamer::init().map_err(|e| format!("GStreamer: {e}"))?;
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
-        settings,
-        session: None,
-        resolved: None,
-        url: None,
-        resolving: false,
-        generation: 0,
+        player: None,
         error: None,
         volume,
         mute,
         socket: sock.clone(),
+        config_dir,
     })));
-    ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event);
+    ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {
-            std::thread::spawn(move || serve_conn(s));
+            std::thread::spawn(move || player::serve_conn(s, handle));
         }
     });
+    std::thread::spawn(watch_player);
     ffi::app_run();
     let _ = std::fs::remove_file(&sock);
     Ok(())

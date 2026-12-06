@@ -205,11 +205,8 @@ impl Session {
             }));
         }
 
-        ffi::presenter_clear();
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|e| format!("could not start playback: {e}"))?;
-        Ok(Session {
+        ffi::presenter_prepare();
+        let session = Session {
             pipeline,
             state,
             playing,
@@ -220,7 +217,13 @@ impl Session {
             counters,
             decoders,
             threads,
-        })
+        };
+        // On failure the session is dropped here, which releases the presenter and the pipeline again.
+        session
+            .pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|e| format!("could not start playback: {e}"))?;
+        Ok(session)
     }
 
     pub fn pause(&self) -> Result<(), String> {
@@ -322,13 +325,16 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// The pipeline goes to NULL (the decoder session, network connections and stream buffers go with it), its threads
+    /// end, and the presenter releases the layer, its frames and its clock, so the next video starts from a clean state.
+    /// Memory GStreamer keeps for the life of a process is given back when the player process exits (app.rs).
     fn drop(&mut self) {
         self.stopping.store(true, Relaxed);
         let _ = self.pipeline.set_state(gst::State::Null);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
-        ffi::presenter_clear();
+        ffi::presenter_release();
     }
 }
 

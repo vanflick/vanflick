@@ -20,6 +20,7 @@ static CMVideoFormatDescriptionRef fmt;
 static vf_event_fn on_event;
 static BOOL shown_once;
 static NSTextField *message;
+static NSView *content;
 static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
 
 @interface VFView : NSView
@@ -64,19 +65,21 @@ static void on_main(dispatch_block_t b) {
   else dispatch_async(dispatch_get_main_queue(), b);
 }
 
-static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters
+static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
+  if (!renderer) return;
   [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
-    if (!pm) return;
+    if (!pm || !renderer) return;  // released while the answer was on its way
     atomic_store(&m_total, (long)pm.totalNumberOfFrames);
     atomic_store(&m_dropped, (long)pm.numberOfDroppedFrames);
     atomic_store(&m_optimized, (long)pm.numberOfFramesDisplayedUsingOptimizedCompositing);
   }];
 }
 
-void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler) {
+// accessory: the player process, which shows the video window but has no Dock icon or menu bar of its own.
+void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int accessory) {
   on_event = handler;
   [NSApplication sharedApplication];
-  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [NSApp setActivationPolicy:accessory ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
   delegate = [VFDelegate new];
   NSApp.delegate = delegate;
   NSString *name = [NSString stringWithUTF8String:app_name];
@@ -100,15 +103,7 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler) {
   VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
   view.wantsLayer = YES;
   view.layer.backgroundColor = NSColor.blackColor.CGColor;
-  avlayer = [AVSampleBufferDisplayLayer layer];
-  avlayer.frame = view.layer.bounds;
-  avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-  avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
-  CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
-  CMTimebaseSetRate(timebase, 0.0);
-  avlayer.controlTimebase = timebase;
-  renderer = avlayer.sampleBufferRenderer;
-  [view.layer addSublayer:avlayer];
+  // The display layer is created for each video and released on stop (vf_presenter_prepare / vf_presenter_release).
   message = [NSTextField labelWithString:@""];
   message.textColor = [NSColor colorWithWhite:0.85 alpha:1];
   message.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
@@ -121,6 +116,7 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler) {
     [message.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40]
   ]];
   win.contentView = view;
+  content = view;
   [win makeFirstResponder:view];
 
   NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
@@ -141,11 +137,26 @@ void vf_window_show(const char *title) {
   NSString *t = title && *title ? [NSString stringWithUTF8String:title] : nil;
   on_main(^{
     if (t) win.title = t;
-    avlayer.contentsScale = win.backingScaleFactor;
+    if (avlayer) avlayer.contentsScale = win.backingScaleFactor;
     if (!win.visible && !shown_once) [win center];
     shown_once = YES;
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+  });
+}
+
+void vf_window_hide(void) {
+  on_main(^{
+    [win orderOut:nil];
+  });
+}
+
+// Let another process of this app (the player) come to the front: macOS 14 and later activate cooperatively.
+void vf_yield_activation(int pid) {
+  on_main(^{
+    NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!a) return;
+    if (@available(macOS 14, *)) [NSApp yieldActivationToApplication:a];
   });
 }
 
@@ -191,6 +202,52 @@ int vf_hw_decode_supported(uint32_t codec) {
   return VTIsHardwareDecodeSupported(codec) ? 1 : 0;
 }
 
+static void on_main_sync(dispatch_block_t b) {
+  if ([NSThread isMainThread]) b();
+  else dispatch_sync(dispatch_get_main_queue(), b);
+}
+
+// Create the display layer, its clock and its renderer for a new video (the previous one must be released first).
+// Runs on the main thread and returns once the layer is in the window, so frames can be enqueued from any thread.
+void vf_presenter_prepare(void) {
+  on_main_sync(^{
+    if (avlayer) return;
+    CALayer *root = content.layer;
+    avlayer = [AVSampleBufferDisplayLayer layer];
+    avlayer.frame = root.bounds;
+    avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
+    avlayer.contentsScale = win.backingScaleFactor;
+    CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
+    CMTimebaseSetRate(timebase, 0.0);
+    avlayer.controlTimebase = timebase;
+    renderer = avlayer.sampleBufferRenderer;
+    [root insertSublayer:avlayer atIndex:0];
+  });
+}
+
+// Release what a video held in the presenter: the queued and displayed frames, the layer, its renderer and clock, and
+// the format description. Call only after the threads that enqueue frames have stopped.
+void vf_presenter_release(void) {
+  on_main_sync(^{
+    @autoreleasepool {
+      if (renderer) [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+      [avlayer removeFromSuperlayer];
+      avlayer.controlTimebase = nil;
+      avlayer = nil;
+      renderer = nil;
+      if (timebase) CFRelease(timebase);
+      timebase = NULL;
+      if (fmt) CFRelease(fmt);
+      fmt = NULL;
+      atomic_store(&m_total, -1);
+      atomic_store(&m_dropped, -1);
+      atomic_store(&m_optimized, -1);
+      [CATransaction flush];
+    }
+  });
+}
+
 int vf_presenter_ready(void) { return renderer.readyForMoreMediaData ? 1 : 0; }
 
 // Status of the renderer: 0 unknown, 1 rendering, 2 failed.
@@ -206,28 +263,29 @@ int vf_presenter_enqueue(CVPixelBufferRef pb, int64_t pts_ns) {
   CMSampleTimingInfo timing = {.duration = kCMTimeInvalid, .presentationTimeStamp = CMTimeMake(pts_ns, 1000000000), .decodeTimeStamp = kCMTimeInvalid};
   CMSampleBufferRef sb = NULL;
   if (CMSampleBufferCreateReadyWithImageBuffer(NULL, pb, fmt, &timing, &sb) != noErr || !sb) return -2;
-  [renderer enqueueSampleBuffer:sb];
+  @autoreleasepool {  // frames arrive on a thread with no run loop, so drain what the renderer autoreleases now
+    [renderer enqueueSampleBuffer:sb];
+  }
   CFRelease(sb);
   return 0;
 }
 
-void vf_presenter_set_time(int64_t ns, double rate) { CMTimebaseSetRateAndAnchorTime(timebase, rate, CMTimeMake(ns, 1000000000), CMClockGetTime(CMClockGetHostTimeClock())); }
+void vf_presenter_set_time(int64_t ns, double rate) {
+  if (timebase) CMTimebaseSetRateAndAnchorTime(timebase, rate, CMTimeMake(ns, 1000000000), CMClockGetTime(CMClockGetHostTimeClock()));
+}
 
-void vf_presenter_set_rate(double rate) { CMTimebaseSetRate(timebase, rate); }
+void vf_presenter_set_rate(double rate) {
+  if (timebase) CMTimebaseSetRate(timebase, rate);
+}
 
 int64_t vf_presenter_time_ns(void) {
+  if (!timebase) return 0;
   CMTime t = CMTimeConvertScale(CMTimebaseGetTime(timebase), 1000000000, kCMTimeRoundingMethod_Default);
   return t.value;
 }
 
 // Drop queued frames (after a seek); the frame on screen stays until the next one arrives.
 void vf_presenter_flush(void) { [renderer flush]; }
-
-// Drop queued frames and clear the picture (stop).
-void vf_presenter_clear(void) {
-  [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
-  CMTimebaseSetRate(timebase, 0.0);
-}
 
 void vf_presenter_metrics(long *total, long *dropped, long *optimized) {
   *total = atomic_load(&m_total);

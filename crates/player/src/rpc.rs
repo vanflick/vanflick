@@ -39,8 +39,9 @@ fn status_schema() -> Value {
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
             "frames": {"type": ["object", "null"], "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy."},
-            "memory": {"type": "object", "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint)."},
-            "pid": {"type": "integer"},
+            "memory": {"type": "object", "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded."},
+            "pid": {"type": "integer", "description": "The app process."},
+            "player_pid": {"type": "integer", "description": "The player process, which exists only while a video is loaded."},
             "window_on_screen": {"type": "boolean", "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen)."},
             "window_id": {"type": ["integer", "null"], "description": "The window's number while it is on screen (screencapture -l <id> captures only this window)."}
         }
@@ -76,13 +77,14 @@ pub fn schema() -> Value {
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"}}},
              "result": status.clone()},
-            {"name": "stop", "summary": "Stop and release the stream and decoder (the window stays open).", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "stop", "summary": "Stop: the player process exits and its window closes, which gives back everything the video held.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
             {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},
             {"name": "schema", "summary": "This description.", "cli": "schema", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}}
         ],
         "cli_only": [
             {"name": "app", "summary": "Run the player app in the foreground (play starts it when needed).", "cli": "app"},
+            {"name": "player", "summary": "Internal: the player process the app starts for each video, on a private socket.", "cli": "player --socket <path> [--show-errors]"},
             {"name": "resolve", "summary": "Run only the extractor and print the chosen streams.", "cli": "resolve <url> [--codec ...]"},
             {"name": "codecs", "summary": "Which codecs this Mac decodes in hardware, and the order auto uses.", "cli": "codecs"},
             {"name": "config", "summary": "The settings folder and the effective settings with where each value came from.", "cli": "config path | config show [--origin]"},

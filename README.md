@@ -24,11 +24,11 @@ vanflick pause
 vanflick seek 120        # to 2:00; or seek +10 / seek -10
 vanflick resume
 vanflick status          # JSON: state, position, stream, decoder, frames, memory
-vanflick stop            # releases the stream and the decoder; the window stays
+vanflick stop            # closes the window and gives back all the memory the video used
 vanflick quit
 ```
 
-`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback.
+`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 12 MB.
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
 
@@ -50,6 +50,7 @@ The app picks the stream codec this Mac decodes in hardware, in the order of the
 
 ## How it works
 
+- **Two processes:** the app (the Dock icon, the control socket, about 12 MB) starts a player process for each video, which owns the window and the engine, and ends it when the video stops or its window closes. Ending the process is the only way to give back all the memory a video used: GStreamer keeps its plugins and caches for the life of a process.
 - **Engine:** GStreamer `playbin3` fetches and decodes with the Mac's hardware decoder (VideoToolbox, `vtdechw`).
 - **Picture:** our own presenter puts each decoded frame (an IOSurface-backed buffer straight from the decoder, never copied) on an `AVSampleBufferDisplayLayer` in a plain AppKit window. AppKit owns the main thread.
 - **Extractor:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (with [Deno](https://deno.com) for YouTube's challenges) runs as a separate process once per video to find the stream addresses, never during playback, behind an interface that lets it be replaced.
@@ -57,7 +58,7 @@ The app picks the stream codec this Mac decodes in hardware, in the order of the
 
 ## Building from source
 
-Needs macOS 14 or later on Apple silicon, [Homebrew](https://brew.sh), [rustup](https://rustup.rs) and [proto](https://moonrepo.dev/proto).
+Needs macOS 14 or later on Apple silicon, [rustup](https://rustup.rs), [proto](https://moonrepo.dev/proto), GStreamer, yt-dlp and Deno. With [Homebrew](https://brew.sh):
 
 ```sh
 brew install gstreamer yt-dlp deno git
@@ -68,7 +69,7 @@ moon run player:build          # target/release/vanflick, screened for personal 
 moon run :check                # the full local gate: formatting, lint, tests, build, privacy checks
 ```
 
-GStreamer is linked dynamically from your own installation (LGPL) and is not shipped in this repository. VanFlick does not use GPL GStreamer plugins.
+GStreamer is linked dynamically from your own installation (LGPL) and is not shipped in this repository. VanFlick does not use GPL GStreamer plugins. The binary runs with either Homebrew's GStreamer or the official runtime package from [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/download/) (`GStreamer.framework`; the core, system, playback, codecs and network parts are enough), and prefers the official one when both are installed. Without Homebrew, put the standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [Deno](https://github.com/denoland/deno/releases) binaries in a folder on your `PATH`.
 
 ## Using YouTube
 
