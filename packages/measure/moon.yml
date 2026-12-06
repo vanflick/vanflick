@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+layer: "tool"
+language: "typescript"
+tags: ["lang/ts", "layer/measure"]
+
+tasks:
+  lint:
+    script: "bunx biome check src && bunx tsc -p tsconfig.json"
+  check:
+    deps: ["~:lint"]

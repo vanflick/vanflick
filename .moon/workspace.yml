@@ -4,6 +4,7 @@ projects:
   repo: "."
   player: "crates/player"
   checks: "packages/checks"
+  measure: "packages/measure"
 
 vcs:
   client: "git"
