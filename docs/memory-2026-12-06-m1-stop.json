@@ -1,0 +1,234 @@
+{
+  "date": "2026-12-06",
+  "machine": {
+    "name": "Mac mini",
+    "chip": "Apple M1",
+    "macos": "26.7.2",
+    "memory_gb": 16
+  },
+  "gstreamer": "GStreamer.framework 1.28.8",
+  "extractor": "yt-dlp 2026.11.23 (standalone onefile build) with Deno 2.9.8",
+  "method": "packages/measure/src/measure.ts, physical footprint of the process tree, 1 s samples; before = main at 236dab4, after = this change",
+  "runs": [
+    {
+      "build": "before",
+      "status": "ok",
+      "covered_probes": 0,
+      "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      "codec": "vp9",
+      "warmup_s": 30,
+      "window_s": 300,
+      "stream": {
+        "audio_format": "251",
+        "extractor_ms": 10634,
+        "extractor_peak_mb": 1.1,
+        "fps": 60,
+        "height": 1080,
+        "vcodec": "vp9",
+        "video_format": "303",
+        "width": 1920
+      },
+      "first_frame_s": 11.46,
+      "idle_before_play": {
+        "median_mb": 13.3,
+        "p95_mb": 13.3,
+        "max_mb": 13.3,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 38.7,
+        "p95_mb": 126.7,
+        "max_mb": 370.4,
+        "n": 104
+      },
+      "warmup": {
+        "median_mb": 135.6,
+        "p95_mb": 137,
+        "max_mb": 137,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 134.1,
+        "p95_mb": 136.3,
+        "max_mb": 136.8,
+        "n": 296
+      },
+      "idle_after_stop": {
+        "median_mb": 33.4,
+        "p95_mb": 33.5,
+        "max_mb": 36.6,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 34.9,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    },
+    {
+      "build": "after",
+      "status": "ok",
+      "covered_probes": 0,
+      "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      "codec": "vp9",
+      "warmup_s": 30,
+      "window_s": 300,
+      "stream": {
+        "audio_format": "251",
+        "extractor_ms": 10477,
+        "extractor_peak_mb": 1.1,
+        "fps": 60,
+        "height": 1080,
+        "vcodec": "vp9",
+        "video_format": "303",
+        "width": 1920
+      },
+      "first_frame_s": 11.25,
+      "idle_before_play": {
+        "median_mb": 11.5,
+        "p95_mb": 11.5,
+        "max_mb": 11.5,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 48.6,
+        "p95_mb": 138.5,
+        "max_mb": 373.8,
+        "n": 102
+      },
+      "warmup": {
+        "median_mb": 147,
+        "p95_mb": 147.7,
+        "max_mb": 147.9,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 144.9,
+        "p95_mb": 146.2,
+        "max_mb": 147.4,
+        "n": 296
+      },
+      "idle_after_stop": {
+        "median_mb": 11.5,
+        "p95_mb": 11.5,
+        "max_mb": 11.5,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 11.6,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    },
+    {
+      "build": "before",
+      "status": "ok",
+      "covered_probes": 0,
+      "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      "codec": "h264",
+      "warmup_s": 30,
+      "window_s": 300,
+      "stream": {
+        "audio_format": "251",
+        "extractor_ms": 10483,
+        "extractor_peak_mb": 1.1,
+        "fps": 60,
+        "height": 1080,
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "width": 1920
+      },
+      "first_frame_s": 11.11,
+      "idle_before_play": {
+        "median_mb": 13.4,
+        "p95_mb": 13.4,
+        "max_mb": 13.4,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 37.8,
+        "p95_mb": 128.3,
+        "max_mb": 362.7,
+        "n": 101
+      },
+      "warmup": {
+        "median_mb": 152.8,
+        "p95_mb": 153.9,
+        "max_mb": 154.4,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 152.8,
+        "p95_mb": 155.2,
+        "max_mb": 156.1,
+        "n": 296
+      },
+      "idle_after_stop": {
+        "median_mb": 39.2,
+        "p95_mb": 39.2,
+        "max_mb": 39.4,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 40.2,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    },
+    {
+      "build": "after",
+      "status": "ok",
+      "covered_probes": 0,
+      "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      "codec": "h264",
+      "warmup_s": 30,
+      "window_s": 300,
+      "stream": {
+        "audio_format": "251",
+        "extractor_ms": 10502,
+        "extractor_peak_mb": 1.1,
+        "fps": 60,
+        "height": 1080,
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "width": 1920
+      },
+      "first_frame_s": 11.33,
+      "idle_before_play": {
+        "median_mb": 11.5,
+        "p95_mb": 11.5,
+        "max_mb": 11.5,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 48.5,
+        "p95_mb": 149.2,
+        "max_mb": 394.1,
+        "n": 103
+      },
+      "warmup": {
+        "median_mb": 163.5,
+        "p95_mb": 164.9,
+        "max_mb": 165.1,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 165,
+        "p95_mb": 167,
+        "max_mb": 167.8,
+        "n": 296
+      },
+      "idle_after_stop": {
+        "median_mb": 11.4,
+        "p95_mb": 11.4,
+        "max_mb": 11.5,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 11.9,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    }
+  ]
+}
