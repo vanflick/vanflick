@@ -5,6 +5,7 @@ mod brand;
 mod engine;
 mod extractor;
 mod ffi;
+mod link;
 mod mcp;
 mod rpc;
 mod settings;
@@ -63,7 +64,7 @@ pub fn ensure_app(g: &Global) -> Result<(), String> {
     if rpc::call(&g.socket, "status", json!({}), Duration::from_secs(5)).is_ok() {
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = own_exe()?;
     let log = log_path();
     if let Some(d) = log.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -95,6 +96,40 @@ pub fn ensure_app(g: &Global) -> Result<(), String> {
         }
     }
     Err(format!("the app did not start; see {}", log.display()))
+}
+
+/// This binary's real path (a `vanflick` on PATH may be a symbolic link into the app bundle).
+fn own_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+/// Whether this binary runs from inside an app bundle (<Name>.app/Contents/MacOS/...).
+fn bundled() -> bool {
+    own_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+/// Started from Finder or the Dock. When an app already runs (started from the command line), hand it the copied link
+/// and exit; otherwise run the app, which reads the clipboard once it is up.
+fn dock_launch(g: &Global) -> ExitCode {
+    if rpc::call(&g.socket, "status", json!({}), Duration::from_secs(2)).is_ok() {
+        if let Some(url) = ffi::clipboard_text().and_then(|t| link::canonical(&t)) {
+            let _ = rpc::call(
+                &g.socket,
+                "play",
+                json!({"url": url, "start_s": link::start_seconds(&url)}),
+                Duration::from_secs(10),
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+    match load_settings(g) {
+        Ok(l) => match app::run(l.settings, g.socket.clone(), true, true) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(1, e),
+        },
+        Err(e) => fail(1, e),
+    }
 }
 
 fn client(g: &Global, method: &str, params: Value) -> ExitCode {
@@ -198,8 +233,9 @@ fn main() -> ExitCode {
         socket: rpc::socket_path(socket.as_deref()),
         config_dir: settings::folder(config_dir.as_deref()),
     };
+    args.retain(|a| !a.starts_with("-psn_")); // older macOS adds a process serial number when Finder starts an app
     if args.is_empty() {
-        return usage();
+        return if bundled() { dock_launch(&g) } else { usage() };
     }
     let cmd = args.remove(0);
     match cmd.as_str() {
@@ -208,7 +244,7 @@ fn main() -> ExitCode {
                 Ok(l) => l,
                 Err(e) => return fail(1, e),
             };
-            match app::run(loaded.settings, g.socket.clone()) {
+            match app::run(loaded.settings, g.socket.clone(), bundled(), false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => fail(1, e),
             }

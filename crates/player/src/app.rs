@@ -2,7 +2,7 @@
 use crate::engine::{Options, Session};
 use crate::extractor::{Extractor, Request, Resolved, YtDlp};
 use crate::settings::Settings;
-use crate::{brand, ffi, rpc};
+use crate::{brand, ffi, link, rpc};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -24,6 +24,8 @@ struct Ctl {
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
+/// (running from inside an app bundle, started from Finder or the Dock with no command)
+static LAUNCH: OnceLock<(bool, bool)> = OnceLock::new();
 fn ctl() -> &'static Arc<Mutex<Ctl>> {
     CTL.get().expect("controller initialised")
 }
@@ -145,7 +147,13 @@ fn play(params: &Value) -> Result<Value, String> {
         }
         c.resolving = false;
         match res {
-            Err(e) => c.error = Some(e),
+            Err(e) => {
+                if LAUNCH.get().is_some_and(|l| l.0) || ffi::window_visible() {
+                    ffi::window_message("This video could not be played.");
+                    ffi::window_show(brand::DISPLAY_NAME);
+                }
+                c.error = Some(e)
+            }
             Ok(r) => {
                 let o = Options {
                     volume: c.volume,
@@ -155,6 +163,7 @@ fn play(params: &Value) -> Result<Value, String> {
                 };
                 match Session::start(&r, &o) {
                     Ok(s) => {
+                        ffi::window_message("");
                         ffi::window_show(&format!("{} — {}", r.title, brand::DISPLAY_NAME));
                         c.session = Some(s);
                     }
@@ -280,6 +289,34 @@ fn bind(sock: &Path) -> Result<UnixListener, String> {
     Ok(l)
 }
 
+/// The message shown when the app is clicked without a YouTube link on the clipboard.
+pub fn copy_hint() -> String {
+    format!("Copy a YouTube link, then click {}", brand::DISPLAY_NAME)
+}
+
+/// The Dock behaviour: play the YouTube link on the clipboard, replacing what plays; otherwise show a short hint when
+/// idle, or just bring the window forward when something is playing. Only the rebuilt link leaves the app.
+fn clipboard_action() {
+    match ffi::clipboard_text().and_then(|t| link::canonical(&t)) {
+        Some(url) => {
+            let start = link::start_seconds(&url);
+            let _ = handle("play", &json!({"url": url, "start_s": start}));
+        }
+        None => {
+            let busy = {
+                let c = ctl().lock().unwrap();
+                c.session.is_some() || c.resolving
+            };
+            if !busy {
+                ffi::window_message(&copy_hint());
+                ffi::window_show(brand::DISPLAY_NAME);
+            } else {
+                ffi::window_show("");
+            }
+        }
+    }
+}
+
 extern "C" fn on_window_event(event: i32, value: f64) {
     std::thread::spawn(move || {
         let _ = match event {
@@ -290,14 +327,26 @@ extern "C" fn on_window_event(event: i32, value: f64) {
                 quit();
                 Ok(Value::Null)
             }
+            ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => {
+                clipboard_action();
+                Ok(Value::Null)
+            }
+            ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => {
+                clipboard_action();
+                Ok(Value::Null)
+            }
             _ => Ok(Value::Null),
         };
     });
 }
 
 /// Run the app in this process (main thread). Returns only on a startup error.
-pub fn run(settings: Settings, sock: PathBuf) -> Result<(), String> {
+///
+/// `bundled`: the binary runs from inside an app bundle, so a click on its Dock icon plays the copied link.
+/// `dock_launch`: it was started with no command (from Finder or the Dock), so it reads the clipboard at launch too.
+pub fn run(settings: Settings, sock: PathBuf, bundled: bool, dock_launch: bool) -> Result<(), String> {
     let listener = bind(&sock)?;
+    let _ = LAUNCH.set((bundled, dock_launch));
     gstreamer::init().map_err(|e| format!("GStreamer: {e}"))?;
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);

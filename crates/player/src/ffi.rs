@@ -8,6 +8,8 @@ pub const EV_CLOSE: c_int = 1;
 pub const EV_TOGGLE: c_int = 2;
 pub const EV_SEEK_BY: c_int = 3;
 pub const EV_QUIT: c_int = 4;
+pub const EV_LAUNCHED: c_int = 5;
+pub const EV_REOPEN: c_int = 6;
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn);
@@ -18,6 +20,10 @@ unsafe extern "C" {
     fn vf_hw_decode_supported(codec: u32) -> c_int;
     fn vf_window_number() -> c_long;
     fn vf_window_on_screen() -> c_int;
+    fn vf_window_visible() -> c_int;
+    fn vf_window_message(text: *const c_char);
+    fn vf_clipboard_text() -> *mut c_char;
+    fn vf_free(p: *mut c_char);
     fn vf_presenter_ready() -> c_int;
     fn vf_presenter_status() -> c_int;
     fn vf_presenter_enqueue(pb: PixelBuffer, pts_ns: i64) -> c_int;
@@ -59,6 +65,24 @@ pub fn window_show(title: &str) {
 }
 pub fn window_set_size(w: i32, h: i32) {
     unsafe { vf_window_set_size(w, h) }
+}
+pub fn window_visible() -> bool {
+    unsafe { vf_window_visible() != 0 }
+}
+/// Show a short line of text in the window (empty hides it).
+pub fn window_message(text: &str) {
+    let t = cstr(text);
+    unsafe { vf_window_message(t.as_ptr()) }
+}
+/// The clipboard's plain text. Must not be called on the main thread while it waits on this thread.
+pub fn clipboard_text() -> Option<String> {
+    let p = unsafe { vf_clipboard_text() };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { vf_free(p) };
+    Some(s)
 }
 /// The window's number (CGWindowID) while it is on screen, for `screencapture -l`.
 pub fn window_id() -> Option<i64> {

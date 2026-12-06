@@ -10,7 +10,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6 };
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -19,6 +19,7 @@ static CMTimebaseRef timebase;
 static CMVideoFormatDescriptionRef fmt;
 static vf_event_fn on_event;
 static BOOL shown_once;
+static NSTextField *message;
 static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
 
 @interface VFView : NSView
@@ -46,6 +47,14 @@ static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a {
   return NO;  // closing the window stops playback; the controller decides when to quit
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  if (on_event) on_event(VF_EV_LAUNCHED, 0);
+}
+// A click on the Dock icon while the app runs (visible windows or not).
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)visible {
+  if (on_event) on_event(VF_EV_REOPEN, visible ? 1 : 0);
+  return NO;  // the controller decides what to show
 }
 @end
 static VFDelegate *delegate;
@@ -100,6 +109,17 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler) {
   avlayer.controlTimebase = timebase;
   renderer = avlayer.sampleBufferRenderer;
   [view.layer addSublayer:avlayer];
+  message = [NSTextField labelWithString:@""];
+  message.textColor = [NSColor colorWithWhite:0.85 alpha:1];
+  message.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
+  message.alignment = NSTextAlignmentCenter;
+  message.translatesAutoresizingMaskIntoConstraints = NO;
+  message.hidden = YES;
+  [view addSubview:message];
+  [NSLayoutConstraint activateConstraints:@[
+    [message.centerXAnchor constraintEqualToAnchor:view.centerXAnchor], [message.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
+    [message.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40]
+  ]];
   win.contentView = view;
   [win makeFirstResponder:view];
 
@@ -118,7 +138,7 @@ void vf_app_quit(void) {
 }
 
 void vf_window_show(const char *title) {
-  NSString *t = title ? [NSString stringWithUTF8String:title] : nil;
+  NSString *t = title && *title ? [NSString stringWithUTF8String:title] : nil;
   on_main(^{
     if (t) win.title = t;
     avlayer.contentsScale = win.backingScaleFactor;
@@ -134,6 +154,29 @@ void vf_window_set_size(int w, int h) {
     [win setContentSize:NSMakeSize(w, h)];
   });
 }
+
+// Show a short line of text over the empty picture (NULL or "" hides it).
+void vf_window_message(const char *text) {
+  NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
+  on_main(^{
+    message.stringValue = t ?: @"";
+    message.hidden = (t == nil);
+  });
+}
+
+// The clipboard's plain text, or NULL. The caller frees it with vf_free. Read only when the user clicks the app.
+char *vf_clipboard_text(void) {
+  __block char *out = NULL;
+  void (^read)(void) = ^{
+    NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    if (s) out = strdup(s.UTF8String);
+  };
+  if ([NSThread isMainThread]) read();
+  else dispatch_sync(dispatch_get_main_queue(), read);
+  return out;
+}
+
+void vf_free(char *p) { free(p); }
 
 int vf_window_visible(void) { return win.visible ? 1 : 0; }
 
