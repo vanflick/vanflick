@@ -207,6 +207,106 @@
       "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing)."
     },
     {
+      "cli": "search <query> [--limit <n>] [--show]",
+      "name": "search",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "show": {
+            "default": false,
+            "description": "Also list the results in the app's window and bring it forward.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "extractor_ms": {
+            "type": "integer"
+          },
+          "extractor_peak_mb": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "properties": {
+                "channel": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "channel_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "duration_s": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A plain watch link, ready for play.",
+                  "type": "string"
+                },
+                "views": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "url"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "query",
+          "results"
+        ],
+        "type": "object"
+      },
+      "summary": "Search YouTube with the extractor (a separate, short-lived process). Refused while a video plays; pause or stop first."
+    },
+    {
       "cli": "pause",
       "name": "pause",
       "params": {

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,24 +99,24 @@ pub fn check_url(url: &str) -> Result<(), String> {
     }
 }
 
-impl Extractor for YtDlp<'_> {
-    fn resolve(&self, req: &Request) -> Result<Resolved, String> {
-        check_url(req.url)?;
+/// One finished extractor run: its JSON output, how long it took and its own peak footprint.
+pub struct Run {
+    pub json: Value,
+    pub ms: u128,
+    pub peak_mb: Option<f64>,
+}
+
+impl YtDlp<'_> {
+    /// Run the extractor once with `args` (the settings' extra arguments come after them), wait for it within the time
+    /// limit, and parse its JSON. `cancel` stops it early (a video started playing).
+    pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>) -> Result<Run, String> {
         let t0 = Instant::now();
         let mut cmd = Command::new(&self.0.command);
-        cmd.args([
-            "--no-warnings",
-            "--no-playlist",
-            "-J",
-            "-f",
-            &format_selector(req.codecs, req.max_height),
-        ])
-        .args(&self.0.args)
-        .arg("--")
-        .arg(req.url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(args)
+            .args(&self.0.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start the extractor ({}): {e}", self.0.command))?;
@@ -139,6 +140,11 @@ impl Extractor for YtDlp<'_> {
             }
             match child.try_wait() {
                 Ok(Some(s)) => break s,
+                Ok(None) if cancel.is_some_and(|c| c.load(Relaxed)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("cancelled: a video started playing".into());
+                }
                 Ok(None) if Instant::now() > deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -154,10 +160,78 @@ impl Extractor for YtDlp<'_> {
             let tail: String = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no message").to_string();
             return Err(format!("the extractor failed ({status}): {tail}"));
         }
-        let info: Value = serde_json::from_slice(&out).map_err(|e| format!("extractor output is not JSON: {e}"))?;
-        let mut r = parse(&info)?;
-        r.extractor_ms = t0.elapsed().as_millis();
-        r.extractor_peak_mb = (peak > 0).then(|| peak as f64 / 1_048_576.0);
+        let json: Value = serde_json::from_slice(&out).map_err(|e| format!("extractor output is not JSON: {e}"))?;
+        Ok(Run {
+            json,
+            ms: t0.elapsed().as_millis(),
+            peak_mb: (peak > 0).then(|| peak as f64 / 1_048_576.0),
+        })
+    }
+
+    /// Search YouTube for `query` and return up to `limit` videos (titles and channels only, no stream addresses).
+    pub fn search(&self, query: &str, limit: u32, cancel: Option<&AtomicBool>) -> Result<(Vec<SearchResult>, Run), String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Err("search needs a query".into());
+        }
+        let term = format!("ytsearch{}:{q}", limit.clamp(1, MAX_RESULTS));
+        let mut run = self.run(&["--no-warnings", "--flat-playlist", "-J", "--", &term], cancel)?;
+        let results = parse_search(&run.json);
+        run.json = Value::Null;
+        Ok((results, run))
+    }
+}
+
+pub const MAX_RESULTS: u32 = 50;
+
+/// One search result.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResult {
+    pub id: String,
+    pub title: String,
+    pub channel: Option<String>,
+    pub channel_id: Option<String>,
+    pub duration_s: Option<f64>,
+    pub views: Option<u64>,
+    pub live: bool,
+    /// A plain watch link rebuilt from the id, ready for `play`.
+    pub url: String,
+}
+
+/// Videos out of yt-dlp's flat search playlist; entries that are not videos (channels, playlists) are skipped.
+pub fn parse_search(info: &Value) -> Vec<SearchResult> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    info.get("entries")
+        .and_then(Value::as_array)
+        .map(|es| {
+            es.iter()
+                .filter_map(|e| {
+                    let id = s(e, "id")?;
+                    let url = crate::link::canonical(&format!("https://www.youtube.com/watch?v={id}"))?;
+                    Some(SearchResult {
+                        title: s(e, "title").unwrap_or_default(),
+                        channel: s(e, "channel").or_else(|| s(e, "uploader")),
+                        channel_id: s(e, "channel_id"),
+                        duration_s: e.get("duration").and_then(Value::as_f64),
+                        views: e.get("view_count").and_then(Value::as_u64),
+                        live: s(e, "live_status").is_some_and(|l| l == "is_live"),
+                        id,
+                        url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Extractor for YtDlp<'_> {
+    fn resolve(&self, req: &Request) -> Result<Resolved, String> {
+        check_url(req.url)?;
+        let selector = format_selector(req.codecs, req.max_height);
+        let run = self.run(&["--no-warnings", "--no-playlist", "-J", "-f", &selector, "--", req.url], None)?;
+        let mut r = parse(&run.json)?;
+        r.extractor_ms = run.ms;
+        r.extractor_peak_mb = run.peak_mb;
         Ok(r)
     }
 }
@@ -231,6 +305,18 @@ mod tests {
         assert_eq!(r.expires_at(), Some(1_796_600_000));
         r.video_url = "file:///tmp/a.webm".into();
         assert_eq!(r.expires_at(), None);
+    }
+
+    #[test]
+    fn search_keeps_videos_and_rebuilds_links() {
+        let j: Value = serde_json::json!({"entries": [
+            {"id": "aqz-KE-bpKQ", "title": "Big Buck Bunny", "channel": "Blender", "channel_id": "UCSMOQeBJ2RAnuFungnQOxLg", "duration": 635.0, "view_count": 5},
+            {"id": "UCSMOQeBJ2RAnuFungnQOxLg", "title": "a channel", "_type": "url"},
+            {"title": "no id"}]});
+        let r = parse_search(&j);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].url, "https://www.youtube.com/watch?v=aqz-KE-bpKQ");
+        assert_eq!((r[0].channel.as_deref(), r[0].views), (Some("Blender"), Some(5)));
     }
 
     #[test]

@@ -189,6 +189,31 @@ fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
 }
 
+fn search(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let limit = take_opt(&mut args, "--limit");
+    let show = take_flag(&mut args, "--show");
+    if args.is_empty() {
+        return usage();
+    }
+    let mut params = json!({"query": args.join(" "), "show": show});
+    if let Some(l) = limit {
+        match l.parse::<u32>() {
+            Ok(n) => params["limit"] = json!(n),
+            Err(_) => return fail(2, format!("--limit takes a number, not {l}")),
+        }
+    }
+    if let Err(e) = ensure_app(g) {
+        return fail(1, e);
+    }
+    match rpc::call(&g.socket, "search", params, Duration::from_secs(120)) {
+        Ok(v) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
+    }
+}
+
 fn seek(g: &Global, args: Vec<String>) -> ExitCode {
     let [a] = args.as_slice() else { return usage() };
     let params = if a.starts_with('+') || a.starts_with('-') {
@@ -264,6 +289,7 @@ fn main() -> ExitCode {
         "play" => play(&g, args),
         "pause" | "resume" | "toggle" | "stop" | "status" | "quit" => client(&g, &cmd, json!({})),
         "seek" => seek(&g, args),
+        "search" => search(&g, args),
         "volume" => volume(&g, args),
         "schema" => {
             out(&rpc::schema());

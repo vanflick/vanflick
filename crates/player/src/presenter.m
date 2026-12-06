@@ -11,7 +11,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8 };
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -350,3 +350,119 @@ CVPixelBufferRef vf_pixelbuffer_from_nv12(int w, int h, const uint8_t *y, size_t
 }
 
 int vf_pixelbuffer_has_iosurface(CVPixelBufferRef pb) { return CVPixelBufferGetIOSurface(pb) ? 1 : 0; }
+
+// ---- The app's own window: a search field and a list of videos (search results). The player process never builds it.
+
+static NSSearchField *search;
+static NSTableView *table;
+static NSArray<NSString *> *rows;
+
+@interface VFTable : NSTableView
+@end
+@implementation VFTable
+- (void)keyDown:(NSEvent *)e {
+  if ((e.keyCode == 36 || e.keyCode == 76) && self.selectedRow >= 0 && on_event) on_event(VF_EV_PICK, (double)self.selectedRow);  // Return
+  else [super keyDown:e];
+}
+@end
+
+@interface VFList : NSObject <NSTableViewDataSource, NSTableViewDelegate>
+@end
+@implementation VFList
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
+  return (NSInteger)rows.count;
+}
+- (NSView *)tableView:(NSTableView *)t viewForTableColumn:(NSTableColumn *)c row:(NSInteger)r {
+  NSTextField *f = [t makeViewWithIdentifier:@"row" owner:self];
+  if (!f) {
+    f = [NSTextField labelWithString:@""];
+    f.identifier = @"row";
+    f.lineBreakMode = NSLineBreakByTruncatingTail;
+    f.textColor = [NSColor colorWithWhite:0.9 alpha:1];
+  }
+  f.stringValue = r < (NSInteger)rows.count ? rows[(NSUInteger)r] : @"";
+  return f;
+}
+- (void)searchEntered:(NSSearchField *)s {
+  if (on_event && s.stringValue.length) on_event(VF_EV_SEARCH, 0);
+}
+- (void)rowPicked:(id)sender {
+  NSInteger r = table.clickedRow;
+  if (r >= 0 && on_event) on_event(VF_EV_PICK, (double)r);
+}
+- (void)showSearch:(id)sender {
+  [win makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  [win makeFirstResponder:search];
+}
+@end
+static VFList *list;
+
+// Add the search field and the list to the window (the app process only, once, before the window is shown).
+void vf_library_enable(void) {
+  on_main_sync(^{
+    if (search) return;
+    list = [VFList new];
+    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    search = [NSSearchField new];
+    search.placeholderString = @"Search YouTube";
+    search.sendsWholeSearchString = YES;
+    search.target = list;
+    search.action = @selector(searchEntered:);
+    search.translatesAutoresizingMaskIntoConstraints = NO;
+    table = [VFTable new];
+    NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"video"];
+    col.resizingMask = NSTableColumnAutoresizingMask;
+    [table addTableColumn:col];
+    table.headerView = nil;
+    table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+    table.backgroundColor = NSColor.clearColor;
+    table.rowHeight = 24;
+    table.dataSource = list;
+    table.delegate = list;
+    table.target = list;
+    table.doubleAction = @selector(rowPicked:);
+    NSScrollView *scroll = [NSScrollView new];
+    scroll.documentView = table;
+    scroll.hasVerticalScroller = YES;
+    scroll.drawsBackground = NO;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:search];
+    [content addSubview:scroll positioned:NSWindowBelow relativeTo:message];
+    [NSLayoutConstraint activateConstraints:@[
+      [search.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
+      [search.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12],
+      [search.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12],
+      [scroll.topAnchor constraintEqualToAnchor:search.bottomAnchor constant:8],
+      [scroll.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+      [scroll.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+      [scroll.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+    ]];
+    NSMenu *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
+    NSMenuItem *find = [[NSMenuItem alloc] initWithTitle:@"Search…" action:@selector(showSearch:) keyEquivalent:@"f"];
+    find.target = list;
+    [appMenu insertItem:find atIndex:0];
+  });
+}
+
+// The text in the search field, or NULL. The caller frees it with vf_free.
+char *vf_library_query(void) {
+  __block char *out = NULL;
+  on_main_sync(^{
+    if (search.stringValue.length) out = strdup(search.stringValue.UTF8String);
+  });
+  return out;
+}
+
+// Show these lines as the list (n = 0 empties it); query, when given, goes into the search field.
+void vf_library_set(const char *query, const char *const *lines, int n) {
+  NSMutableArray<NSString *> *a = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(n, 0)];
+  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:lines[i]] ?: @""];
+  NSString *q = query ? [NSString stringWithUTF8String:query] : nil;
+  on_main(^{
+    rows = a;
+    if (q) search.stringValue = q;
+    [table reloadData];
+    if (n > 0) message.hidden = YES;
+  });
+}

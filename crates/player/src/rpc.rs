@@ -64,6 +64,20 @@ pub fn schema() -> Value {
                 "start_s": {"type": "number", "minimum": 0},
                 "mute": {"type": "boolean"}}},
              "result": status.clone()},
+            {"name": "search", "summary": "Search YouTube with the extractor (a separate, short-lived process). Refused while a video plays; pause or stop first.",
+             "cli": "search <query> [--limit <n>] [--show]",
+             "params": {"type": "object", "required": ["query"], "additionalProperties": false, "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "show": {"type": "boolean", "default": false, "description": "Also list the results in the app's window and bring it forward."}}},
+             "result": {"type": "object", "required": ["query", "results"], "properties": {
+                "query": {"type": "string"},
+                "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
+                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
+                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
+                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
+                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}},
+                "extractor_ms": {"type": "integer"}, "extractor_peak_mb": {"type": ["number", "null"]}}}},
             {"name": "pause", "summary": "Pause.", "cli": "pause", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "resume", "summary": "Resume (from the start after the end).", "cli": "resume", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "toggle", "summary": "Pause when playing, otherwise resume.", "cli": "toggle", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},

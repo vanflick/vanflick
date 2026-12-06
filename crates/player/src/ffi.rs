@@ -10,10 +10,15 @@ pub const EV_SEEK_BY: c_int = 3;
 pub const EV_QUIT: c_int = 4;
 pub const EV_LAUNCHED: c_int = 5;
 pub const EV_REOPEN: c_int = 6;
+pub const EV_SEARCH: c_int = 7;
+pub const EV_PICK: c_int = 8;
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
     fn vf_window_hide();
+    fn vf_library_enable();
+    fn vf_library_query() -> *mut c_char;
+    fn vf_library_set(query: *const c_char, lines: *const *const c_char, n: c_int);
     fn vf_yield_activation(pid: c_int);
     fn vf_app_run();
     fn vf_app_quit();
@@ -55,6 +60,33 @@ fn cstr(s: &str) -> CString {
 pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn, accessory: bool) {
     let n = cstr(name);
     unsafe { vf_app_init(n.as_ptr(), w, h, handler, accessory as c_int) }
+}
+/// Add the search field and the list of videos to the app's window (the app process only).
+pub fn library_enable() {
+    unsafe { vf_library_enable() }
+}
+/// The text in the search field.
+pub fn library_query() -> Option<String> {
+    let p = unsafe { vf_library_query() };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { vf_free(p) };
+    Some(s)
+}
+/// Show these lines as the list; `query`, when given, goes into the search field.
+pub fn library_set(query: Option<&str>, lines: &[String]) {
+    let q = query.map(cstr);
+    let owned: Vec<CString> = lines.iter().map(|l| cstr(l)).collect();
+    let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+    unsafe {
+        vf_library_set(
+            q.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            ptrs.as_ptr(),
+            ptrs.len() as c_int,
+        )
+    }
 }
 pub fn window_hide() {
     unsafe { vf_window_hide() }

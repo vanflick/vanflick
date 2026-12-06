@@ -27,12 +27,13 @@ fn call_tool(g: &Global, name: &str, args: Value) -> Value {
     if !known {
         return json!({"isError": true, "content": [{"type": "text", "text": format!("unknown tool {name}")}]});
     }
-    if name == "play"
+    if (name == "play" || name == "search")
         && let Err(e) = ensure_app(g)
     {
         return json!({"isError": true, "content": [{"type": "text", "text": e}]});
     }
-    match rpc::call(&g.socket, name, args, Duration::from_secs(30)) {
+    let timeout = Duration::from_secs(if name == "search" { 120 } else { 30 });
+    match rpc::call(&g.socket, name, args, timeout) {
         Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v}),
         Err(e) => {
             let msg = e.unwrap_or_else(|| "the app is not running; call play first".into());

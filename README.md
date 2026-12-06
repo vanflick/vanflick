@@ -33,6 +33,15 @@ vanflick quit
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
 
+## Searching
+
+```sh
+vanflick search big buck bunny            # JSON: title, channel, length, views and a watch link for each video
+vanflick search big buck bunny --show     # also list them in the window; double-click or Return plays one
+```
+
+The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Searching runs yt-dlp once as its own short-lived process, never while a video plays: pause or stop first (a video that starts during a search stops the search). Over the socket and MCP the method is `search` with `query`, `limit` (up to 50) and `show`.
+
 ## The Dock app
 
 `moon run player:install` builds `VanFlick.app` (the same binary, in a normal app bundle with an icon), copies it to `~/Applications`, links `vanflick` into `~/.local/bin` so the command line and the app are one program, and adds the app to the end of your Dock once.
