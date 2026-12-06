@@ -1,13 +1,13 @@
 //! Extractor interface: turns a page URL into stream URLs. The only implementation runs yt-dlp (which uses Deno for
 //! YouTube's challenges) as a separate, short-lived process, once per video, never during playback.
 use crate::settings::Extractor as ExtractorSettings;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Resolved {
     pub id: String,
     pub title: String,
@@ -25,6 +25,33 @@ pub struct Resolved {
     /// Peak physical footprint of the extractor process, when it could be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extractor_peak_mb: Option<f64>,
+}
+
+impl Resolved {
+    /// Media GStreamer opens itself (a local file or a plain media address): no extractor, nothing known in advance.
+    pub fn direct(uri: &str, title: &str) -> Resolved {
+        Resolved {
+            id: String::new(),
+            title: title.to_string(),
+            duration_s: None,
+            video_url: uri.to_string(),
+            audio_url: None,
+            video_format: "direct".into(),
+            audio_format: None,
+            vcodec: String::new(),
+            width: None,
+            height: None,
+            fps: None,
+            extractor_ms: 0,
+            extractor_peak_mb: None,
+        }
+    }
+
+    /// When YouTube's stream addresses stop working (their `expire` parameter, seconds since 1970), if they say.
+    pub fn expires_at(&self) -> Option<u64> {
+        let q = self.video_url.split_once('?')?.1;
+        q.split('&').find_map(|kv| kv.strip_prefix("expire=")?.parse().ok())
+    }
 }
 
 pub struct Request<'a> {

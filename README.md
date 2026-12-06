@@ -20,6 +20,7 @@ VanFlick works with no settings at all: its defaults are built in, and updating 
 
 ```sh
 vanflick play https://www.youtube.com/watch?v=aqz-KE-bpKQ
+vanflick play ~/Movies/clip.webm   # a local file (an absolute path); a plain https media link works too
 vanflick pause
 vanflick seek 120        # to 2:00; or seek +10 / seek -10
 vanflick resume
@@ -54,6 +55,7 @@ The app picks the stream codec this Mac decodes in hardware, in the order of the
 - **Engine:** GStreamer `playbin3` fetches and decodes with the Mac's hardware decoder (VideoToolbox, `vtdechw`).
 - **Picture:** our own presenter puts each decoded frame (an IOSurface-backed buffer straight from the decoder, never copied) on an `AVSampleBufferDisplayLayer` in a plain AppKit window. AppKit owns the main thread.
 - **Extractor:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (with [Deno](https://deno.com) for YouTube's challenges) runs as a separate process once per video to find the stream addresses, never during playback, behind an interface that lets it be replaced.
+- **Few requests to YouTube:** a YouTube link is resolved once per video; the app keeps the resolved streams until YouTube's addresses expire, so replaying a video does not run the extractor again. The player's own tests play local copies of Big Buck Bunny (`scripts/fixtures.sh` fetches it from the Blender Foundation and makes the VP9, H.264 and AV1 files) and send YouTube nothing.
 - **Memory first:** every choice is judged by the app's resident memory (physical footprint), measured as in [docs/memory.md](docs/memory.md).
 
 ## Building from source

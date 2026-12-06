@@ -4,6 +4,7 @@
 //! process over a private control socket with the same methods as the public one.
 use crate::engine::{Options, Session, State};
 use crate::extractor::{Extractor, Request, Resolved, YtDlp};
+use crate::link::{self, Source};
 use crate::settings::Settings;
 use crate::{brand, ffi, rpc};
 use serde_json::{Value, json};
@@ -118,7 +119,9 @@ fn stop_locked(c: &mut Ctl) {
 
 fn play(params: &Value) -> Result<Value, String> {
     let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?.to_string();
-    crate::extractor::check_url(&url)?;
+    let source = link::source(&url)?;
+    // The app hands back streams it resolved earlier for this link (see app.rs), so the extractor need not run again.
+    let cached: Option<Resolved> = params.get("resolved").and_then(|r| serde_json::from_value(r.clone()).ok());
     let codec = params.get("codec").and_then(Value::as_str).map(str::to_string);
     if let Some(c) = &codec
         && !["auto", "vp9", "h264", "av1"].contains(&c.as_str())
@@ -142,11 +145,15 @@ fn play(params: &Value) -> Result<Value, String> {
     };
     std::thread::spawn(move || {
         let codecs = codec_order(&settings, codec.as_deref());
-        let res = YtDlp(&settings.extractor).resolve(&Request {
-            url: &url,
-            codecs: &codecs,
-            max_height: settings.player.max_height,
-        });
+        let res = match (cached, &source) {
+            (Some(r), _) => Ok(r),
+            (None, Source::Direct { uri, title }) => Ok(Resolved::direct(uri, title)),
+            (None, Source::YouTube(u)) => YtDlp(&settings.extractor).resolve(&Request {
+                url: u,
+                codecs: &codecs,
+                max_height: settings.player.max_height,
+            }),
+        };
         let mut c = ctl().lock().unwrap();
         if c.generation != gen_now {
             return; // replaced or stopped while resolving
@@ -287,6 +294,11 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(status_of(&ctl().lock().unwrap()))
         }
         "status" => Ok(status_of(&ctl().lock().unwrap())),
+        // Private (the app's cache): the loaded link and its resolved streams, addresses included.
+        "resolved" => {
+            let c = ctl().lock().unwrap();
+            Ok(json!({"url": c.url, "resolved": c.resolved}))
+        }
         _ => Err((-32601, format!("unknown method {method}"))),
     }
 }
