@@ -235,15 +235,18 @@ impl Session {
         Ok(())
     }
 
+    /// Resume after a pause. After the end, the player starts a new session instead (player.rs): a flushing seek on a
+    /// pipeline that reached the end of its streams left the position stuck at the end in the one-hour test.
     pub fn resume(&self) -> Result<(), String> {
-        if self.state.lock().unwrap().0 == State::Ended {
-            self.seek(0.0)?;
-        }
         self.user_paused.store(false, Relaxed);
         if self.buffering.load(Relaxed) {
             return Ok(()); // resumes by itself when the queue is full again
         }
         self.pipeline.set_state(gst::State::Playing).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    pub fn state(&self) -> State {
+        self.state.lock().unwrap().0
     }
 
     pub fn is_playing(&self) -> bool {

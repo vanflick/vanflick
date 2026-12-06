@@ -2,7 +2,7 @@
 //! when the video stops, so everything playback held (GStreamer's plugins and caches, the decoder service, the layer,
 //! malloc's fragmented pages) goes back to the system with it. AppKit runs on the main thread; the app talks to this
 //! process over a private control socket with the same methods as the public one.
-use crate::engine::{Options, Session};
+use crate::engine::{Options, Session, State};
 use crate::extractor::{Extractor, Request, Resolved, YtDlp};
 use crate::settings::Settings;
 use crate::{brand, ffi, rpc};
@@ -182,6 +182,29 @@ fn play(params: &Value) -> Result<Value, String> {
     Ok(status_of(&ctl().lock().unwrap()))
 }
 
+/// Start the loaded video again at `start_s` with a new pipeline, from the streams already resolved (the extractor does
+/// not run again). Used after the end: resume, toggle and seek all land here then.
+fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
+    let r = c.resolved.clone().ok_or("nothing to restart")?;
+    let (volume, mute) = c.session.as_ref().map(|s| s.volume()).unwrap_or((c.volume, c.mute));
+    if let Some(s) = c.session.take() {
+        drop(s); // stops the pipeline and releases the presenter first
+    }
+    let o = Options {
+        volume,
+        mute,
+        lookahead_ms: c.settings.player.lookahead_ms,
+        start_s,
+    };
+    c.session = Some(Session::start(&r, &o)?);
+    Ok(())
+}
+
+/// Whether the loaded video has played to its end.
+fn ended(c: &Ctl) -> bool {
+    c.session.as_ref().is_some_and(|s| s.state() == State::Ended)
+}
+
 fn with_session(f: impl FnOnce(&Session) -> Result<(), String>) -> Result<Value, String> {
     let c = ctl().lock().unwrap();
     let s = c.session.as_ref().ok_or("nothing is playing")?;
@@ -212,6 +235,11 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     match method {
         "play" => play(params).map_err(fail),
         "pause" => with_session(|s| s.pause()).map_err(fail),
+        "resume" | "toggle" if ended(&ctl().lock().unwrap()) => {
+            let mut c = ctl().lock().unwrap();
+            restart_locked(&mut c, 0.0).map_err(fail)?;
+            Ok(status_of(&c))
+        }
         "resume" => with_session(|s| s.resume()).map_err(fail),
         "toggle" => with_session(|s| if s.is_playing() { s.pause() } else { s.resume() }).map_err(fail),
         "seek" => {
@@ -220,6 +248,14 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             if pos.is_none() == delta.is_none() {
                 return Err((-32602, "seek needs exactly one of position_s or delta_s".into()));
             }
+            let mut c = ctl().lock().unwrap();
+            if ended(&c) {
+                let end = c.session.as_ref().and_then(|s| s.duration()).unwrap_or(0.0);
+                let target = pos.unwrap_or(end + delta.unwrap_or(0.0)).clamp(0.0, (end - 0.5).max(0.0));
+                restart_locked(&mut c, target).map_err(fail)?;
+                return Ok(status_of(&c));
+            }
+            drop(c);
             with_session(|s| {
                 let target = pos.unwrap_or_else(|| s.position().unwrap_or(0.0) + delta.unwrap_or(0.0));
                 s.seek(target).map(|_| ())
