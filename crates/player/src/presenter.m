@@ -1,0 +1,212 @@
+// The presenter: a plain AppKit window whose only content is an AVSampleBufferDisplayLayer.
+// Decoded frames arrive as IOSurface-backed CVPixelBuffers straight from VideoToolbox (no copy) and are enqueued with
+// their running time; the layer's control timebase follows the pipeline clock, so the layer presents each frame on its
+// own at the right moment. AppKit owns the real main thread ([NSApp run]); nothing here calls gst_macos_main.
+#import <AVFoundation/AVFoundation.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <VideoToolbox/VideoToolbox.h>
+#include <stdatomic.h>
+
+typedef void (*vf_event_fn)(int event, double value);
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4 };
+
+static NSWindow *win;
+static AVSampleBufferDisplayLayer *avlayer;
+static AVSampleBufferVideoRenderer *renderer;
+static CMTimebaseRef timebase;
+static CMVideoFormatDescriptionRef fmt;
+static vf_event_fn on_event;
+static BOOL shown_once;
+static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
+
+@interface VFView : NSView
+@end
+@implementation VFView
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+- (void)keyDown:(NSEvent *)e {
+  if (!on_event) return;
+  NSString *c = e.charactersIgnoringModifiers;
+  if ([c isEqualToString:@" "]) on_event(VF_EV_TOGGLE, 0);
+  else if (e.keyCode == 123) on_event(VF_EV_SEEK_BY, -10);  // left arrow
+  else if (e.keyCode == 124) on_event(VF_EV_SEEK_BY, 10);   // right arrow
+  else if ([c isEqualToString:@"q"]) on_event(VF_EV_QUIT, 0);
+  else [super keyDown:e];
+}
+@end
+
+@interface VFDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@end
+@implementation VFDelegate
+- (void)windowWillClose:(NSNotification *)n {
+  if (on_event) on_event(VF_EV_CLOSE, 0);
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a {
+  return NO;  // closing the window stops playback; the controller decides when to quit
+}
+@end
+static VFDelegate *delegate;
+
+static void on_main(dispatch_block_t b) {
+  if ([NSThread isMainThread]) b();
+  else dispatch_async(dispatch_get_main_queue(), b);
+}
+
+static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters
+  [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
+    if (!pm) return;
+    atomic_store(&m_total, (long)pm.totalNumberOfFrames);
+    atomic_store(&m_dropped, (long)pm.numberOfDroppedFrames);
+    atomic_store(&m_optimized, (long)pm.numberOfFramesDisplayedUsingOptimizedCompositing);
+  }];
+}
+
+void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler) {
+  on_event = handler;
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  delegate = [VFDelegate new];
+  NSApp.delegate = delegate;
+  NSString *name = [NSString stringWithUTF8String:app_name];
+
+  NSMenu *bar = [NSMenu new], *appMenu = [NSMenu new];
+  NSMenuItem *appItem = [NSMenuItem new];
+  [appMenu addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+  appItem.submenu = appMenu;
+  [bar addItem:appItem];
+  NSApp.mainMenu = bar;
+
+  win = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, w, h)
+                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                                              NSWindowStyleMaskResizable
+                                      backing:NSBackingStoreBuffered
+                                        defer:YES];
+  win.releasedWhenClosed = NO;
+  win.title = name;
+  win.delegate = delegate;
+  win.backgroundColor = NSColor.blackColor;
+  VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+  view.wantsLayer = YES;
+  view.layer.backgroundColor = NSColor.blackColor.CGColor;
+  avlayer = [AVSampleBufferDisplayLayer layer];
+  avlayer.frame = view.layer.bounds;
+  avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+  avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
+  CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
+  CMTimebaseSetRate(timebase, 0.0);
+  avlayer.controlTimebase = timebase;
+  renderer = avlayer.sampleBufferRenderer;
+  [view.layer addSublayer:avlayer];
+  win.contentView = view;
+  [win makeFirstResponder:view];
+
+  NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
+    poll_metrics();
+  }];
+  [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+}
+
+void vf_app_run(void) { [NSApp run]; }
+
+void vf_app_quit(void) {
+  on_main(^{
+    [NSApp terminate:nil];
+  });
+}
+
+void vf_window_show(const char *title) {
+  NSString *t = title ? [NSString stringWithUTF8String:title] : nil;
+  on_main(^{
+    if (t) win.title = t;
+    avlayer.contentsScale = win.backingScaleFactor;
+    if (!win.visible && !shown_once) [win center];
+    shown_once = YES;
+    [win makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+  });
+}
+
+void vf_window_set_size(int w, int h) {
+  on_main(^{
+    [win setContentSize:NSMakeSize(w, h)];
+  });
+}
+
+int vf_window_visible(void) { return win.visible ? 1 : 0; }
+
+// 1 when some part of the window is visible on screen (not covered, not minimised, screen not asleep or locked).
+int vf_window_on_screen(void) { return win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0; }
+
+long vf_window_number(void) { return win.visible ? (long)win.windowNumber : -1; }
+
+// Hardware decoding available on this Mac for a CoreMedia codec type ('vp09', 'av01', 'avc1').
+int vf_hw_decode_supported(uint32_t codec) {
+  if (codec == kCMVideoCodecType_VP9) VTRegisterSupplementalVideoDecoderIfAvailable(codec);
+  return VTIsHardwareDecodeSupported(codec) ? 1 : 0;
+}
+
+int vf_presenter_ready(void) { return renderer.readyForMoreMediaData ? 1 : 0; }
+
+// Status of the renderer: 0 unknown, 1 rendering, 2 failed.
+int vf_presenter_status(void) { return (int)renderer.status; }
+
+// Enqueue one frame. The caller keeps its own reference to pb.
+int vf_presenter_enqueue(CVPixelBufferRef pb, int64_t pts_ns) {
+  if (!fmt || !CMVideoFormatDescriptionMatchesImageBuffer(fmt, pb)) {
+    if (fmt) CFRelease(fmt);
+    fmt = NULL;
+    if (CMVideoFormatDescriptionCreateForImageBuffer(NULL, pb, &fmt) != noErr) return -1;
+  }
+  CMSampleTimingInfo timing = {.duration = kCMTimeInvalid, .presentationTimeStamp = CMTimeMake(pts_ns, 1000000000), .decodeTimeStamp = kCMTimeInvalid};
+  CMSampleBufferRef sb = NULL;
+  if (CMSampleBufferCreateReadyWithImageBuffer(NULL, pb, fmt, &timing, &sb) != noErr || !sb) return -2;
+  [renderer enqueueSampleBuffer:sb];
+  CFRelease(sb);
+  return 0;
+}
+
+void vf_presenter_set_time(int64_t ns, double rate) { CMTimebaseSetRateAndAnchorTime(timebase, rate, CMTimeMake(ns, 1000000000), CMClockGetTime(CMClockGetHostTimeClock())); }
+
+void vf_presenter_set_rate(double rate) { CMTimebaseSetRate(timebase, rate); }
+
+int64_t vf_presenter_time_ns(void) {
+  CMTime t = CMTimeConvertScale(CMTimebaseGetTime(timebase), 1000000000, kCMTimeRoundingMethod_Default);
+  return t.value;
+}
+
+// Drop queued frames (after a seek); the frame on screen stays until the next one arrives.
+void vf_presenter_flush(void) { [renderer flush]; }
+
+// Drop queued frames and clear the picture (stop).
+void vf_presenter_clear(void) {
+  [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+  CMTimebaseSetRate(timebase, 0.0);
+}
+
+void vf_presenter_metrics(long *total, long *dropped, long *optimized) {
+  *total = atomic_load(&m_total);
+  *dropped = atomic_load(&m_dropped);
+  *optimized = atomic_load(&m_optimized);
+}
+
+// Fallback when the decoder's own pixel buffer is missing: copy NV12 planes into a new IOSurface-backed buffer.
+CVPixelBufferRef vf_pixelbuffer_from_nv12(int w, int h, const uint8_t *y, size_t ys, const uint8_t *uv, size_t uvs) {
+  NSDictionary *attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+  CVPixelBufferRef pb = NULL;
+  if (CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, (__bridge CFDictionaryRef)attrs, &pb) != kCVReturnSuccess) return NULL;
+  CVPixelBufferLockBaseAddress(pb, 0);
+  const uint8_t *src[2] = {y, uv};
+  size_t ss[2] = {ys, uvs};
+  for (int p = 0; p < 2; p++) {
+    uint8_t *dst = CVPixelBufferGetBaseAddressOfPlane(pb, p);
+    size_t ds = CVPixelBufferGetBytesPerRowOfPlane(pb, p), rows = CVPixelBufferGetHeightOfPlane(pb, p), row = MIN(ss[p], ds);
+    for (size_t r = 0; r < rows; r++) memcpy(dst + r * ds, src[p] + r * ss[p], row);
+  }
+  CVPixelBufferUnlockBaseAddress(pb, 0);
+  return pb;
+}
+
+int vf_pixelbuffer_has_iosurface(CVPixelBufferRef pb) { return CVPixelBufferGetIOSurface(pb) ? 1 : 0; }

@@ -1,0 +1,20 @@
+# VanFlick: notes for agents working on this repository
+
+A light YouTube player for the desktop (macOS first). This repository is public: nothing personal ever goes in (no home folders, user or computer names, IP addresses, emails, cookies or tokens), in files, commit messages or built artifacts.
+
+## Map
+
+- `brand.toml`: the only place the visible name lives. Identifiers stay neutral (`com.vanjobber.player`, `vanjobber-player`).
+- `crates/player`: the app and its command line, one Rust binary. `presenter.m` is the AppKit window and `AVSampleBufferDisplayLayer`; `engine.rs` the GStreamer pipeline; `extractor.rs` the yt-dlp interface; `rpc.rs` the control protocol and its schema (the machine-readable SSoT, mirrored in `docs/schema.json`); `app.rs` the GUI host and socket; `mcp.rs` the MCP adapter; `settings.rs` the settings folder.
+- `packages/checks`: the privacy gates (PII screen for files, commit messages and binaries; the default-deny allowlist of committed paths; the brand check).
+- `packages/measure`: the memory measurement (`docs/memory.md` has the method and the results).
+
+## Rules
+
+- Memory first: judge every change by the app's physical footprint, idle and peak, measured with `packages/measure`. Disk and binary size are secondary.
+- Local checks only (no GitHub Actions for tests or lint): `moon run :check` is the full gate; run it before every push and merge. `moon run repo:hooks` once per clone wires the commit and push hooks.
+- A new kind of committed file needs a line in `packages/checks/src/tracked.ts` (default deny). Personal settings (`*.local.toml`, `hosts/`) and cookies are refused everywhere.
+- The control protocol changes in `rpc.rs::schema()` first; regenerate `docs/schema.json` with `cargo run -p player -- schema > docs/schema.json` (a test fails when it is stale).
+- AppKit owns the main thread; never call `gst_macos_main`. The extractor runs only to resolve a video, never during playback.
+- MIT. No GPL code or GPL GStreamer plugins; GStreamer (LGPL) is linked dynamically, never vendored.
+- Building or running the app on a Mac is one heavy job at a time, in your own terminal, never in a subagent.

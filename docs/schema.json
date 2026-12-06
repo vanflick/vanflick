@@ -1,0 +1,1069 @@
+{
+  "app": {
+    "bundle_id": "com.vanjobber.player",
+    "command": "vanflick",
+    "display_name": "VanFlick"
+  },
+  "cli_only": [
+    {
+      "cli": "app",
+      "name": "app",
+      "summary": "Run the player app in the foreground (play starts it when needed)."
+    },
+    {
+      "cli": "resolve <url> [--codec ...]",
+      "name": "resolve",
+      "summary": "Run only the extractor and print the chosen streams."
+    },
+    {
+      "cli": "codecs",
+      "name": "codecs",
+      "summary": "Which codecs this Mac decodes in hardware, and the order auto uses."
+    },
+    {
+      "cli": "config path | config show [--origin]",
+      "name": "config",
+      "summary": "The settings folder and the effective settings with where each value came from."
+    },
+    {
+      "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit]",
+      "name": "add",
+      "summary": "Add one entry to the settings folder as a new file."
+    },
+    {
+      "cli": "list bookmark",
+      "name": "list",
+      "summary": "List entries of a kind from the settings folder."
+    },
+    {
+      "cli": "mcp",
+      "name": "mcp",
+      "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host)."
+    },
+    {
+      "cli": "version",
+      "name": "version",
+      "summary": "Version and build facts."
+    }
+  ],
+  "errors": {
+    "-32000": "the operation failed (message says why)",
+    "-32600": "invalid request",
+    "-32601": "unknown method",
+    "-32602": "invalid params",
+    "-32700": "parse error"
+  },
+  "methods": [
+    {
+      "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
+      "name": "play",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "codec": {
+            "default": "auto",
+            "description": "auto: the first codec in settings that this Mac decodes in hardware.",
+            "enum": [
+              "auto",
+              "vp9",
+              "h264",
+              "av1"
+            ]
+          },
+          "mute": {
+            "type": "boolean"
+          },
+          "start_s": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "url": {
+            "description": "A web address such as https://www.youtube.com/watch?v=...",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Resolve a YouTube page URL with the extractor and play it (replaces what is playing)."
+    },
+    {
+      "cli": "pause",
+      "name": "pause",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Pause."
+    },
+    {
+      "cli": "resume",
+      "name": "resume",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Resume (from the start after the end)."
+    },
+    {
+      "cli": "toggle",
+      "name": "toggle",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Pause when playing, otherwise resume."
+    },
+    {
+      "cli": "seek <seconds> | seek +<seconds> | seek -<seconds>",
+      "name": "seek",
+      "params": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "position_s"
+            ]
+          },
+          {
+            "required": [
+              "delta_s"
+            ]
+          }
+        ],
+        "properties": {
+          "delta_s": {
+            "type": "number"
+          },
+          "position_s": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Seek to a position, or by a signed offset, in seconds."
+    },
+    {
+      "cli": "volume [<0..1>] [--mute|--unmute]",
+      "name": "volume",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "mute": {
+            "type": "boolean"
+          },
+          "volume": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Set the volume (0 to 1) and/or mute."
+    },
+    {
+      "cli": "stop",
+      "name": "stop",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Stop and release the stream and decoder (the window stays open)."
+    },
+    {
+      "cli": "status",
+      "name": "status",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "memory": {
+            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "What is playing, where, and the app's own memory."
+    },
+    {
+      "cli": "quit",
+      "name": "quit",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "type": "object"
+      },
+      "summary": "Stop and quit the app."
+    },
+    {
+      "cli": "schema",
+      "name": "schema",
+      "params": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "result": {
+        "type": "object"
+      },
+      "summary": "This description."
+    }
+  ],
+  "protocol": "jsonrpc-2.0 over a Unix socket, newline-delimited",
+  "protocol_version": 1
+}

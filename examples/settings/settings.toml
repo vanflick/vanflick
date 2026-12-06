@@ -1,0 +1,23 @@
+# Example settings file. Copy what you want to change into your own settings folder (`vanflick config path`).
+# Every key is optional: anything you leave out keeps its built-in default (`vanflick config show --origin`).
+
+[player]
+# Codec order; the first one this Mac decodes in hardware wins. VP9 and H.264 use less memory than AV1.
+codecs = ["vp9", "h264", "av1"]
+max_height = 1080
+volume = 1.0
+mute = false
+
+[window]
+width = 862
+height = 485
+
+[extractor]
+# The extractor program. yt-dlp finds Deno on PATH by itself for YouTube's challenges.
+command = "yt-dlp"
+args = []
+timeout_secs = 90
+
+[signin]
+# Off by default. Sign-in is not built yet; when it is, the cookie lives in the macOS Keychain, never in this folder.
+enabled = false

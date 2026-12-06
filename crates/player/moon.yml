@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+layer: "application"
+language: "rust"
+tags: ["lang/rust", "lang/objc", "layer/app"]
+
+tasks:
+  fmt:
+    script: "cargo fmt --check"
+  lint:
+    script: "cargo clippy --all-targets -- -D warnings"
+  test:
+    script: "cargo test"
+  build:
+    # Release build with build-machine paths remapped out of the binary, then the PII screen on the artifact.
+    script: "../../scripts/build.sh"
+    options: { cache: false }
+  check:
+    deps: ["~:fmt", "~:lint", "~:test", "~:build"]

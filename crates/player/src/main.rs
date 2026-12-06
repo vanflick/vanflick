@@ -1,0 +1,351 @@
+//! The one binary: the player app (`app`) and its command line (every other command), which talks to the app over the
+//! control socket. Output is JSON on stdout; exit codes: 0 ok, 1 the operation failed, 2 usage, 3 the app is not running.
+mod app;
+mod brand;
+mod engine;
+mod extractor;
+mod ffi;
+mod mcp;
+mod rpc;
+mod settings;
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Global {
+    pub socket: PathBuf,
+    pub config_dir: PathBuf,
+}
+
+fn out(v: &Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn fail(code: u8, msg: impl Into<String>) -> ExitCode {
+    out(&json!({"error": msg.into()}));
+    ExitCode::from(code)
+}
+
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage: {} <command> [args] [--socket <path>] [--config-dir <dir>]   ({} schema lists every command)",
+        brand::COMMAND,
+        brand::COMMAND
+    );
+    ExitCode::from(2)
+}
+
+/// Pull `--name value` out of args.
+fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    if i + 1 >= args.len() {
+        return None;
+    }
+    let v = args.remove(i + 1);
+    args.remove(i);
+    Some(v)
+}
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let n = args.len();
+    args.retain(|a| a != name);
+    args.len() != n
+}
+
+fn log_path() -> PathBuf {
+    settings::home().join("Library/Logs").join(brand::BUNDLE_ID).join("app.log")
+}
+
+/// Start the app in the background when no app answers on the socket, and wait until it listens.
+pub fn ensure_app(g: &Global) -> Result<(), String> {
+    if rpc::call(&g.socket, "status", json!({}), Duration::from_secs(5)).is_ok() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let log = log_path();
+    if let Some(d) = log.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("{}: {e}", log.display()))?;
+    use std::os::unix::process::CommandExt;
+    Command::new(exe)
+        .arg("app")
+        .arg("--socket")
+        .arg(&g.socket)
+        .arg("--config-dir")
+        .arg(&g.config_dir)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(f.try_clone().map_err(|e| e.to_string())?)
+        .stderr(f)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("could not start the app: {e}"))?;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(100));
+        if rpc::call(&g.socket, "status", json!({}), Duration::from_secs(2)).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(format!("the app did not start; see {}", log.display()))
+}
+
+fn client(g: &Global, method: &str, params: Value) -> ExitCode {
+    match rpc::call(&g.socket, method, params, Duration::from_secs(30)) {
+        Ok(v) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(None) => fail(3, format!("the app is not running (no answer on {})", g.socket.display())),
+        Err(Some(e)) => fail(1, e),
+    }
+}
+
+fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let codec = take_opt(&mut args, "--codec");
+    let start = take_opt(&mut args, "--start");
+    let mute = take_flag(&mut args, "--mute");
+    let no_wait = take_flag(&mut args, "--no-wait");
+    let [url] = args.as_slice() else { return usage() };
+    let mut params = json!({"url": url});
+    if let Some(c) = codec {
+        params["codec"] = json!(c);
+    }
+    if let Some(s) = start {
+        match s.parse::<f64>() {
+            Ok(v) => params["start_s"] = json!(v),
+            Err(_) => return fail(2, format!("--start takes seconds, not {s}")),
+        }
+    }
+    if mute {
+        params["mute"] = json!(true);
+    }
+    if let Err(e) = ensure_app(g) {
+        return fail(1, e);
+    }
+    if let Err(e) = rpc::call(&g.socket, "play", params, Duration::from_secs(10)) {
+        return fail(1, e.unwrap_or_else(|| "the app stopped answering".into()));
+    }
+    if no_wait {
+        return client(g, "status", json!({}));
+    }
+    // Wait until the video plays (or fails): resolving takes a few seconds.
+    let t0 = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let s = match rpc::call(&g.socket, "status", json!({}), Duration::from_secs(5)) {
+            Ok(s) => s,
+            Err(e) => return fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
+        };
+        let state = s.get("state").and_then(Value::as_str).unwrap_or("");
+        let frames = s.pointer("/frames/enqueued").and_then(Value::as_i64).unwrap_or(0);
+        if (state == "playing" && frames > 0) || state == "error" || state == "ended" || t0.elapsed() > Duration::from_secs(180) {
+            out(&s);
+            return if state == "error" { ExitCode::from(1) } else { ExitCode::SUCCESS };
+        }
+    }
+}
+
+fn seek(g: &Global, args: Vec<String>) -> ExitCode {
+    let [a] = args.as_slice() else { return usage() };
+    let params = if a.starts_with('+') || a.starts_with('-') {
+        match a.parse::<f64>() {
+            Ok(d) => json!({"delta_s": d}),
+            Err(_) => return fail(2, format!("seek takes seconds: {a}")),
+        }
+    } else {
+        match a.parse::<f64>() {
+            Ok(p) => json!({"position_s": p}),
+            Err(_) => return fail(2, format!("seek takes seconds: {a}")),
+        }
+    };
+    client(g, "seek", params)
+}
+
+fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let mut params = json!({});
+    if take_flag(&mut args, "--mute") {
+        params["mute"] = json!(true);
+    }
+    if take_flag(&mut args, "--unmute") {
+        params["mute"] = json!(false);
+    }
+    if let Some(v) = args.first() {
+        match v.parse::<f64>() {
+            Ok(v) => params["volume"] = json!(v),
+            Err(_) => return fail(2, format!("volume takes 0 to 1: {v}")),
+        }
+    }
+    client(g, "volume", params)
+}
+
+fn load_settings(g: &Global) -> Result<settings::Loaded, String> {
+    settings::load(&g.config_dir)
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let socket = take_opt(&mut args, "--socket").map(PathBuf::from);
+    let config_dir = take_opt(&mut args, "--config-dir").map(PathBuf::from);
+    let g = Global {
+        socket: rpc::socket_path(socket.as_deref()),
+        config_dir: settings::folder(config_dir.as_deref()),
+    };
+    if args.is_empty() {
+        return usage();
+    }
+    let cmd = args.remove(0);
+    match cmd.as_str() {
+        "app" => {
+            let loaded = match load_settings(&g) {
+                Ok(l) => l,
+                Err(e) => return fail(1, e),
+            };
+            match app::run(loaded.settings, g.socket.clone()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(1, e),
+            }
+        }
+        "play" => play(&g, args),
+        "pause" | "resume" | "toggle" | "stop" | "status" | "quit" => client(&g, &cmd, json!({})),
+        "seek" => seek(&g, args),
+        "volume" => volume(&g, args),
+        "schema" => {
+            out(&rpc::schema());
+            ExitCode::SUCCESS
+        }
+        "mcp" => mcp::run(&g),
+        "resolve" => {
+            let codec = take_opt(&mut args, "--codec");
+            let [url] = args.as_slice() else { return usage() };
+            let l = match load_settings(&g) {
+                Ok(l) => l,
+                Err(e) => return fail(1, e),
+            };
+            let codecs = app::codec_order(&l.settings, codec.as_deref());
+            use extractor::Extractor;
+            match extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
+                url,
+                codecs: &codecs,
+                max_height: l.settings.player.max_height,
+            }) {
+                Ok(r) => {
+                    out(&serde_json::to_value(&r).unwrap_or_default());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(1, e),
+            }
+        }
+        "codecs" => {
+            let l = match load_settings(&g) {
+                Ok(l) => l,
+                Err(e) => return fail(1, e),
+            };
+            let hw: BTreeMap<&str, bool> = ["vp9", "h264", "av1"].into_iter().map(|c| (c, app::hw_supported(c))).collect();
+            out(&json!({"hardware_decode": hw, "auto_order": app::codec_order(&l.settings, None)}));
+            ExitCode::SUCCESS
+        }
+        "config" => {
+            let sub = args.first().map(String::as_str).unwrap_or("show");
+            match sub {
+                "path" => {
+                    out(&json!({"folder": g.config_dir, "exists": g.config_dir.is_dir(), "computer_name": settings::computer_name()}));
+                    ExitCode::SUCCESS
+                }
+                "show" => match load_settings(&g) {
+                    Ok(l) => {
+                        let mut v = json!({"folder": g.config_dir, "files": l.files, "settings": serde_json::to_value(&l.settings).unwrap_or_default()});
+                        if args.iter().any(|a| a == "--origin") {
+                            v["origin"] = json!(l.origin);
+                        }
+                        out(&v);
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(1, e),
+                },
+                _ => usage(),
+            }
+        }
+        "add" => add(&g, args),
+        "list" => {
+            let [kind] = args.as_slice() else { return usage() };
+            match settings::list(&g.config_dir, kind) {
+                Ok(v) => {
+                    out(&json!(v));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(1, e),
+            }
+        }
+        "version" | "--version" => {
+            out(
+                &json!({"name": brand::DISPLAY_NAME, "command": brand::COMMAND, "version": env!("CARGO_PKG_VERSION"),
+                "bundle_id": brand::BUNDLE_ID, "gstreamer": gstreamer_version()}),
+            );
+            ExitCode::SUCCESS
+        }
+        "help" | "--help" | "-h" => {
+            out(&rpc::schema());
+            ExitCode::SUCCESS
+        }
+        _ => usage(),
+    }
+}
+
+fn gstreamer_version() -> String {
+    let (a, b, c, _) = gstreamer::version();
+    format!("{a}.{b}.{c}")
+}
+
+fn add(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let no_commit = take_flag(&mut args, "--no-commit");
+    if args.is_empty() {
+        return usage();
+    }
+    let kind = args.remove(0);
+    let mut values = BTreeMap::new();
+    while !args.is_empty() {
+        let k = args.remove(0);
+        let Some(name) = k.strip_prefix("--") else {
+            return fail(2, format!("expected --field value, got {k}"));
+        };
+        if args.is_empty() {
+            return fail(2, format!("--{name} needs a value"));
+        }
+        values.insert(name.to_string(), args.remove(0));
+    }
+    match settings::add(&g.config_dir, &kind, &values) {
+        Err(e) => fail(1, e),
+        Ok(path) => {
+            let committed = !no_commit && commit(&g.config_dir, &path, &kind);
+            out(&json!({"added": path, "committed": committed}));
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+/// When the settings folder is a git repository, commit the new file (and nothing else). Never pushes.
+fn commit(dir: &Path, path: &Path, kind: &str) -> bool {
+    let git = |a: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(a)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !git(&["rev-parse", "--is-inside-work-tree"]) {
+        return false;
+    }
+    let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().to_string();
+    git(&["add", "--", &rel]) && git(&["commit", "-m", &format!("add {kind}: {rel}"), "--", &rel])
+}
