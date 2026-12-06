@@ -11,6 +11,11 @@
       "summary": "Run the player app in the foreground (play starts it when needed)."
     },
     {
+      "cli": "player --socket <path> [--show-errors]",
+      "name": "player",
+      "summary": "Internal: the player process the app starts for each video, on a private socket."
+    },
+    {
       "cli": "resolve <url> [--codec ...]",
       "name": "resolve",
       "summary": "Run only the extractor and print the chosen streams."
@@ -122,13 +127,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -238,13 +248,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -354,13 +369,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -470,13 +490,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -607,13 +632,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -733,13 +763,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -849,13 +884,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {
@@ -921,7 +961,7 @@
         ],
         "type": "object"
       },
-      "summary": "Stop and release the stream and decoder (the window stays open)."
+      "summary": "Stop: the player process exits and its window closes, which gives back everything the video held."
     },
     {
       "cli": "status",
@@ -965,13 +1005,18 @@
             "type": "boolean"
           },
           "memory": {
-            "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint).",
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
           },
           "muted": {
             "type": "boolean"
           },
           "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
             "type": "integer"
           },
           "position_s": {

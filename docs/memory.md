@@ -36,8 +36,28 @@ Every run decoded with `vtdechw0` (VideoToolbox, hardware) and copied no frame (
 
 - **VP9 needs the least memory, then H.264; AV1 costs about 70 MB more**, all of it in the decoder service. That is why the default codec order is VP9, H.264, AV1 (`player.codecs`), even on Macs that decode AV1 in hardware.
 - **The app itself stays near 45 MB while playing.** The rest is Apple's decoder service, which any player using the hardware decoder pays.
-- **Idle is 15 MB** before the first video. After `stop` the app keeps about 30 MB more than at start (GStreamer's loaded plugins and the window), and the decoder service is gone.
+- **Idle is 15 MB** before the first video. After `stop` the app kept about 30 MB more than at start (GStreamer's loaded plugins and the window); since the player process (above) it returns to its idle footprint.
 - **The startup peak is the extractor.** For about 2 s, yt-dlp and the Deno runtime it starts for YouTube's challenges add about 220 to 270 MB on top of the app, before the stream starts. They exit before playback, so they never overlap the playing peak. Resolving the next video while one plays would stack them on top of it; the app never does that today.
+
+## Giving memory back after stop, 2026-12-06 (M1)
+
+Until now a stopped video left the app at 43 to 49 MB (above): GStreamer keeps the plugins it loaded, their types and caches for the life of a process, and the memory a video leaves behind is too fragmented for malloc to return. Releasing the pipeline, the decoder and the layer in place was tried first and measured on the M1 below: 33.1 MB after stop before, 32.3 MB after, with 23 MB of small-allocation pages holding 9 MB of live data. So playback now runs in a player process (the same binary) that the app starts for a video and that exits when the video stops or its window closes. The app never loads GStreamer.
+
+Measured on a Mac mini with an Apple M1 and 16 GB on macOS 26.7.2, with the official GStreamer.framework 1.28.8 and the standalone yt-dlp (its single-file build unpacks itself on every run, which is why the extractor takes about 10 s there). Same method as above, one run per codec and build; the M1 has no AV1 decoder, so AV1 was not measured. Per-run numbers are in [memory-2026-12-06-m1-stop.json](memory-2026-12-06-m1-stop.json).
+
+|                                        | VP9 before | VP9 after | H.264 before | H.264 after |
+| -------------------------------------- | ---------- | --------- | ------------ | ----------- |
+| Idle, app started, no video            | 13.3       | **11.5**  | 13.4         | **11.5**    |
+| Idle after `stop`                      | 33.4       | **11.5**  | 39.2         | **11.4**    |
+| Playing 1080p60, whole tree            | 134.1      | 144.9     | 152.8        | 165.0       |
+| of which the app process               | 31.6       | 11.5      | 36.9         | 11.4        |
+| of which the player process            | —          | 31.1      | —            | 37.7        |
+| of which the decoder service           | 102.5      | 102.3     | 115.7        | 115.7       |
+| App process lifetime peak              | 34.9       | 11.6      | 40.2         | 11.9        |
+
+- **After stop the app is back at its idle footprint**, 11.5 MB, below the 13.3 MB it used to start at (it no longer initialises GStreamer), and the decoder service exits with the player.
+- **The cost:** about 11 MB more while a video plays, because the player is a second process with its own AppKit. Between videos and before the first one, the app saves 20 to 28 MB.
+- Every run decoded in hardware (`vtdechw0`) with no copied frames and the window on screen at every check.
 
 ## Limits of this measurement
 

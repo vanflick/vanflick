@@ -12,7 +12,9 @@ pub const EV_LAUNCHED: c_int = 5;
 pub const EV_REOPEN: c_int = 6;
 
 unsafe extern "C" {
-    fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn);
+    fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
+    fn vf_window_hide();
+    fn vf_yield_activation(pid: c_int);
     fn vf_app_run();
     fn vf_app_quit();
     fn vf_window_show(title: *const c_char);
@@ -31,7 +33,8 @@ unsafe extern "C" {
     fn vf_presenter_set_rate(rate: f64);
     fn vf_presenter_time_ns() -> i64;
     fn vf_presenter_flush();
-    fn vf_presenter_clear();
+    fn vf_presenter_prepare();
+    fn vf_presenter_release();
     fn vf_presenter_metrics(total: *mut c_long, dropped: *mut c_long, optimized: *mut c_long);
     fn vf_pixelbuffer_from_nv12(w: c_int, h: c_int, y: *const u8, ys: usize, uv: *const u8, uvs: usize) -> PixelBuffer;
     fn vf_pixelbuffer_has_iosurface(pb: PixelBuffer) -> c_int;
@@ -47,10 +50,18 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-/// Set up NSApplication, the menu and the (hidden) window. Main thread only, before `run`.
-pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn) {
+/// Set up NSApplication, the menu and the (hidden) window. Main thread only, before `run`. `accessory`: no Dock icon
+/// (the player process).
+pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn, accessory: bool) {
     let n = cstr(name);
-    unsafe { vf_app_init(n.as_ptr(), w, h, handler) }
+    unsafe { vf_app_init(n.as_ptr(), w, h, handler, accessory as c_int) }
+}
+pub fn window_hide() {
+    unsafe { vf_window_hide() }
+}
+/// Let the player process come to the front (cooperative activation).
+pub fn yield_activation(pid: u32) {
+    unsafe { vf_yield_activation(pid as c_int) }
 }
 /// Run AppKit on this (the main) thread until the app terminates.
 pub fn app_run() {
@@ -117,9 +128,15 @@ pub fn presenter_time_ns() -> i64 {
 pub fn presenter_flush() {
     unsafe { vf_presenter_flush() }
 }
-pub fn presenter_clear() {
-    unsafe { vf_presenter_clear() }
+/// Create the display layer for a new video (main thread, synchronous).
+pub fn presenter_prepare() {
+    unsafe { vf_presenter_prepare() }
 }
+/// Release the display layer, its frames and its clock. Only after enqueueing has stopped.
+pub fn presenter_release() {
+    unsafe { vf_presenter_release() }
+}
+
 /// The layer's own counters: (frames total, dropped, shown on the optimised compositing path); -1 before the first.
 pub fn presenter_metrics() -> (i64, i64, i64) {
     let (mut t, mut d, mut o): (c_long, c_long, c_long) = (0, 0, 0);
