@@ -389,13 +389,13 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         end_extractor_job(&cancel);
         if show {
             ffi::window_message(&why);
-            ffi::window_show(brand::DISPLAY_NAME);
+            show_window();
         }
         return Err(why);
     }
     if show {
         ffi::window_message(&format!("Loading {title}…"));
-        ffi::window_show(brand::DISPLAY_NAME);
+        show_window();
     }
     let res = match crate::signin::for_extractor(&settings) {
         Some(cookie) => YtDlp(&settings.extractor).account_list(url, limit, cookie.as_str(), Some(&cancel)),
