@@ -12,6 +12,7 @@ pub const EV_LAUNCHED: c_int = 5;
 pub const EV_REOPEN: c_int = 6;
 pub const EV_SEARCH: c_int = 7;
 pub const EV_PICK: c_int = 8;
+pub const EV_FEED: c_int = 9;
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);

@@ -78,6 +78,19 @@ pub fn schema() -> Value {
                     "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
                     "url": {"type": "string", "description": "A plain watch link, ready for play."}}}},
                 "extractor_ms": {"type": "integer"}, "extractor_peak_mb": {"type": ["number", "null"]}}}},
+            {"name": "feed", "summary": "New videos from the subscribed channels (their public feeds; no account). Subscribe with: add channel --url <address>.",
+             "cli": "feed [--days <n>] [--limit <n>] [--show]",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7, "description": "Videos published in the last n days."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+                "show": {"type": "boolean", "default": false, "description": "Also list them in the app's window and bring it forward."}}},
+             "result": {"type": "object", "required": ["days", "channels", "videos"], "properties": {
+                "days": {"type": "integer"},
+                "channels": {"type": "array", "items": {"type": "object", "properties": {
+                    "channel_id": {"type": "string"}, "title": {"type": ["string", "null"]}, "error": {"type": ["string", "null"]}}}},
+                "videos": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url", "published"], "properties": {
+                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": "string"}, "channel_id": {"type": "string"},
+                    "published": {"type": "string", "description": "RFC 3339"}, "url": {"type": "string"}}}}}}},
             {"name": "pause", "summary": "Pause.", "cli": "pause", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "resume", "summary": "Resume (from the start after the end).", "cli": "resume", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "toggle", "summary": "Pause when playing, otherwise resume.", "cli": "toggle", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
@@ -102,8 +115,8 @@ pub fn schema() -> Value {
             {"name": "resolve", "summary": "Run only the extractor and print the chosen streams.", "cli": "resolve <url> [--codec ...]"},
             {"name": "codecs", "summary": "Which codecs this Mac decodes in hardware, and the order auto uses.", "cli": "codecs"},
             {"name": "config", "summary": "The settings folder and the effective settings with where each value came from.", "cli": "config path | config show [--origin]"},
-            {"name": "add", "summary": "Add one entry to the settings folder as a new file.", "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit]"},
-            {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark"},
+            {"name": "add", "summary": "Add one entry to the settings folder as a new file.", "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit] | add channel --url <channel address, @handle or channel id> [--title <t>] [--note <n>] [--no-commit]"},
+            {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark | list channel"},
             {"name": "mcp", "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host).", "cli": "mcp"},
             {"name": "version", "summary": "Version and build facts.", "cli": "version"}
         ],

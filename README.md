@@ -42,6 +42,17 @@ vanflick search big buck bunny --show     # also list them in the window; double
 
 The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Searching runs yt-dlp once as its own short-lived process, never while a video plays: pause or stop first (a video that starts during a search stops the search). Over the socket and MCP the method is `search` with `query`, `limit` (up to 50) and `show`.
 
+## Subscriptions, without an account
+
+```sh
+vanflick add channel --url https://www.youtube.com/@BlenderOfficial   # one new file in channels.d/
+vanflick list channel
+vanflick feed                    # JSON: videos from the last 7 days, newest first (--days, --limit)
+vanflick feed --show             # also list them in the window
+```
+
+`add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them under the search field.
+
 ## The Dock app
 
 `moon run player:install` builds `VanFlick.app` (the same binary, in a normal app bundle with an icon), copies it to `~/Applications`, links `vanflick` into `~/.local/bin` so the command line and the app are one program, and adds the app to the end of your Dock once.

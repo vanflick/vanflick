@@ -199,10 +199,17 @@ pub struct Kind {
     pub name: &'static str,
     pub fields: &'static [(&'static str, bool)], // (field, required)
 }
-pub const KINDS: &[Kind] = &[Kind {
-    name: "bookmark",
-    fields: &[("title", true), ("url", true), ("note", false)],
-}];
+pub const KINDS: &[Kind] = &[
+    Kind {
+        name: "bookmark",
+        fields: &[("title", true), ("url", true), ("note", false)],
+    },
+    // A subscription: `add channel` resolves the channel id from the address before writing the file.
+    Kind {
+        name: "channel",
+        fields: &[("title", false), ("url", true), ("channel_id", true), ("note", false)],
+    },
+];
 
 /// Bookmarks from `bookmarks.toml` (`[[bookmark]]` tables) and `bookmarks.d/*.toml` (one entry per file).
 pub fn list(dir: &Path, kind: &str) -> Result<Vec<serde_json::Value>, String> {
@@ -248,6 +255,18 @@ pub fn add(dir: &Path, kind: &str, values: &BTreeMap<String, String>) -> Result<
             return Err(format!("a bookmark for {url} already exists"));
         }
     }
+    if kind == "channel" {
+        let id = &values["channel_id"];
+        if !crate::feeds::valid_channel_id(id) {
+            return Err(format!("not a channel id: {id}"));
+        }
+        if list(dir, kind)?
+            .iter()
+            .any(|e| e.get("channel_id").and_then(|u| u.as_str()) == Some(id))
+        {
+            return Err(format!("already subscribed to {id}"));
+        }
+    }
     let mut t = Table::new();
     for (f, v) in values {
         t.insert(f.clone(), Value::String(v.clone()));
@@ -265,6 +284,7 @@ pub fn add(dir: &Path, kind: &str, values: &BTreeMap<String, String>) -> Result<
         .unwrap_or(0);
     let slug: String = values
         .get("title")
+        .or_else(|| values.get("channel_id"))
         .map(String::as_str)
         .unwrap_or(kind)
         .to_lowercase()
@@ -325,5 +345,20 @@ mod tests {
         assert!(add(&d, "bookmark", &v).is_err());
         v.insert("colour".into(), "red".into());
         assert!(add(&d, "bookmark", &v).is_err());
+    }
+
+    #[test]
+    fn channels_are_one_file_each_and_unique() {
+        let d = tmpdir("channel");
+        let mut v = BTreeMap::new();
+        v.insert("url".to_string(), "https://www.youtube.com/@BlenderOfficial".to_string());
+        v.insert("channel_id".to_string(), "UCSMOQeBJ2RAnuFungnQOxLg".to_string());
+        v.insert("title".to_string(), "Blender".to_string());
+        let p = add(&d, "channel", &v).unwrap();
+        assert!(p.starts_with(d.join("channels.d")));
+        assert!(add(&d, "channel", &v).is_err());
+        v.insert("channel_id".to_string(), "not-an-id".to_string());
+        assert!(add(&d, "channel", &v).is_err());
+        assert_eq!(list(&d, "channel").unwrap().len(), 1);
     }
 }

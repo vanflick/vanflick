@@ -4,6 +4,7 @@ mod app;
 mod brand;
 mod engine;
 mod extractor;
+mod feeds;
 mod ffi;
 mod link;
 mod mcp;
@@ -214,6 +215,44 @@ fn search(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
 }
 
+/// New videos from the subscribed channels. Read here unless --show asks the app to list them in its window.
+fn feed(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let days = take_opt(&mut args, "--days");
+    let limit = take_opt(&mut args, "--limit");
+    let show = take_flag(&mut args, "--show");
+    if !args.is_empty() {
+        return usage();
+    }
+    let mut params = json!({"show": show});
+    for (name, v) in [("days", days), ("limit", limit)] {
+        if let Some(v) = v {
+            match v.parse::<u32>() {
+                Ok(n) => params[name] = json!(n),
+                Err(_) => return fail(2, format!("--{name} takes a number, not {v}")),
+            }
+        }
+    }
+    if show {
+        if let Err(e) = ensure_app(g) {
+            return fail(1, e);
+        }
+        return match rpc::call(&g.socket, "feed", params, Duration::from_secs(60)) {
+            Ok(v) => {
+                out(&v);
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
+        };
+    }
+    match app::feed_json(&g.config_dir, &params) {
+        Ok((v, _)) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(1, e),
+    }
+}
+
 fn seek(g: &Global, args: Vec<String>) -> ExitCode {
     let [a] = args.as_slice() else { return usage() };
     let params = if a.starts_with('+') || a.starts_with('-') {
@@ -290,6 +329,7 @@ fn main() -> ExitCode {
         "pause" | "resume" | "toggle" | "stop" | "status" | "quit" => client(&g, &cmd, json!({})),
         "seek" => seek(&g, args),
         "search" => search(&g, args),
+        "feed" => feed(&g, args),
         "volume" => volume(&g, args),
         "schema" => {
             out(&rpc::schema());
@@ -394,6 +434,23 @@ fn add(g: &Global, mut args: Vec<String>) -> ExitCode {
             return fail(2, format!("--{name} needs a value"));
         }
         values.insert(name.to_string(), args.remove(0));
+    }
+    if kind == "channel" && !values.contains_key("channel_id") {
+        let Some(url) = values.get("url").cloned() else {
+            return fail(2, "channel needs --url (a channel address, an @handle or a channel id)");
+        };
+        match feeds::channel_id_of(&url) {
+            Ok(id) => {
+                if !values.contains_key("title") {
+                    let c = feeds::fetch_channel(&id);
+                    if let Some(t) = c.title {
+                        values.insert("title".into(), t);
+                    }
+                }
+                values.insert("channel_id".into(), id);
+            }
+            Err(e) => return fail(1, e),
+        }
     }
     match settings::add(&g.config_dir, &kind, &values) {
         Err(e) => fail(1, e),

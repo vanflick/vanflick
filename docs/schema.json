@@ -31,12 +31,12 @@
       "summary": "The settings folder and the effective settings with where each value came from."
     },
     {
-      "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit]",
+      "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit] | add channel --url <channel address, @handle or channel id> [--title <t>] [--note <n>] [--no-commit]",
       "name": "add",
       "summary": "Add one entry to the settings folder as a new file."
     },
     {
-      "cli": "list bookmark",
+      "cli": "list bookmark | list channel",
       "name": "list",
       "summary": "List entries of a kind from the settings folder."
     },
@@ -305,6 +305,104 @@
         "type": "object"
       },
       "summary": "Search YouTube with the extractor (a separate, short-lived process). Refused while a video plays; pause or stop first."
+    },
+    {
+      "cli": "feed [--days <n>] [--limit <n>] [--show]",
+      "name": "feed",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "default": 7,
+            "description": "Videos published in the last n days.",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "description": "Also list them in the app's window and bring it forward.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "channels": {
+            "items": {
+              "properties": {
+                "channel_id": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "videos": {
+            "items": {
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "channel_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "published": {
+                  "description": "RFC 3339",
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "url",
+                "published"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "channels",
+          "videos"
+        ],
+        "type": "object"
+      },
+      "summary": "New videos from the subscribed channels (their public feeds; no account). Subscribe with: add channel --url <address>."
     },
     {
       "cli": "pause",
