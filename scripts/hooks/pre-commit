@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Repo pre-commit: default-deny of committed paths, then the PII screen on what is staged.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+bun packages/checks/src/cli.ts tracked --staged
+bun packages/checks/src/cli.ts pii staged

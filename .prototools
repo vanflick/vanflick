@@ -1,0 +1,3 @@
+# proto: toolchain pins for this repo (the SSoT for versions). Rust is pinned in rust-toolchain.toml (rustup).
+bun = "1.4.5"
+moon = "2.6.8"

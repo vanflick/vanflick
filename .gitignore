@@ -1,0 +1,34 @@
+# Claude Code: track only the shared config (use * not / so negation works)
+.claude/*
+!.claude/settings.json
+!.claude/CLAUDE.md
+!.claude/skills/
+!.claude/commands/
+!.claude/agents/
+!.claude/rules/
+!.claude/hooks/
+!.claude/output-styles/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+
+# Build output and dependencies
+/target/
+node_modules/
+/dist/
+.moon/cache/
+.moon/docker/
+
+# Measurements stay local until reviewed and screened (docs/memory.md carries the published numbers)
+/measurements/
+
+# Personal settings and secrets can never be committed (default-deny; `moon run checks:tracked` enforces the allowlist)
+*.local.toml
+hosts/
+cookies*.txt
+*.cookies
+*.netscape
+.env
+.env.*
+*.pem
+*.key
