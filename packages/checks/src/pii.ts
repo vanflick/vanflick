@@ -32,6 +32,7 @@ const PLACEHOLDER_USERS = new Set([
 const isPublicIp = (ip: string): boolean => {
   const o = ip.split(".").map(Number);
   if (o.length !== 4 || o.some((n) => !Number.isInteger(n) || n > 255)) return false;
+  if (ip.split(".").some((part) => part.length > 1 && part.startsWith("0"))) return false; // codec strings such as vp09.00.51.08
   const [a = 0, b = 0, c = 0] = o;
   if (a === 0 || a === 127 || a === 255) return false; // this host, loopback, broadcast
   if (a === 192 && b === 0 && c === 2) return false; // documentation (RFC 5737)
@@ -48,7 +49,7 @@ export const RULES: Rule[] = [
   },
   {
     name: "ip-address",
-    re: /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g,
+    re: /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g,
     allow: (m) => !isPublicIp(m[0]),
   },
   {

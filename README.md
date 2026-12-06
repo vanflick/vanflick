@@ -1,3 +1,70 @@
 # VanFlick
 
-A light desktop player for YouTube videos, built to use far less memory than a web browser. Early work in progress: nothing to install yet.
+A light desktop player for YouTube videos, built to use far less memory than a web browser. It plays a video in a plain native window, and you (or an AI agent) control it from the command line.
+
+Early work in progress: macOS on Apple silicon only, built from source, no installer yet.
+
+## Your settings folder
+
+VanFlick works with no settings at all: its defaults are built in, and updating the app never touches your files. When you want to change something, put a small TOML file in your settings folder. The app only reads that folder; it never writes to it.
+
+- **Where it is:** `~/.config/vanjobber-player` (run `vanflick config path`). Move it anywhere with `--config-dir <folder>` or the `VANJOBBER_PLAYER_CONFIG_DIR` environment variable, for example into a cloud drive.
+- **What goes in it:** `settings.toml` with only the keys you change (start from [examples/settings/settings.toml](examples/settings/settings.toml)). Long lists get a drop-in folder: every file in `settings.d/` is read in name order, and `bookmarks.d/` holds one bookmark per file.
+- **Values for one computer only:** `settings.local.toml`, or `hosts/<computer name>.toml` (the name is in `vanflick config path`). Both are read last.
+- **See what is in effect and where each value came from:** `vanflick config show --origin`.
+- **Add an entry without editing a file:** `vanflick add bookmark --title "Big Buck Bunny" --url "https://www.youtube.com/watch?v=aqz-KE-bpKQ"` writes one new file in `bookmarks.d/`, and commits it when the folder is a git repository. AI agents should only ever add entries this way ([examples/settings/AGENTS.md](examples/settings/AGENTS.md)).
+- **Several computers:** make the folder a private git repository and clone it on each computer (the `.local.toml` files stay on their computer if you list them in that repository's `.gitignore`), or keep the folder in a cloud drive and point `--config-dir` at it. Never keep your settings in a fork of this public repository.
+- **Never in the folder:** cookies, passwords or tokens. Sign-in, when it arrives, keeps your YouTube cookie in the macOS Keychain.
+
+## Playing a video
+
+```sh
+vanflick play https://www.youtube.com/watch?v=aqz-KE-bpKQ
+vanflick pause
+vanflick seek 120        # to 2:00; or seek +10 / seek -10
+vanflick resume
+vanflick status          # JSON: state, position, stream, decoder, frames, memory
+vanflick stop            # releases the stream and the decoder; the window stays
+vanflick quit
+```
+
+`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback.
+
+The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
+
+## For AI agents and scripts
+
+- Every command prints JSON on stdout and exits with 0 (done), 1 (failed; the JSON says why), 2 (usage) or 3 (the app is not running).
+- `vanflick schema` prints every command and control method with JSON Schemas for its parameters and result ([docs/schema.json](docs/schema.json)).
+- The app listens on a JSON-RPC 2.0 socket that only your user can open (`$TMPDIR/com.vanjobber.player.sock`; newline-delimited). The command line, the window and agents all use it.
+- `vanflick mcp` is an MCP server on stdio with one tool per control method. Add it to your agent host's MCP servers; it runs only while an agent is connected.
+
+## How it works
+
+- **Engine:** GStreamer `playbin3` fetches and decodes with the Mac's hardware decoder (VideoToolbox, `vtdechw`).
+- **Picture:** our own presenter puts each decoded frame (an IOSurface-backed buffer straight from the decoder, never copied) on an `AVSampleBufferDisplayLayer` in a plain AppKit window. AppKit owns the main thread.
+- **Extractor:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (with [Deno](https://deno.com) for YouTube's challenges) runs as a separate process once per video to find the stream addresses, never during playback, behind an interface that lets it be replaced.
+- **Memory first:** every choice is judged by the app's resident memory (physical footprint), measured as in [docs/memory.md](docs/memory.md).
+
+## Building from source
+
+Needs macOS 14 or later on Apple silicon, [Homebrew](https://brew.sh), [rustup](https://rustup.rs) and [proto](https://moonrepo.dev/proto).
+
+```sh
+brew install gstreamer yt-dlp deno git
+proto use                      # bun and moon at the versions in .prototools
+bun install
+moon run repo:hooks            # this repository's commit and push checks (git 2.54 or later)
+moon run player:build          # target/release/vanflick, screened for personal data
+moon run :check                # the full local gate: formatting, lint, tests, build, privacy checks
+```
+
+GStreamer is linked dynamically from your own installation (LGPL) and is not shipped in this repository. VanFlick does not use GPL GStreamer plugins.
+
+## Using YouTube
+
+VanFlick is an independent project, not made or endorsed by YouTube or Google. Watching through a third-party client is not something YouTube's terms authorise, and signing in with an account may put that account at risk (yt-dlp warns about this too). Sign-in will stay off unless you turn it on.
+
+## Licence
+
+[MIT](LICENSE).

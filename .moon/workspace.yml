@@ -2,6 +2,7 @@
 # Explicit project map: one project per directory.
 projects:
   repo: "."
+  player: "crates/player"
   checks: "packages/checks"
 
 vcs:

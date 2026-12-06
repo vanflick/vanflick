@@ -16,7 +16,7 @@ test("home folders are found, placeholders are not", () => {
 
 test("public and private addresses are found; loopback and documentation ranges are not", () => {
   expect(rules(`from ${ip(8, 8, 4, 4)} and ${ip(10, 0, 0, 12)}`)).toEqual(["ip-address", "ip-address"]); // pii-screen: allow
-  expect(rules("127.0.0.1 0.0.0.0 192.0.2.10 version 1.28.9")).toEqual([]); // pii-screen: allow
+  expect(rules("127.0.0.1 0.0.0.0 192.0.2.10 version 1.28.9 vp09.00.51.08 v1.2.3.4")).toEqual([]); // pii-screen: allow
 });
 
 test("emails are found except noreply and example", () => {

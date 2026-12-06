@@ -1,0 +1,135 @@
+//! The control protocol: JSON-RPC 2.0, one JSON object per line, on a Unix socket only the user can open. The GUI host
+//! serves it; the CLI and the MCP adapter are clients. `schema()` is the single machine-readable description that the
+//! CLI prints, the MCP adapter turns into tools, and docs/schema.json mirrors (checked by a test).
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub fn socket_path(override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return p.to_path_buf();
+    }
+    if let Some(p) = std::env::var_os(crate::brand::env_var("SOCKET")).filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
+    }
+    // The per-user temporary folder ($TMPDIR on macOS) is private to the user.
+    std::env::temp_dir().join(format!("{}.sock", crate::brand::BUNDLE_ID))
+}
+
+fn status_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["state", "pid"],
+        "properties": {
+            "state": {"enum": ["idle", "resolving", "loading", "playing", "paused", "ended", "error"]},
+            "error": {"type": ["string", "null"]},
+            "url": {"type": ["string", "null"]},
+            "title": {"type": ["string", "null"]},
+            "video_id": {"type": ["string", "null"]},
+            "position_s": {"type": ["number", "null"]},
+            "duration_s": {"type": ["number", "null"]},
+            "volume": {"type": "number"},
+            "muted": {"type": "boolean"},
+            "stream": {"type": ["object", "null"], "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory."},
+            "buffering": {"type": "boolean", "description": "Paused by itself while the network queue refills."},
+            "hardware_decoder": {"type": "boolean"},
+            "decoders": {"type": "array", "items": {"type": "string"}},
+            "frames": {"type": ["object", "null"], "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy."},
+            "memory": {"type": "object", "description": "This process: footprint_mb now and peak_mb (lifetime peak physical footprint)."},
+            "pid": {"type": "integer"},
+            "window_on_screen": {"type": "boolean", "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen)."},
+            "window_id": {"type": ["integer", "null"], "description": "The window's number while it is on screen (screencapture -l <id> captures only this window)."}
+        }
+    })
+}
+
+/// Every method: name, summary, params (JSON Schema), result (JSON Schema), and the CLI form.
+pub fn schema() -> Value {
+    let status = status_schema();
+    json!({
+        "protocol": "jsonrpc-2.0 over a Unix socket, newline-delimited",
+        "protocol_version": PROTOCOL_VERSION,
+        "app": {"display_name": crate::brand::DISPLAY_NAME, "command": crate::brand::COMMAND, "bundle_id": crate::brand::BUNDLE_ID},
+        "methods": [
+            {"name": "play", "summary": "Resolve a YouTube page URL with the extractor and play it (replaces what is playing).",
+             "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
+             "params": {"type": "object", "required": ["url"], "additionalProperties": false, "properties": {
+                "url": {"type": "string", "description": "A web address such as https://www.youtube.com/watch?v=..."},
+                "codec": {"enum": ["auto", "vp9", "h264", "av1"], "default": "auto", "description": "auto: the first codec in settings that this Mac decodes in hardware."},
+                "start_s": {"type": "number", "minimum": 0},
+                "mute": {"type": "boolean"}}},
+             "result": status.clone()},
+            {"name": "pause", "summary": "Pause.", "cli": "pause", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "resume", "summary": "Resume (from the start after the end).", "cli": "resume", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "toggle", "summary": "Pause when playing, otherwise resume.", "cli": "toggle", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "seek", "summary": "Seek to a position, or by a signed offset, in seconds.",
+             "cli": "seek <seconds> | seek +<seconds> | seek -<seconds>",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "position_s": {"type": "number", "minimum": 0}, "delta_s": {"type": "number"}},
+                "oneOf": [{"required": ["position_s"]}, {"required": ["delta_s"]}]},
+             "result": status.clone()},
+            {"name": "volume", "summary": "Set the volume (0 to 1) and/or mute.", "cli": "volume [<0..1>] [--mute|--unmute]",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"}}},
+             "result": status.clone()},
+            {"name": "stop", "summary": "Stop and release the stream and decoder (the window stays open).", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
+            {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},
+            {"name": "schema", "summary": "This description.", "cli": "schema", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}}
+        ],
+        "cli_only": [
+            {"name": "app", "summary": "Run the player app in the foreground (play starts it when needed).", "cli": "app"},
+            {"name": "resolve", "summary": "Run only the extractor and print the chosen streams.", "cli": "resolve <url> [--codec ...]"},
+            {"name": "codecs", "summary": "Which codecs this Mac decodes in hardware, and the order auto uses.", "cli": "codecs"},
+            {"name": "config", "summary": "The settings folder and the effective settings with where each value came from.", "cli": "config path | config show [--origin]"},
+            {"name": "add", "summary": "Add one entry to the settings folder as a new file.", "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit]"},
+            {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark"},
+            {"name": "mcp", "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host).", "cli": "mcp"},
+            {"name": "version", "summary": "Version and build facts.", "cli": "version"}
+        ],
+        "errors": {"-32700": "parse error", "-32600": "invalid request", "-32601": "unknown method", "-32602": "invalid params", "-32000": "the operation failed (message says why)"}
+    })
+}
+
+pub fn ok(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+pub fn err(id: &Value, code: i64, message: impl Into<String>) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
+}
+
+/// One request over a fresh connection. Errors: Err(None) when no app is listening, Err(Some(msg)) otherwise.
+pub fn call(sock: &Path, method: &str, params: Value, timeout: Duration) -> Result<Value, Option<String>> {
+    let mut s = UnixStream::connect(sock).map_err(|_| None)?;
+    s.set_read_timeout(Some(timeout)).ok();
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    writeln!(s, "{req}").map_err(|e| Some(e.to_string()))?;
+    let mut line = String::new();
+    BufReader::new(&s)
+        .read_line(&mut line)
+        .map_err(|e| Some(format!("no answer from the app: {e}")))?;
+    let v: Value = serde_json::from_str(&line).map_err(|e| Some(format!("bad answer from the app: {e}")))?;
+    if let Some(e) = v.get("error") {
+        return Err(Some(e.get("message").and_then(Value::as_str).unwrap_or("error").to_string()));
+    }
+    Ok(v.get("result").cloned().unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn docs_schema_matches() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/schema.json");
+        let want = serde_json::to_string_pretty(&super::schema()).unwrap() + "\n";
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            have == want,
+            "docs/schema.json is stale: run `cargo run -p player -- schema > docs/schema.json`"
+        );
+    }
+}

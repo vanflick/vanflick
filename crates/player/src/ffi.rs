@@ -1,0 +1,143 @@
+//! Bindings to the Objective-C presenter (presenter.m) and the few system calls the app needs.
+use std::ffi::{CString, c_char, c_int, c_long, c_void};
+
+pub type PixelBuffer = *mut c_void; // CVPixelBufferRef
+pub type EventFn = extern "C" fn(event: c_int, value: f64);
+
+pub const EV_CLOSE: c_int = 1;
+pub const EV_TOGGLE: c_int = 2;
+pub const EV_SEEK_BY: c_int = 3;
+pub const EV_QUIT: c_int = 4;
+
+unsafe extern "C" {
+    fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn);
+    fn vf_app_run();
+    fn vf_app_quit();
+    fn vf_window_show(title: *const c_char);
+    fn vf_window_set_size(w: c_int, h: c_int);
+    fn vf_hw_decode_supported(codec: u32) -> c_int;
+    fn vf_window_number() -> c_long;
+    fn vf_window_on_screen() -> c_int;
+    fn vf_presenter_ready() -> c_int;
+    fn vf_presenter_status() -> c_int;
+    fn vf_presenter_enqueue(pb: PixelBuffer, pts_ns: i64) -> c_int;
+    fn vf_presenter_set_time(ns: i64, rate: f64);
+    fn vf_presenter_set_rate(rate: f64);
+    fn vf_presenter_time_ns() -> i64;
+    fn vf_presenter_flush();
+    fn vf_presenter_clear();
+    fn vf_presenter_metrics(total: *mut c_long, dropped: *mut c_long, optimized: *mut c_long);
+    fn vf_pixelbuffer_from_nv12(w: c_int, h: c_int, y: *const u8, ys: usize, uv: *const u8, uvs: usize) -> PixelBuffer;
+    fn vf_pixelbuffer_has_iosurface(pb: PixelBuffer) -> c_int;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferRetain(pb: PixelBuffer) -> PixelBuffer;
+    fn CVPixelBufferRelease(pb: PixelBuffer);
+}
+
+fn cstr(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// Set up NSApplication, the menu and the (hidden) window. Main thread only, before `run`.
+pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn) {
+    let n = cstr(name);
+    unsafe { vf_app_init(n.as_ptr(), w, h, handler) }
+}
+/// Run AppKit on this (the main) thread until the app terminates.
+pub fn app_run() {
+    unsafe { vf_app_run() }
+}
+pub fn app_quit() {
+    unsafe { vf_app_quit() }
+}
+pub fn window_show(title: &str) {
+    let t = cstr(title);
+    unsafe { vf_window_show(t.as_ptr()) }
+}
+pub fn window_set_size(w: i32, h: i32) {
+    unsafe { vf_window_set_size(w, h) }
+}
+/// The window's number (CGWindowID) while it is on screen, for `screencapture -l`.
+pub fn window_id() -> Option<i64> {
+    let n = unsafe { vf_window_number() } as i64;
+    (n > 0).then_some(n)
+}
+/// Whether any part of the window is visible (macOS stops drawing covered windows, which lowers their cost).
+pub fn window_on_screen() -> bool {
+    unsafe { vf_window_on_screen() != 0 }
+}
+pub fn hw_decode_supported(fourcc: &[u8; 4]) -> bool {
+    unsafe { vf_hw_decode_supported(u32::from_be_bytes(*fourcc)) != 0 }
+}
+pub fn presenter_ready() -> bool {
+    unsafe { vf_presenter_ready() != 0 }
+}
+pub fn presenter_failed() -> bool {
+    unsafe { vf_presenter_status() == 2 }
+}
+pub fn presenter_enqueue(pb: PixelBuffer, pts_ns: i64) -> bool {
+    unsafe { vf_presenter_enqueue(pb, pts_ns) == 0 }
+}
+pub fn presenter_set_time(ns: i64, rate: f64) {
+    unsafe { vf_presenter_set_time(ns, rate) }
+}
+pub fn presenter_set_rate(rate: f64) {
+    unsafe { vf_presenter_set_rate(rate) }
+}
+pub fn presenter_time_ns() -> i64 {
+    unsafe { vf_presenter_time_ns() }
+}
+pub fn presenter_flush() {
+    unsafe { vf_presenter_flush() }
+}
+pub fn presenter_clear() {
+    unsafe { vf_presenter_clear() }
+}
+/// The layer's own counters: (frames total, dropped, shown on the optimised compositing path); -1 before the first.
+pub fn presenter_metrics() -> (i64, i64, i64) {
+    let (mut t, mut d, mut o): (c_long, c_long, c_long) = (0, 0, 0);
+    unsafe { vf_presenter_metrics(&mut t, &mut d, &mut o) };
+    (t, d, o)
+}
+
+/// An owned CVPixelBuffer reference.
+pub struct OwnedPixelBuffer(PixelBuffer);
+unsafe impl Send for OwnedPixelBuffer {}
+impl OwnedPixelBuffer {
+    /// Take a new reference to a buffer someone else owns.
+    ///
+    /// # Safety
+    /// `pb` must be a valid CVPixelBufferRef.
+    pub unsafe fn retain(pb: PixelBuffer) -> Self {
+        Self(unsafe { CVPixelBufferRetain(pb) })
+    }
+    pub fn copy_nv12(w: i32, h: i32, y: &[u8], ys: usize, uv: &[u8], uvs: usize) -> Option<Self> {
+        let pb = unsafe { vf_pixelbuffer_from_nv12(w, h, y.as_ptr(), ys, uv.as_ptr(), uvs) };
+        (!pb.is_null()).then_some(Self(pb))
+    }
+    pub fn ptr(&self) -> PixelBuffer {
+        self.0
+    }
+    pub fn has_iosurface(&self) -> bool {
+        unsafe { vf_pixelbuffer_has_iosurface(self.0) != 0 }
+    }
+}
+impl Drop for OwnedPixelBuffer {
+    fn drop(&mut self) {
+        unsafe { CVPixelBufferRelease(self.0) }
+    }
+}
+
+/// Physical footprint now and the lifetime peak of a process, in bytes (the counters `footprint` reports).
+pub fn footprint(pid: i32) -> Option<(u64, u64)> {
+    // rusage_info_v4 is 37 u64 words in <sys/resource.h>: ri_phys_footprint is word 9, ri_lifetime_max_phys_footprint 30.
+    let mut buf = [0u64; 64];
+    let rc = unsafe { proc_pid_rusage(pid, 4, buf.as_mut_ptr() as *mut c_void) };
+    (rc == 0).then(|| (buf[9], buf[30]))
+}
+unsafe extern "C" {
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
+}
