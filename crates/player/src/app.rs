@@ -269,7 +269,7 @@ fn search(params: &Value) -> Result<Value, String> {
     };
     if show {
         ffi::window_message("Searching…");
-        ffi::window_show(brand::DISPLAY_NAME);
+        show_window();
     }
     let res = YtDlp(&settings.extractor).search(&query, limit, Some(&cancel));
     let mut c = ctl().lock().unwrap();
@@ -392,6 +392,12 @@ fn watch_player() {
     }
 }
 
+/// Show the app's window, building its search field and list the first time (not at start, which keeps idle low).
+fn show_window() {
+    ffi::library_enable();
+    ffi::window_show(brand::DISPLAY_NAME);
+}
+
 /// The message shown when the app is clicked without a YouTube link on the clipboard.
 pub fn copy_hint() -> String {
     format!("Copy a YouTube link, then click {}", brand::DISPLAY_NAME)
@@ -414,7 +420,7 @@ fn clipboard_action() {
                 }
                 None => {
                     ffi::window_message(&copy_hint());
-                    ffi::window_show(brand::DISPLAY_NAME);
+                    show_window();
                 }
             }
         }
@@ -459,7 +465,6 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         listed: Vec::new(),
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
-    ffi::library_enable();
     ffi::window_set_size(w, h);
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {
