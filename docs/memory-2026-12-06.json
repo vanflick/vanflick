@@ -1,0 +1,633 @@
+{
+  "date": "2026-12-06",
+  "machine": {
+    "chip": "Apple M3 Max",
+    "macos": "26.7.3"
+  },
+  "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+  "warmup_s": 30,
+  "window_s": 300,
+  "idle_s": 60,
+  "runs": [
+    {
+      "run": "av1_r1",
+      "codec": "av1",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "av01.0.09M.08",
+        "video_format": "399",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 3.24,
+      "idle_before_play": {
+        "median_mb": 15.1,
+        "p95_mb": 15.1,
+        "max_mb": 15.3,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 69.2,
+        "p95_mb": 353.6,
+        "max_mb": 391.3,
+        "n": 31
+      },
+      "warmup": {
+        "median_mb": 218.3,
+        "p95_mb": 222.1,
+        "max_mb": 222.1,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 215.5,
+        "p95_mb": 218.5,
+        "max_mb": 221.1,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 46.1,
+        "p95_mb": 46.7,
+        "max_mb": 47,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 50,
+      "extractor": {
+        "ms": 2347,
+        "peak_mb": 108.5
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19767,
+        "dropped": 18,
+        "enqueued": 19846,
+        "late": 0,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "av1_r2",
+      "codec": "av1",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "av01.0.09M.08",
+        "video_format": "399",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.92,
+      "idle_before_play": {
+        "median_mb": 15.5,
+        "p95_mb": 15.5,
+        "max_mb": 15.6,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 85.4,
+        "p95_mb": 336.4,
+        "max_mb": 364.7,
+        "n": 28
+      },
+      "warmup": {
+        "median_mb": 216.8,
+        "p95_mb": 220.3,
+        "max_mb": 220.6,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 213.3,
+        "p95_mb": 216.9,
+        "max_mb": 220,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 43.4,
+        "p95_mb": 43.8,
+        "max_mb": 44,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 48.4,
+      "extractor": {
+        "ms": 2212,
+        "peak_mb": 113.4
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19792,
+        "dropped": 4,
+        "enqueued": 19851,
+        "late": 0,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "av1_r3",
+      "codec": "av1",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "av01.0.09M.08",
+        "video_format": "399",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.85,
+      "idle_before_play": {
+        "median_mb": 15.2,
+        "p95_mb": 15.3,
+        "max_mb": 15.3,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 69.3,
+        "p95_mb": 357.4,
+        "max_mb": 363.7,
+        "n": 27
+      },
+      "warmup": {
+        "median_mb": 216.5,
+        "p95_mb": 221.3,
+        "max_mb": 223.5,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 213.8,
+        "p95_mb": 217,
+        "max_mb": 220.6,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 44.6,
+        "p95_mb": 44.9,
+        "max_mb": 45.2,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 46.5,
+      "extractor": {
+        "ms": 2318,
+        "peak_mb": 114.8
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19775,
+        "dropped": 13,
+        "enqueued": 19874,
+        "late": 0,
+        "optimized": 19768,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "h264_r1",
+      "codec": "h264",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.63,
+      "idle_before_play": {
+        "median_mb": 15.1,
+        "p95_mb": 15.1,
+        "max_mb": 15.2,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 69.3,
+        "p95_mb": 354.8,
+        "max_mb": 364.6,
+        "n": 25
+      },
+      "warmup": {
+        "median_mb": 164.6,
+        "p95_mb": 166.1,
+        "max_mb": 166.2,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 162.4,
+        "p95_mb": 170.3,
+        "max_mb": 170.7,
+        "n": 298
+      },
+      "idle_after_stop": {
+        "median_mb": 48.8,
+        "p95_mb": 49.2,
+        "max_mb": 49.5,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 55.1,
+      "extractor": {
+        "ms": 2293,
+        "peak_mb": 113.6
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19793,
+        "dropped": 8,
+        "enqueued": 19872,
+        "late": 7,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "h264_r2",
+      "codec": "h264",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.64,
+      "idle_before_play": {
+        "median_mb": 15.2,
+        "p95_mb": 15.3,
+        "max_mb": 15.3,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 82,
+        "p95_mb": 313.7,
+        "max_mb": 358.8,
+        "n": 25
+      },
+      "warmup": {
+        "median_mb": 164.9,
+        "p95_mb": 166.5,
+        "max_mb": 166.7,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 161.6,
+        "p95_mb": 162.9,
+        "max_mb": 166.9,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 48.5,
+        "p95_mb": 48.8,
+        "max_mb": 49,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 51.6,
+      "extractor": {
+        "ms": 2077,
+        "peak_mb": 112
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19806,
+        "dropped": 6,
+        "enqueued": 19881,
+        "late": 0,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "h264_r3",
+      "codec": "h264",
+      "status": "occluded",
+      "covered_probes": 30,
+      "stream": {
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.82,
+      "idle_before_play": {
+        "median_mb": 15.5,
+        "p95_mb": 15.5,
+        "max_mb": 15.5,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 74.8,
+        "p95_mb": 352.2,
+        "max_mb": 379.9,
+        "n": 27
+      },
+      "warmup": {
+        "median_mb": 168.4,
+        "p95_mb": 169.6,
+        "max_mb": 169.7,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 164.3,
+        "p95_mb": 169.1,
+        "max_mb": 171.7,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 51.3,
+        "p95_mb": 51.7,
+        "max_mb": 51.9,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 53.1,
+      "extractor": {
+        "ms": 2378,
+        "peak_mb": 108.7
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 14360,
+        "dropped": 5444,
+        "enqueued": 19835,
+        "late": 0,
+        "optimized": 139,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "h264_r3b",
+      "codec": "h264",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "avc1.64002A",
+        "video_format": "299",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.63,
+      "idle_before_play": {
+        "median_mb": 15.2,
+        "p95_mb": 15.2,
+        "max_mb": 15.2,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 69.3,
+        "p95_mb": 358.2,
+        "max_mb": 369.5,
+        "n": 25
+      },
+      "warmup": {
+        "median_mb": 169.1,
+        "p95_mb": 171.8,
+        "max_mb": 172,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 162.5,
+        "p95_mb": 168.9,
+        "max_mb": 170.7,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 49.9,
+        "p95_mb": 50.3,
+        "max_mb": 50.5,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 53.2,
+      "extractor": {
+        "ms": 2310,
+        "peak_mb": 115
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19796,
+        "dropped": 3,
+        "enqueued": 19852,
+        "late": 0,
+        "optimized": 12610,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "vp9_r1",
+      "codec": "vp9",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "vp9",
+        "video_format": "303",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.91,
+      "idle_before_play": {
+        "median_mb": 15.5,
+        "p95_mb": 15.5,
+        "max_mb": 15.5,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 80.7,
+        "p95_mb": 350.5,
+        "max_mb": 360.6,
+        "n": 28
+      },
+      "warmup": {
+        "median_mb": 151,
+        "p95_mb": 152.7,
+        "max_mb": 153.1,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 148.3,
+        "p95_mb": 152.5,
+        "max_mb": 153,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 45.4,
+        "p95_mb": 45.7,
+        "max_mb": 46,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 48,
+      "extractor": {
+        "ms": 2308,
+        "peak_mb": 106.5
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19456,
+        "dropped": 349,
+        "enqueued": 19838,
+        "late": 0,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "vp9_r2",
+      "codec": "vp9",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "vp9",
+        "video_format": "303",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.66,
+      "idle_before_play": {
+        "median_mb": 15.3,
+        "p95_mb": 15.3,
+        "max_mb": 15.3,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 69.4,
+        "p95_mb": 360.6,
+        "max_mb": 413.8,
+        "n": 25
+      },
+      "warmup": {
+        "median_mb": 148.4,
+        "p95_mb": 156.1,
+        "max_mb": 156.3,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 145.9,
+        "p95_mb": 147.5,
+        "max_mb": 152.8,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 43.4,
+        "p95_mb": 43.7,
+        "max_mb": 43.9,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 49.3,
+      "extractor": {
+        "ms": 2162,
+        "peak_mb": 114.2
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19440,
+        "dropped": 361,
+        "enqueued": 19840,
+        "late": 0,
+        "optimized": 0,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    },
+    {
+      "run": "vp9_r3",
+      "codec": "vp9",
+      "status": "ok",
+      "covered_probes": 0,
+      "stream": {
+        "vcodec": "vp9",
+        "video_format": "303",
+        "audio_format": "251",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "first_frame_s": 2.75,
+      "idle_before_play": {
+        "median_mb": 15,
+        "p95_mb": 15,
+        "max_mb": 15.1,
+        "n": 60
+      },
+      "startup": {
+        "median_mb": 82.7,
+        "p95_mb": 341.4,
+        "max_mb": 352.7,
+        "n": 26
+      },
+      "warmup": {
+        "median_mb": 146.5,
+        "p95_mb": 147.9,
+        "max_mb": 148.2,
+        "n": 30
+      },
+      "playing_window": {
+        "median_mb": 146.6,
+        "p95_mb": 148.9,
+        "max_mb": 150.5,
+        "n": 297
+      },
+      "idle_after_stop": {
+        "median_mb": 43.4,
+        "p95_mb": 43.9,
+        "max_mb": 44,
+        "n": 60
+      },
+      "app_lifetime_peak_mb": 45.5,
+      "extractor": {
+        "ms": 2045,
+        "peak_mb": 114.6
+      },
+      "frames_at_end": {
+        "copied": 0,
+        "displayed": 19789,
+        "dropped": 16,
+        "enqueued": 19878,
+        "late": 0,
+        "optimized": 19782,
+        "zero_copy": true
+      },
+      "decoders": [
+        "vtdechw0"
+      ]
+    }
+  ]
+}
