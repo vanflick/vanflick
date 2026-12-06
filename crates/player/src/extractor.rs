@@ -226,6 +226,14 @@ mod tests {
     }
 
     #[test]
+    fn reads_when_stream_addresses_expire() {
+        let mut r = Resolved::direct("https://rr1.example.com/videoplayback?expire=1796600000&ip=x", "t");
+        assert_eq!(r.expires_at(), Some(1_796_600_000));
+        r.video_url = "file:///tmp/a.webm".into();
+        assert_eq!(r.expires_at(), None);
+    }
+
+    #[test]
     fn refuses_non_web_addresses() {
         assert!(check_url("--exec=rm").is_err());
         assert!(check_url("file:///etc/passwd").is_err());
