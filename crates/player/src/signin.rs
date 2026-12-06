@@ -15,6 +15,17 @@ unsafe extern "C" {
 
 const ACCOUNT: &str = "youtube";
 const NOT_FOUND: c_int = -25300; // errSecItemNotFound
+const INTERACTION_NOT_ALLOWED: c_int = -25308; // errSecInteractionNotAllowed: the login Keychain is locked here
+
+/// A Keychain status in words.
+fn why(st: c_int) -> String {
+    match st {
+        INTERACTION_NOT_ALLOWED => {
+            "the login Keychain is locked in this session (over SSH, for example); run this in the desktop session".into()
+        }
+        st => format!("OSStatus {st}"),
+    }
+}
 
 fn service() -> CString {
     CString::new(format!("{}.youtube-cookie", brand::BUNDLE_ID)).unwrap_or_default()
@@ -101,7 +112,7 @@ pub fn store(c: &Cookie) -> Result<(), String> {
     if st == 0 {
         Ok(())
     } else {
-        Err(format!("the Keychain refused the cookie (OSStatus {st})"))
+        Err(format!("the Keychain refused the cookie: {}", why(st)))
     }
 }
 
@@ -114,7 +125,7 @@ pub fn load() -> Result<Option<Cookie>, String> {
         return Ok(None);
     }
     if st != 0 {
-        return Err(format!("could not read the cookie from the Keychain (OSStatus {st})"));
+        return Err(format!("could not read the cookie from the Keychain: {}", why(st)));
     }
     let bytes = unsafe { std::slice::from_raw_parts(p, len) };
     let text = String::from_utf8_lossy(bytes).into_owned();
@@ -127,7 +138,7 @@ pub fn remove() -> Result<bool, String> {
     match unsafe { vf_keychain_delete(service().as_ptr(), account().as_ptr()) } {
         0 => Ok(true),
         NOT_FOUND => Ok(false),
-        st => Err(format!("could not remove the cookie (OSStatus {st})")),
+        st => Err(format!("could not remove the cookie: {}", why(st))),
     }
 }
 
