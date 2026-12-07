@@ -21,6 +21,7 @@ node_modules/
 
 # Measurements stay local until reviewed and screened (docs/memory.md carries the published numbers)
 /measurements/
+/fixtures/
 
 # Personal settings and secrets can never be committed (default-deny; `moon run checks:tracked` enforces the allowlist)
 *.local.toml

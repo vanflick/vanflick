@@ -62,6 +62,7 @@ export const DENY: string[] = [
   "**/*.p12",
   "**/settings.local.json",
   "measurements/**",
+  "fixtures/**",
 ];
 
 export function globToRegExp(glob: string): RegExp {

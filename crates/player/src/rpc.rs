@@ -56,10 +56,10 @@ pub fn schema() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "app": {"display_name": crate::brand::DISPLAY_NAME, "command": crate::brand::COMMAND, "bundle_id": crate::brand::BUNDLE_ID},
         "methods": [
-            {"name": "play", "summary": "Resolve a YouTube page URL with the extractor and play it (replaces what is playing).",
+            {"name": "play", "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing).",
              "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
              "params": {"type": "object", "required": ["url"], "additionalProperties": false, "properties": {
-                "url": {"type": "string", "description": "A web address such as https://www.youtube.com/watch?v=..."},
+                "url": {"type": "string", "description": "A YouTube link (https://www.youtube.com/watch?v=...), a plain http(s) media address, or an absolute path or file:// URI of a local file."},
                 "codec": {"enum": ["auto", "vp9", "h264", "av1"], "default": "auto", "description": "auto: the first codec in settings that this Mac decodes in hardware."},
                 "start_s": {"type": "number", "minimum": 0},
                 "mute": {"type": "boolean"}}},

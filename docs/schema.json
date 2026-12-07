@@ -83,7 +83,7 @@
             "type": "number"
           },
           "url": {
-            "description": "A web address such as https://www.youtube.com/watch?v=...",
+            "description": "A YouTube link (https://www.youtube.com/watch?v=...), a plain http(s) media address, or an absolute path or file:// URI of a local file.",
             "type": "string"
           }
         },
@@ -204,7 +204,7 @@
         ],
         "type": "object"
       },
-      "summary": "Resolve a YouTube page URL with the extractor and play it (replaces what is playing)."
+      "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing)."
     },
     {
       "cli": "pause",

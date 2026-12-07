@@ -1,0 +1,149 @@
+{
+  "date": "2026-12-06",
+  "machine": {
+    "name": "Mac mini",
+    "chip": "Apple M1",
+    "macos": "26.7.2",
+    "memory_gb": 16
+  },
+  "gstreamer": "GStreamer.framework 1.28.8",
+  "fixture": "bbb-1080p60-vp9.webm from scripts/fixtures.sh (sha256 2ebfe4749beea074c34e480353490c9af94542cd836fb999cbaeef3c52566040)",
+  "runs": [
+    {
+      "test": "one hour",
+      "method": "physical footprint of the app's process tree, 1 s samples; slope by least squares after the warm-up",
+      "codec": "vp9",
+      "minutes": 60,
+      "warmup_min": 5,
+      "stream": {
+        "audio_format": null,
+        "extractor_ms": 0,
+        "extractor_peak_mb": null,
+        "fps": null,
+        "height": null,
+        "vcodec": "",
+        "video_format": "direct",
+        "width": null
+      },
+      "loops": 5,
+      "position_stalls": 0,
+      "trend": {
+        "tree": {
+          "slope_mb_per_hour": -1.83,
+          "slope_se": 0.06,
+          "first_10min_median_mb": 131,
+          "last_10min_median_mb": 129.7,
+          "min_mb": 124.8,
+          "max_mb": 134.1,
+          "n": 3246
+        },
+        "app": {
+          "slope_mb_per_hour": -0.04,
+          "slope_se": 0,
+          "first_10min_median_mb": 11.4,
+          "last_10min_median_mb": 11.4,
+          "min_mb": 11.4,
+          "max_mb": 11.5,
+          "n": 3246
+        },
+        "player": {
+          "slope_mb_per_hour": -0.92,
+          "slope_se": 0.02,
+          "first_10min_median_mb": 22.8,
+          "last_10min_median_mb": 22,
+          "min_mb": 21.8,
+          "max_mb": 23.5,
+          "n": 3246
+        },
+        "decoder_service": {
+          "slope_mb_per_hour": -0.87,
+          "slope_se": 0.05,
+          "first_10min_median_mb": 96.8,
+          "last_10min_median_mb": 96.3,
+          "min_mb": 91.4,
+          "max_mb": 99.7,
+          "n": 3246
+        }
+      },
+      "sleep": null,
+      "idle_after_stop_mb": 11.4,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    },
+    {
+      "test": "display sleep",
+      "method": "physical footprint of the app's process tree, 1 s samples; slope by least squares after the warm-up",
+      "codec": "vp9",
+      "minutes": 20,
+      "warmup_min": 2,
+      "stream": {
+        "audio_format": null,
+        "extractor_ms": 0,
+        "extractor_peak_mb": null,
+        "fps": null,
+        "height": null,
+        "vcodec": "",
+        "video_format": "direct",
+        "width": null
+      },
+      "loops": 1,
+      "position_stalls": 0,
+      "trend": {
+        "tree": {
+          "slope_mb_per_hour": -18.39,
+          "slope_se": 0.48,
+          "first_10min_median_mb": 134.2,
+          "last_10min_median_mb": 130.1,
+          "min_mb": 129.3,
+          "max_mb": 135.3,
+          "n": 1057
+        },
+        "app": {
+          "slope_mb_per_hour": -0.29,
+          "slope_se": 0,
+          "first_10min_median_mb": 11.5,
+          "last_10min_median_mb": 11.4,
+          "min_mb": 11.4,
+          "max_mb": 11.5,
+          "n": 1057
+        },
+        "player": {
+          "slope_mb_per_hour": -3.44,
+          "slope_se": 0.11,
+          "first_10min_median_mb": 23,
+          "last_10min_median_mb": 22.2,
+          "min_mb": 22,
+          "max_mb": 23.5,
+          "n": 1057
+        },
+        "decoder_service": {
+          "slope_mb_per_hour": -14.66,
+          "slope_se": 0.42,
+          "first_10min_median_mb": 99.7,
+          "last_10min_median_mb": 96.3,
+          "min_mb": 94.5,
+          "max_mb": 100.3,
+          "n": 1057
+        }
+      },
+      "sleep": {
+        "at_min": 5,
+        "for_min": 5,
+        "locked_before": false,
+        "slept_at_s": 300.6,
+        "locked_during": false,
+        "woke_at_s": 602.7,
+        "locked_after_wake": false,
+        "resumed_after_wake_s": 4.1,
+        "resumed": true
+      },
+      "idle_after_stop_mb": 11.4,
+      "machine": {
+        "chip": "Apple M1",
+        "macos": "26.7.2"
+      }
+    }
+  ]
+}

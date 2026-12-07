@@ -29,6 +29,11 @@ struct Ctl {
     mute: bool,
     socket: PathBuf,
     config_dir: PathBuf,
+    /// Streams resolved earlier in this session, by link and codec, kept until YouTube's addresses expire, so playing
+    /// the same video again does not run the extractor again (fewer requests to YouTube).
+    resolved_cache: Vec<(String, Value, u64)>,
+    /// The cache key of the video the player has loaded.
+    loaded_key: Option<String>,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -71,8 +76,33 @@ fn status_of(c: &Ctl) -> Value {
     v
 }
 
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Keep the player's resolved streams for the video it has loaded, while they stay valid for 10 more minutes.
+fn remember_locked(c: &mut Ctl) {
+    let (Some(p), Some(key)) = (&c.player, c.loaded_key.clone()) else {
+        return;
+    };
+    let Ok(v) = player_call(p, "resolved", json!({})) else { return };
+    let Ok(r) = serde_json::from_value::<crate::extractor::Resolved>(v["resolved"].clone()) else {
+        return;
+    };
+    let expires = r.expires_at().unwrap_or(now_unix() + 3600);
+    if expires > now_unix() + 600 {
+        c.resolved_cache.retain(|(k, _, e)| *k != key && *e > now_unix() + 600);
+        c.resolved_cache.push((key, v["resolved"].clone(), expires));
+    }
+}
+
 /// Ask the player to stop and wait until its process is gone (it is killed if it does not exit within 3 s).
 fn stop_locked(c: &mut Ctl) {
+    remember_locked(c);
+    c.loaded_key = None;
     let Some(mut p) = c.player.take() else { return };
     let _ = rpc::call(&p.socket, "stop", json!({}), Duration::from_secs(2));
     let t0 = Instant::now();
@@ -129,12 +159,15 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
 
 fn play(params: &Value) -> Result<Value, String> {
     let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?;
-    crate::extractor::check_url(url)?;
-    if let Some(c) = params.get("codec").and_then(Value::as_str)
-        && !["auto", "vp9", "h264", "av1"].contains(&c)
-    {
-        return Err(format!("unknown codec {c}"));
+    let source = link::source(url)?;
+    let codec = params.get("codec").and_then(Value::as_str).unwrap_or("auto");
+    if !["auto", "vp9", "h264", "av1"].contains(&codec) {
+        return Err(format!("unknown codec {codec}"));
     }
+    let key = match &source {
+        link::Source::YouTube(u) => Some(format!("{u} {codec}")),
+        link::Source::Direct { .. } => None,
+    };
     let mut c = ctl().lock().unwrap();
     if let Some(m) = params.get("mute").and_then(Value::as_bool) {
         c.mute = m;
@@ -148,8 +181,16 @@ fn play(params: &Value) -> Result<Value, String> {
         let p = start_player(&c)?;
         c.player = Some(p);
     }
+    remember_locked(&mut c); // the video being replaced
     let mut fwd = params.clone();
     fwd["mute"] = json!(c.mute);
+    let now = now_unix();
+    if let Some(k) = &key
+        && let Some((_, r, _)) = c.resolved_cache.iter().find(|(ck, _, e)| ck == k && *e > now + 600)
+    {
+        fwd["resolved"] = r.clone();
+    }
+    c.loaded_key = key;
     let p = c.player.as_ref().expect("player started");
     player_call(p, "volume", json!({"volume": c.volume, "mute": c.mute}))?;
     player_call(p, "play", fwd)?;
@@ -295,6 +336,8 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         mute,
         socket: sock.clone(),
         config_dir,
+        resolved_cache: Vec::new(),
+        loaded_key: None,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
