@@ -87,6 +87,10 @@ Display sleep (VP9 file, 20 minutes; the display slept from minute 5 to minute 1
 - **After waking, the window was on screen again 4.1 s later** and at all 59 later checks. The first run of this test found that it was not: macOS reactivated the app that was active before the sleep, and the player (an accessory process, so it has no Dock icon) stayed behind its window, playing unseen. The player now notices the display coming back on and brings its window back to the front; a player run as a regular app had come back by itself.
 - **The screen lock was not tested.** The test machine's screen lock is off and its settings were not changed, so the display slept without locking (`locked` false before, during and after). System sleep is prevented on that machine on purpose and was not tested either.
 
+## Search, 2026-12-07 (M1)
+
+Search runs yt-dlp once per query as its own process, only while no video plays. On the M1 Mac mini a 10-result search took 1.4 s, and yt-dlp's own peak was 68 MB (63 to 68 MB over three searches). The app's footprint rose from 11.5 MB to 18.1 MB once its window showed the search field and results, and it stays there while the app runs (AppKit keeps the window's views). Searching during playback was refused; searching while paused worked.
+
 ## Limits of this measurement
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.
