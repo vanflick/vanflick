@@ -45,22 +45,49 @@ Until now a stopped video left the app at 43 to 49 MB (above): GStreamer keeps t
 
 Measured on a Mac mini with an Apple M1 and 16 GB on macOS 26.7.2, with the official GStreamer.framework 1.28.8 and the standalone yt-dlp (its single-file build unpacks itself on every run, which is why the extractor takes about 10 s there). Same method as above, one run per codec and build; the M1 has no AV1 decoder, so AV1 was not measured. Per-run numbers are in [memory-2026-12-06-m1-stop.json](memory-2026-12-06-m1-stop.json).
 
-|                                        | VP9 before | VP9 after | H.264 before | H.264 after |
-| -------------------------------------- | ---------- | --------- | ------------ | ----------- |
-| Idle, app started, no video            | 13.3       | **11.5**  | 13.4         | **11.5**    |
-| Idle after `stop`                      | 33.4       | **11.5**  | 39.2         | **11.4**    |
-| Playing 1080p60, whole tree            | 134.1      | 144.9     | 152.8        | 165.0       |
-| of which the app process               | 31.6       | 11.5      | 36.9         | 11.4        |
-| of which the player process            | —          | 31.1      | —            | 37.7        |
-| of which the decoder service           | 102.5      | 102.3     | 115.7        | 115.7       |
-| App process lifetime peak              | 34.9       | 11.6      | 40.2         | 11.9        |
+|                              | VP9 before | VP9 after | H.264 before | H.264 after |
+| ---------------------------- | ---------- | --------- | ------------ | ----------- |
+| Idle, app started, no video  | 13.3       | **11.5**  | 13.4         | **11.5**    |
+| Idle after `stop`            | 33.4       | **11.5**  | 39.2         | **11.4**    |
+| Playing 1080p60, whole tree  | 134.1      | 144.9     | 152.8        | 165.0       |
+| of which the app process     | 31.6       | 11.5      | 36.9         | 11.4        |
+| of which the player process  | —          | 31.1      | —            | 37.7        |
+| of which the decoder service | 102.5      | 102.3     | 115.7        | 115.7       |
+| App process lifetime peak    | 34.9       | 11.6      | 40.2         | 11.9        |
 
 - **After stop the app is back at its idle footprint**, 11.5 MB, below the 13.3 MB it used to start at (it no longer initialises GStreamer), and the decoder service exits with the player.
 - **The cost:** about 11 MB more while a video plays, because the player is a second process with its own AppKit. Between videos and before the first one, the app saves 20 to 28 MB.
 - Every run decoded in hardware (`vtdechw0`) with no copied frames and the window on screen at every check.
 
+## Long playback and display sleep, 2026-12-06 (M1)
+
+`packages/measure/src/soak.ts` plays one muted video for an hour, looping it when it ends, samples the footprint of the app, the player and the decoder service every second, and fits a least-squares line to each after a 5-minute warm-up: steady growth (a leak) shows as a positive slope larger than its noise. With `--sleep-at` it puts the display to sleep (`pmset displaysleepnow`, an action that changes no setting), wakes it 5 minutes later (`caffeinate -u`), and checks that playback goes on. Both play a local copy of Big Buck Bunny made by `scripts/fixtures.sh`, so they send YouTube nothing.
+
+On the M1 Mac mini (VP9 1080p60 file, 60 minutes, 5 loops, 3,246 samples after the warm-up):
+
+| Process         | First 10 min | Last 10 min | Slope (MB/hour) |
+| --------------- | ------------ | ----------- | --------------- |
+| Whole tree      | 131.0        | 129.7       | −1.83 ± 0.06    |
+| App             | 11.4         | 11.4        | −0.04           |
+| Player          | 22.8         | 22.0        | −0.92 ± 0.02    |
+| Decoder service | 96.8         | 96.3        | −0.87 ± 0.05    |
+
+- **No growth:** every slope is slightly negative, so nothing accumulates over an hour of playback. The app was back at 11.4 MB after stop.
+- **Found and fixed by this test:** resuming after the end left the position stuck at the end (a flushing seek does not restart a pipeline that reached the end of its streams). Resume, toggle and seek after the end now start a fresh pipeline from the streams already resolved; with that, the hour played five loops with no stall, the window on screen at all 360 checks, the hardware decoder throughout and no copied frames.
+- The player uses less here (22 MB) than with YouTube (31 MB, above) because a local file needs no network or TLS code.
+
+Display sleep (VP9 file, 20 minutes; the display slept from minute 5 to minute 10):
+
+| Whole tree, MB | Before sleep | Display asleep | After waking |
+| -------------- | ------------ | -------------- | ------------ |
+| Median         | 133.9        | 134.4          | 130.0        |
+| Largest sample | 134.9        | 135.3          | 134.3        |
+
+- **Playback goes on while the display sleeps** (all 30 checks played, the position advanced from 301 s to 591 s); the display layer drops the frames nobody can see, and memory does not move.
+- **After waking, the window was on screen again 4.1 s later** and at all 59 later checks. The first run of this test found that it was not: macOS reactivated the app that was active before the sleep, and the player (an accessory process, so it has no Dock icon) stayed behind its window, playing unseen. The player now notices the display coming back on and brings its window back to the front; a player run as a regular app had come back by itself.
+- **The screen lock was not tested.** The test machine's screen lock is off and its settings were not changed, so the display slept without locking (`locked` false before, during and after). System sleep is prevented on that machine on purpose and was not tested either.
+
 ## Limits of this measurement
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.
-- The window phase runs 300 s; long sessions (an hour or more) are not measured yet.
 - Frames on Apple's direct compositing path varied between runs (all or none of them) with no difference in memory; it seems to depend on whether the window is in front, and it is not investigated yet.
