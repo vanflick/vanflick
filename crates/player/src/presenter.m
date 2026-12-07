@@ -7,6 +7,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <VideoToolbox/VideoToolbox.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
@@ -65,6 +66,30 @@ static void on_main(dispatch_block_t b) {
   else dispatch_async(dispatch_get_main_queue(), b);
 }
 
+// Whether the display is on. Neither CGDisplayIsAsleep nor NSWorkspace's screens-did-wake notification saw
+// `pmset displaysleepnow` on the M1 Mac mini, but power management holds an assertion named "... display is on" exactly
+// while it is (measured: present, gone during display sleep, back on waking). If that name ever changes this returns
+// YES, and the only effect is that the window is not brought back to the front after a wake.
+static BOOL display_is_on(void) {
+  CFDictionaryRef byProcess = NULL;
+  if (IOPMCopyAssertionsByProcess(&byProcess) != kIOReturnSuccess || !byProcess) return YES;
+  __block BOOL seen_any = NO, on = NO;
+  NSDictionary *d = (__bridge_transfer NSDictionary *)byProcess;
+  [d enumerateKeysAndObjectsUsingBlock:^(id pid, NSArray *list, BOOL *stop) {
+    for (NSDictionary *a in list) {
+      NSString *name = a[(__bridge NSString *)kIOPMAssertionNameKey];
+      if (![name isKindOfClass:NSString.class]) continue;
+      seen_any = YES;
+      if ([name hasSuffix:@"display is on"]) {
+        on = YES;
+        *stop = YES;
+        return;
+      }
+    }
+  }];
+  return on || !seen_any;
+}
+
 static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
   if (!renderer) return;
   [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
@@ -119,8 +144,22 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
   content = view;
   [win makeFirstResponder:view];
 
+  // The player's window after the display wakes: macOS brings the active app's windows back in front, and the player
+  // (an accessory process) is never the active app for long, so a video that was showing ended up behind another
+  // window in the display-sleep test. Put it back in front, without taking focus.
+  // The player's window after the display wakes: in the display-sleep test it came back behind the window of the app
+  // that was active before (the player, an accessory process, is not the app macOS reactivates), so the video went on
+  // playing unseen. On waking, a visible player window is brought back to the front.
+  __block BOOL display_on = YES;
   NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
     poll_metrics();
+    if (!accessory) return;
+    BOOL on = display_is_on();
+    if (on && !display_on && win.visible) {
+      [win orderFrontRegardless];
+      [NSApp activateIgnoringOtherApps:YES];
+    }
+    display_on = on;
   }];
   [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }

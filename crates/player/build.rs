@@ -28,7 +28,7 @@ fn main() {
             b.flag(format!("-ffile-prefix-map={home}=~"));
         }
         b.compile("presenter");
-        for fw in ["Cocoa", "AVFoundation", "CoreMedia", "CoreVideo", "QuartzCore", "VideoToolbox"] {
+        for fw in ["Cocoa", "AVFoundation", "CoreMedia", "CoreVideo", "QuartzCore", "VideoToolbox", "IOKit"] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }
     }
