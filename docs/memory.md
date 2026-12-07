@@ -91,6 +91,10 @@ Display sleep (VP9 file, 20 minutes; the display slept from minute 5 to minute 1
 
 Search runs yt-dlp once per query as its own process, only while no video plays. On the M1 Mac mini a 10-result search took 1.4 s, and yt-dlp's own peak was 68 MB (63 to 68 MB over three searches). The app's footprint rose from 11.5 MB to 18.1 MB once its window showed the search field and results, and it stays there while the app runs (AppKit keeps the window's views). Searching during playback was refused; searching while paused worked.
 
+## Subscriptions, 2026-12-07 (M1)
+
+The feed reads each subscribed channel's public feed with the system's curl (four at a time), with no extractor and no account, so it may run during playback. On the M1 Mac mini, two channels gave 9 videos from the last 14 days, from the command line with no app running, from the socket during playback, and from MCP. The app's footprint with the list shown was 17.9 MB, the same as with search results (the window's views), and 11.3 MB before the window was shown.
+
 ## Limits of this measurement
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.
