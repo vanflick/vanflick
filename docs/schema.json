@@ -41,6 +41,11 @@
       "summary": "List entries of a kind from the settings folder."
     },
     {
+      "cli": "signin set | signin status | signin remove",
+      "name": "signin",
+      "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket."
+    },
+    {
       "cli": "mcp",
       "name": "mcp",
       "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host)."
@@ -403,6 +408,178 @@
         "type": "object"
       },
       "summary": "New videos from the subscribed channels (their public feeds; no account). Subscribe with: add channel --url <address>."
+    },
+    {
+      "cli": "history [--limit <n>] [--show]",
+      "name": "history",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "extractor_ms": {
+            "type": "integer"
+          },
+          "list": {
+            "const": "history"
+          },
+          "results": {
+            "items": {
+              "properties": {
+                "channel": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "channel_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "duration_s": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A plain watch link, ready for play.",
+                  "type": "string"
+                },
+                "views": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "url"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "list",
+          "results"
+        ],
+        "type": "object"
+      },
+      "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Refused while a video plays."
+    },
+    {
+      "cli": "watch-later [--limit <n>] [--show]",
+      "name": "watch_later",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "extractor_ms": {
+            "type": "integer"
+          },
+          "list": {
+            "const": "watch_later"
+          },
+          "results": {
+            "items": {
+              "properties": {
+                "channel": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "channel_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "duration_s": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A plain watch link, ready for play.",
+                  "type": "string"
+                },
+                "views": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "url"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "list",
+          "results"
+        ],
+        "type": "object"
+      },
+      "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Refused while a video plays."
     },
     {
       "cli": "pause",

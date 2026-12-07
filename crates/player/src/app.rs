@@ -235,6 +235,31 @@ pub fn row_text(r: &SearchResult) -> String {
     t
 }
 
+/// Before an extractor job in the app (search, history, Watch Later): refuse while a video plays, so the extractor's
+/// memory never stacks on playback, and register a flag that a video starting meanwhile sets to stop the job.
+fn begin_extractor_job() -> Result<(Settings, Arc<AtomicBool>), String> {
+    let mut c = ctl().lock().unwrap();
+    if let Some(p) = &c.player {
+        let state = player_call(p, "status", json!({}))
+            .ok()
+            .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        if matches!(state.as_str(), "playing" | "loading" | "resolving") {
+            return Err("this runs only while no video plays: pause or stop it first".into());
+        }
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    c.search_cancel = Some(cancel.clone());
+    Ok((c.settings.clone(), cancel))
+}
+
+fn end_extractor_job(cancel: &Arc<AtomicBool>) {
+    let mut c = ctl().lock().unwrap();
+    if c.search_cancel.as_ref().is_some_and(|x| Arc::ptr_eq(x, cancel)) {
+        c.search_cancel = None;
+    }
+}
+
 /// Search YouTube with the extractor, as its own short-lived process. Refused while a video plays, so the extractor's
 /// memory never stacks on top of playback; a video started during a search stops the search.
 fn search(params: &Value) -> Result<Value, String> {
@@ -253,30 +278,14 @@ fn search(params: &Value) -> Result<Value, String> {
         .unwrap_or(20)
         .clamp(1, MAX_RESULTS as u64) as u32;
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
-    let (settings, cancel) = {
-        let mut c = ctl().lock().unwrap();
-        if let Some(p) = &c.player {
-            let state = player_call(p, "status", json!({}))
-                .ok()
-                .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_default();
-            if matches!(state.as_str(), "playing" | "loading" | "resolving") {
-                return Err("search runs only while no video plays: pause or stop it first".into());
-            }
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        c.search_cancel = Some(cancel.clone());
-        (c.settings.clone(), cancel)
-    };
+    let (settings, cancel) = begin_extractor_job()?;
     if show {
         ffi::window_message("Searching…");
         show_window();
     }
     let res = YtDlp(&settings.extractor).search(&query, limit, Some(&cancel));
+    end_extractor_job(&cancel);
     let mut c = ctl().lock().unwrap();
-    if c.search_cancel.as_ref().is_some_and(|x| Arc::ptr_eq(x, &cancel)) {
-        c.search_cancel = None;
-    }
     let (results, run) = match res {
         Ok(r) => r,
         Err(e) => {
@@ -362,6 +371,51 @@ fn has_subscriptions(dir: &Path) -> bool {
     crate::settings::list(dir, "channel").is_ok_and(|l| !l.is_empty())
 }
 
+/// History or Watch Later with the sign-in cookie, like search: the extractor as its own process, never while a video
+/// plays, and only when sign-in is on and a cookie is stored.
+fn account_list(method: &str, params: &Value) -> Result<Value, String> {
+    let (url, title) = match method {
+        "history" => ("https://www.youtube.com/feed/history", "History"),
+        _ => ("https://www.youtube.com/playlist?list=WL", "Watch Later"),
+    };
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, MAX_RESULTS as u64) as u32;
+    let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    let (settings, cancel) = begin_extractor_job()?;
+    if let Some(why) = crate::signin::unavailable(&settings) {
+        end_extractor_job(&cancel);
+        if show {
+            ffi::window_message(&why);
+            show_window();
+        }
+        return Err(why);
+    }
+    if show {
+        ffi::window_message(&format!("Loading {title}…"));
+        show_window();
+    }
+    let res = match crate::signin::for_extractor(&settings) {
+        Some(cookie) => YtDlp(&settings.extractor).account_list(url, limit, cookie.as_str(), Some(&cancel)),
+        None => Err("no cookie stored".into()),
+    };
+    end_extractor_job(&cancel);
+    let (results, run) = res.inspect_err(|e| {
+        if show {
+            ffi::window_message(&format!("{title} could not be loaded: {e}"));
+        }
+    })?;
+    if show || ffi::window_visible() {
+        let lines: Vec<String> = results.iter().map(row_text).collect();
+        ffi::library_set(Some(""), &lines);
+        ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
+    }
+    ctl().lock().unwrap().listed = results.iter().map(|r| r.url.clone()).collect();
+    Ok(json!({"list": method, "results": results, "extractor_ms": run.ms}))
+}
+
 /// Play the video in the window's list at `row`.
 fn pick(row: usize) {
     let url = ctl().lock().unwrap().listed.get(row).cloned();
@@ -392,6 +446,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "play" => play(params).map_err(fail),
         "search" => search(params).map_err(fail),
         "feed" => feed(params).map_err(fail),
+        "history" | "watch_later" => account_list(method, params).map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
             let pos = params.get("position_s").and_then(Value::as_f64);
@@ -505,6 +560,12 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             }
         }
         ffi::EV_PICK => pick(value.max(0.0) as usize),
+        ffi::EV_HISTORY => {
+            let _ = handle("history", &json!({"show": true}));
+        }
+        ffi::EV_WATCH_LATER => {
+            let _ = handle("watch_later", &json!({"show": true}));
+        }
         ffi::EV_FEED => {
             let _ = handle("feed", &json!({"show": true}));
         }

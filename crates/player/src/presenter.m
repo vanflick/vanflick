@@ -11,7 +11,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11 };
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -390,6 +390,12 @@ static NSArray<NSString *> *rows;
   NSInteger r = table.clickedRow;
   if (r >= 0 && on_event) on_event(VF_EV_PICK, (double)r);
 }
+- (void)showHistory:(id)sender {
+  if (on_event) on_event(VF_EV_HISTORY, 0);
+}
+- (void)showWatchLater:(id)sender {
+  if (on_event) on_event(VF_EV_WATCH_LATER, 0);
+}
 - (void)showFeed:(id)sender {
   if (on_event) on_event(VF_EV_FEED, 0);
 }
@@ -448,6 +454,13 @@ void vf_library_enable(void) {
     NSMenuItem *fresh = [[NSMenuItem alloc] initWithTitle:@"New Videos" action:@selector(showFeed:) keyEquivalent:@"n"];
     fresh.target = list;
     [appMenu insertItem:fresh atIndex:1];
+    NSMenuItem *hist = [[NSMenuItem alloc] initWithTitle:@"History (signed in)" action:@selector(showHistory:) keyEquivalent:@"y"];
+    hist.target = list;
+    [appMenu insertItem:hist atIndex:2];
+    NSMenuItem *later = [[NSMenuItem alloc] initWithTitle:@"Watch Later (signed in)" action:@selector(showWatchLater:) keyEquivalent:@"l"];
+    later.target = list;
+    [appMenu insertItem:later atIndex:3];
+    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:4];
   });
 }
 

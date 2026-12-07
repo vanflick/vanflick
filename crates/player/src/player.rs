@@ -148,11 +148,15 @@ fn play(params: &Value) -> Result<Value, String> {
         let res = match (cached, &source) {
             (Some(r), _) => Ok(r),
             (None, Source::Direct { uri, title }) => Ok(Resolved::direct(uri, title)),
-            (None, Source::YouTube(u)) => YtDlp(&settings.extractor).resolve(&Request {
-                url: u,
-                codecs: &codecs,
-                max_height: settings.player.max_height,
-            }),
+            (None, Source::YouTube(u)) => {
+                let cookie = crate::signin::for_extractor(&settings);
+                YtDlp(&settings.extractor).resolve(&Request {
+                    url: u,
+                    codecs: &codecs,
+                    max_height: settings.player.max_height,
+                    cookies: cookie.as_ref().map(|c| c.as_str()),
+                })
+            }
         };
         let mut c = ctl().lock().unwrap();
         if c.generation != gen_now {

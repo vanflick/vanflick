@@ -19,5 +19,6 @@ args = []
 timeout_secs = 90
 
 [signin]
-# Off by default. Sign-in is not built yet; when it is, the cookie lives in the macOS Keychain, never in this folder.
+# Off by default. YouTube may restrict accounts used this way (see the README). The cookie lives in the macOS
+# Keychain (`vanflick signin set`), never in this folder.
 enabled = false

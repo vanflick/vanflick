@@ -11,6 +11,7 @@ mod mcp;
 mod player;
 mod rpc;
 mod settings;
+mod signin;
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -253,6 +254,79 @@ fn feed(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
 }
 
+/// History or Watch Later through the app (the extractor runs there, never while a video plays).
+fn account_list(g: &Global, cmd: &str, mut args: Vec<String>) -> ExitCode {
+    let limit = take_opt(&mut args, "--limit");
+    let show = take_flag(&mut args, "--show");
+    if !args.is_empty() {
+        return usage();
+    }
+    let mut params = json!({"show": show});
+    if let Some(l) = limit {
+        match l.parse::<u32>() {
+            Ok(n) => params["limit"] = json!(n),
+            Err(_) => return fail(2, format!("--limit takes a number, not {l}")),
+        }
+    }
+    if let Err(e) = ensure_app(g) {
+        return fail(1, e);
+    }
+    match rpc::call(&g.socket, &cmd.replace('-', "_"), params, Duration::from_secs(120)) {
+        Ok(v) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
+    }
+}
+
+/// signin set (the cookie from standard input into the Keychain) | signin status | signin remove. The cookie is never
+/// printed.
+fn signin_cmd(g: &Global, args: Vec<String>) -> ExitCode {
+    let enabled = load_settings(g).map(|l| l.settings.signin.enabled).unwrap_or(false);
+    match args.first().map(String::as_str).unwrap_or("status") {
+        "set" => {
+            use std::io::{IsTerminal, Read};
+            if std::io::stdin().is_terminal() {
+                eprintln!("Paste the cookie (a cookies.txt export or a Cookie header), then press Control-D:");
+            }
+            let mut input = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+                return fail(1, format!("could not read standard input: {e}"));
+            }
+            let parsed = signin::normalize(&input);
+            // SAFETY: zero bytes are valid UTF-8; the string is dropped right after.
+            unsafe { input.as_bytes_mut().fill(0) };
+            let cookie = match parsed {
+                Ok(c) => c,
+                Err(e) => return fail(1, e),
+            };
+            match signin::store(&cookie) {
+                Ok(()) => {
+                    out(&json!({"stored": true, "cookies": cookie.count(), "enabled": enabled, "where": "macOS login Keychain"}));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(1, e),
+            }
+        }
+        "status" => match signin::load() {
+            Ok(c) => {
+                out(&json!({"enabled": enabled, "stored": c.is_some(), "cookies": c.as_ref().map(|c| c.count())}));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(1, e),
+        },
+        "remove" => match signin::remove() {
+            Ok(removed) => {
+                out(&json!({"removed": removed}));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(1, e),
+        },
+        _ => usage(),
+    }
+}
+
 fn seek(g: &Global, args: Vec<String>) -> ExitCode {
     let [a] = args.as_slice() else { return usage() };
     let params = if a.starts_with('+') || a.starts_with('-') {
@@ -330,6 +404,8 @@ fn main() -> ExitCode {
         "seek" => seek(&g, args),
         "search" => search(&g, args),
         "feed" => feed(&g, args),
+        "history" | "watch-later" => account_list(&g, &cmd, args),
+        "signin" => signin_cmd(&g, args),
         "volume" => volume(&g, args),
         "schema" => {
             out(&rpc::schema());
@@ -345,10 +421,12 @@ fn main() -> ExitCode {
             };
             let codecs = player::codec_order(&l.settings, codec.as_deref());
             use extractor::Extractor;
+            let cookie = signin::for_extractor(&l.settings);
             match extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
                 url,
                 codecs: &codecs,
                 max_height: l.settings.player.max_height,
+                cookies: cookie.as_ref().map(|c| c.as_str()),
             }) {
                 Ok(r) => {
                     out(&serde_json::to_value(&r).unwrap_or_default());
