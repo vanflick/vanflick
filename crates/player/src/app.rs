@@ -1,16 +1,19 @@
-//! The app: the control socket, the Dock behaviour and the player process. AppKit runs on the main thread (for the Dock
-//! icon and the short hint window); the socket runs on its own threads.
+//! The app: the control socket, the Dock behaviour, search and the player process. AppKit runs on the main thread (for
+//! the Dock icon and the app's window: a search field, a list of videos and a short hint); the socket runs on its own
+//! threads.
 //!
 //! Playback runs in a separate player process (player.rs, the same binary), started for a video and ended when the
 //! video stops or its window closes. A process gives back everything it held when it exits, which GStreamer cannot do
 //! in place: its plugins, type system and caches stay for the life of a process, and the memory a video leaves behind is
 //! too fragmented for malloc to return. So the app itself never loads GStreamer and stays at its idle footprint between
 //! videos (docs/memory.md).
+use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::settings::Settings;
 use crate::{brand, ffi, link, player, rpc};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +37,11 @@ struct Ctl {
     resolved_cache: Vec<(String, Value, u64)>,
     /// The cache key of the video the player has loaded.
     loaded_key: Option<String>,
+    settings: Settings,
+    /// Set to stop a running search when a video starts playing (the extractor never runs during playback).
+    search_cancel: Option<Arc<AtomicBool>>,
+    /// The videos listed in the window, in order (for picking one by its row).
+    listed: Vec<SearchResult>,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -173,6 +181,9 @@ fn play(params: &Value) -> Result<Value, String> {
         c.mute = m;
     }
     c.error = None;
+    if let Some(cancel) = c.search_cancel.take() {
+        cancel.store(true, Relaxed); // a search still running stops now
+    }
     // One player per video: a new video replaces the old one in the same player process, so its window stays.
     if c.player.as_mut().is_some_and(|p| p.child.try_wait().ok().flatten().is_some()) {
         stop_locked(&mut c);
@@ -198,6 +209,104 @@ fn play(params: &Value) -> Result<Value, String> {
     Ok(status_of(&c))
 }
 
+/// "1:23:45" or "4:05" from seconds.
+fn clock(secs: f64) -> String {
+    let t = secs.max(0.0).round() as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// One row of the window's list: title, channel and length.
+pub fn row_text(r: &SearchResult) -> String {
+    let mut t = r.title.clone();
+    if let Some(ch) = &r.channel {
+        t.push_str(&format!("  ·  {ch}"));
+    }
+    if r.live {
+        t.push_str("  ·  live");
+    } else if let Some(d) = r.duration_s {
+        t.push_str(&format!("  ·  {}", clock(d)));
+    }
+    t
+}
+
+/// Search YouTube with the extractor, as its own short-lived process. Refused while a video plays, so the extractor's
+/// memory never stacks on top of playback; a video started during a search stops the search.
+fn search(params: &Value) -> Result<Value, String> {
+    let query = params
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or("search needs query")?
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return Err("search needs a query".into());
+    }
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, MAX_RESULTS as u64) as u32;
+    let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    let (settings, cancel) = {
+        let mut c = ctl().lock().unwrap();
+        if let Some(p) = &c.player {
+            let state = player_call(p, "status", json!({}))
+                .ok()
+                .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            if matches!(state.as_str(), "playing" | "loading" | "resolving") {
+                return Err("search runs only while no video plays: pause or stop it first".into());
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        c.search_cancel = Some(cancel.clone());
+        (c.settings.clone(), cancel)
+    };
+    if show {
+        ffi::window_message("Searching…");
+        show_window();
+    }
+    let res = YtDlp(&settings.extractor).search(&query, limit, Some(&cancel));
+    let mut c = ctl().lock().unwrap();
+    if c.search_cancel.as_ref().is_some_and(|x| Arc::ptr_eq(x, &cancel)) {
+        c.search_cancel = None;
+    }
+    let (results, run) = match res {
+        Ok(r) => r,
+        Err(e) => {
+            if show {
+                ffi::window_message(&format!("The search failed: {e}"));
+            }
+            return Err(e);
+        }
+    };
+    if show || ffi::window_visible() {
+        let lines: Vec<String> = results.iter().map(row_text).collect();
+        ffi::library_set(Some(&query), &lines);
+        ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
+    }
+    c.listed = results.clone();
+    Ok(json!({
+        "query": query,
+        "results": results,
+        "extractor_ms": run.ms,
+        "extractor_peak_mb": run.peak_mb.map(|m| (m * 10.0).round() / 10.0),
+    }))
+}
+
+/// Play the video in the window's list at `row`.
+fn pick(row: usize) {
+    let url = ctl().lock().unwrap().listed.get(row).map(|r| r.url.clone());
+    if let Some(url) = url {
+        let _ = handle("play", &json!({"url": url}));
+    }
+}
+
 fn forward(method: &str, params: &Value) -> Result<Value, String> {
     let c = ctl().lock().unwrap();
     let p = c.player.as_ref().ok_or("nothing is playing")?;
@@ -218,6 +327,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     let fail = |e: String| (-32000, e);
     match method {
         "play" => play(params).map_err(fail),
+        "search" => search(params).map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
             let pos = params.get("position_s").and_then(Value::as_f64);
@@ -282,6 +392,12 @@ fn watch_player() {
     }
 }
 
+/// Show the app's window, building its search field and list the first time (not at start, which keeps idle low).
+fn show_window() {
+    ffi::library_enable();
+    ffi::window_show(brand::DISPLAY_NAME);
+}
+
 /// The message shown when the app is clicked without a YouTube link on the clipboard.
 pub fn copy_hint() -> String {
     format!("Copy a YouTube link, then click {}", brand::DISPLAY_NAME)
@@ -304,16 +420,22 @@ fn clipboard_action() {
                 }
                 None => {
                     ffi::window_message(&copy_hint());
-                    ffi::window_show(brand::DISPLAY_NAME);
+                    show_window();
                 }
             }
         }
     }
 }
 
-extern "C" fn on_window_event(event: i32, _value: f64) {
+extern "C" fn on_window_event(event: i32, value: f64) {
     std::thread::spawn(move || match event {
         ffi::EV_QUIT => quit(),
+        ffi::EV_SEARCH => {
+            if let Some(q) = ffi::library_query() {
+                let _ = handle("search", &json!({"query": q, "show": true}));
+            }
+        }
+        ffi::EV_PICK => pick(value.max(0.0) as usize),
         ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => clipboard_action(),
         ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => clipboard_action(),
         _ => {} // the app's own window only shows the hint; closing it changes nothing
@@ -338,6 +460,9 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         config_dir,
         resolved_cache: Vec::new(),
         loaded_key: None,
+        settings,
+        search_cancel: None,
+        listed: Vec::new(),
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
