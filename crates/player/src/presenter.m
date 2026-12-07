@@ -11,7 +11,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9 };
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -390,6 +390,9 @@ static NSArray<NSString *> *rows;
   NSInteger r = table.clickedRow;
   if (r >= 0 && on_event) on_event(VF_EV_PICK, (double)r);
 }
+- (void)showFeed:(id)sender {
+  if (on_event) on_event(VF_EV_FEED, 0);
+}
 - (void)showSearch:(id)sender {
   [win makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
@@ -442,6 +445,9 @@ void vf_library_enable(void) {
     NSMenuItem *find = [[NSMenuItem alloc] initWithTitle:@"Search…" action:@selector(showSearch:) keyEquivalent:@"f"];
     find.target = list;
     [appMenu insertItem:find atIndex:0];
+    NSMenuItem *fresh = [[NSMenuItem alloc] initWithTitle:@"New Videos" action:@selector(showFeed:) keyEquivalent:@"n"];
+    fresh.target = list;
+    [appMenu insertItem:fresh atIndex:1];
   });
 }
 

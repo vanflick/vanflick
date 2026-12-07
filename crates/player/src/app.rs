@@ -8,10 +8,11 @@
 //! too fragmented for malloc to return. So the app itself never loads GStreamer and stays at its idle footprint between
 //! videos (docs/memory.md).
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
+use crate::feeds::{self, FeedVideo};
 use crate::settings::Settings;
 use crate::{brand, ffi, link, player, rpc};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,8 +41,8 @@ struct Ctl {
     settings: Settings,
     /// Set to stop a running search when a video starts playing (the extractor never runs during playback).
     search_cancel: Option<Arc<AtomicBool>>,
-    /// The videos listed in the window, in order (for picking one by its row).
-    listed: Vec<SearchResult>,
+    /// The watch links of the videos listed in the window, in order (for picking one by its row).
+    listed: Vec<String>,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -290,7 +291,7 @@ fn search(params: &Value) -> Result<Value, String> {
         ffi::library_set(Some(&query), &lines);
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
     }
-    c.listed = results.clone();
+    c.listed = results.iter().map(|r| r.url.clone()).collect();
     Ok(json!({
         "query": query,
         "results": results,
@@ -299,9 +300,71 @@ fn search(params: &Value) -> Result<Value, String> {
     }))
 }
 
+/// "3 h ago", "2 d ago" from a time in seconds since 1970.
+fn ago(unix: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(unix);
+    let s = (now - unix).max(0);
+    match s {
+        0..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        _ => format!("{} d ago", s / 86400),
+    }
+}
+
+/// New videos from the subscribed channels (the settings folder's `channels.d/`): each channel's public feed, read with
+/// curl, nothing signed in. Returns the JSON answer and the videos.
+pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVideo>), String> {
+    let days = params.get("days").and_then(Value::as_u64).unwrap_or(7).clamp(1, 365) as u32;
+    let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 500) as usize;
+    let subs = crate::settings::list(config_dir, "channel")?;
+    let ids: Vec<String> = subs
+        .iter()
+        .filter_map(|e| e.get("channel_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let channels = feeds::fetch_all(&ids);
+    let videos = feeds::recent(&channels, days, limit);
+    let v = json!({"days": days, "channels": channels, "videos": videos});
+    Ok((v, videos))
+}
+
+fn feed(params: &Value) -> Result<Value, String> {
+    let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    let dir = ctl().lock().unwrap().config_dir.clone();
+    let (v, videos) = feed_json(&dir, params)?;
+    let mut c = ctl().lock().unwrap();
+    if show || ffi::window_visible() {
+        let lines: Vec<String> = videos
+            .iter()
+            .map(|x| format!("{}  ·  {}  ·  {}", x.title, x.channel, ago(x.published_unix)))
+            .collect();
+        ffi::library_set(Some(""), &lines);
+        let msg = if v["channels"].as_array().is_none_or(|a| a.is_empty()) {
+            format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND)
+        } else if videos.is_empty() {
+            "No new videos".to_string()
+        } else {
+            String::new()
+        };
+        ffi::window_message(&msg);
+        if show {
+            show_window();
+        }
+    }
+    c.listed = videos.iter().map(|x| x.url.clone()).collect();
+    Ok(v)
+}
+
+/// Whether any channel is subscribed (one file in `channels.d/` is enough).
+fn has_subscriptions(dir: &Path) -> bool {
+    crate::settings::list(dir, "channel").is_ok_and(|l| !l.is_empty())
+}
+
 /// Play the video in the window's list at `row`.
 fn pick(row: usize) {
-    let url = ctl().lock().unwrap().listed.get(row).map(|r| r.url.clone());
+    let url = ctl().lock().unwrap().listed.get(row).cloned();
     if let Some(url) = url {
         let _ = handle("play", &json!({"url": url}));
     }
@@ -328,6 +391,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     match method {
         "play" => play(params).map_err(fail),
         "search" => search(params).map_err(fail),
+        "feed" => feed(params).map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
             let pos = params.get("position_s").and_then(Value::as_f64);
@@ -419,8 +483,13 @@ fn clipboard_action() {
                     let _ = player_call(p, "show", json!({}));
                 }
                 None => {
+                    let dir = c.config_dir.clone();
+                    drop(c);
                     ffi::window_message(&copy_hint());
                     show_window();
+                    if has_subscriptions(&dir) {
+                        let _ = handle("feed", &json!({"show": true}));
+                    }
                 }
             }
         }
@@ -436,6 +505,9 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             }
         }
         ffi::EV_PICK => pick(value.max(0.0) as usize),
+        ffi::EV_FEED => {
+            let _ = handle("feed", &json!({"show": true}));
+        }
         ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => clipboard_action(),
         ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => clipboard_action(),
         _ => {} // the app's own window only shows the hint; closing it changes nothing
