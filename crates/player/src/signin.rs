@@ -67,8 +67,10 @@ fn wanted(domain: &str) -> bool {
 pub fn normalize(input: &str) -> Result<Cookie, String> {
     let mut out = String::from("# Netscape HTTP Cookie File\n");
     let mut n = 0;
-    if input.lines().any(is_entry) {
-        for l in input.lines().map(|l| l.strip_prefix("#HttpOnly_").unwrap_or(l)) {
+    // cookies.txt marks HttpOnly cookies with a "#HttpOnly_" prefix; those lines are entries, not comments.
+    let lines = || input.lines().map(|l| l.strip_prefix("#HttpOnly_").unwrap_or(l));
+    if lines().any(is_entry) {
+        for l in lines() {
             if is_entry(l) && wanted(l.split('\t').next().unwrap_or("")) {
                 out.push_str(l.trim_end_matches('\r'));
                 out.push('\n');
@@ -175,6 +177,14 @@ mod tests {
         let c = normalize(txt).unwrap();
         assert_eq!(c.count(), 2);
         assert!(!c.as_str().contains("example.com"));
+    }
+
+    #[test]
+    fn reads_a_cookies_txt_whose_lines_are_all_httponly() {
+        let txt = "# Netscape HTTP Cookie File\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tx\n";
+        let c = normalize(txt).unwrap();
+        assert_eq!(c.count(), 2);
+        assert!(c.as_str().contains(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc"));
     }
 
     #[test]
