@@ -636,7 +636,7 @@ impl WatchCtx {
         // window or a sleeping display shows nothing; a busy main thread stops the counters).
         let (on_screen, age_ms) = ffi::presenter_watch();
         let (total, dropped, _) = ffi::presenter_metrics();
-        let shown = (on_screen && total >= 0 && (0..3000).contains(&age_ms)).then(|| total - dropped.max(0));
+        let shown = (on_screen && total >= 0 && (0..5000).contains(&age_ms)).then(|| total - dropped.max(0));
         let s = watchdog::Sample {
             at,
             expected,

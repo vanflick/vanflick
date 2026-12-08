@@ -2,7 +2,7 @@
 //!
 //! The engine samples a few counters every half second (engine.rs, bus thread) and feeds them to `Watchdog::step`. Two
 //! frame counters are watched: the frames handed to the display layer (ours, exact) and the frames the layer itself
-//! reports as shown (its performance metrics, read every second and reported a second or two late; only while the
+//! reports as shown (its performance metrics, read every 2 s and reported a second or two late; only while the
 //! window is on screen, since macOS does not draw a covered window). When playback should be moving (playing, not
 //! paused, buffering or seeking, first frame shown) and either counter stays flat for `after_s`, the video is stalled;
 //! the stall ends when every counter that stopped has moved again, or when playback stops being expected to move

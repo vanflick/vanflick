@@ -92,7 +92,7 @@ static BOOL display_is_on(void) {
   return on || !seen_any;
 }
 
-static void poll_metrics(void) {  // main thread, every second: the layer's own frame counters (none between videos)
+static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
   atomic_store(&m_on_screen, win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0);
   if (!renderer) return;
   [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
@@ -155,10 +155,9 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
   // that was active before (the player, an accessory process, is not the app macOS reactivates), so the video went on
   // playing unseen. On waking, a visible player window is brought back to the front.
   __block BOOL display_on = YES;
-  __block unsigned ticks = 0;
-  NSTimer *t = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
-    poll_metrics();  // every second: the freeze watchdog (engine.rs) reads these
-    if (!accessory || ticks++ % 2) return;  // the display check every 2 s
+  NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
+    poll_metrics();  // the freeze watchdog (engine.rs) reads these too
+    if (!accessory) return;
     BOOL on = display_is_on();
     if (on && !display_on && win.visible) {
       [win orderFrontRegardless];
