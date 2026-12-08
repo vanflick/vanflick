@@ -360,7 +360,7 @@ fn search(params: &Value) -> Result<Value, String> {
             .as_ref()
             .and_then(|w| w.next.clone().map(|n| (n, w.query.clone(), w.generation)));
         if more {
-            let (n, q, g) = window_next.ok_or("nothing more to load: the window's list is complete")?;
+            let (n, q, g) = window_next.ok_or("nothing more to load: the window lists no search with another page")?;
             (n, Some(g), Some(q))
         } else if let Some(cur) = cursor {
             let cur = Cursor::decode(cur).ok_or("not a search cursor (use an answer's next)")?;
@@ -410,7 +410,7 @@ fn search(params: &Value) -> Result<Value, String> {
     let (mut results, next, requests, ms, visitor) = match fetched {
         Ok(x) => x,
         // Not a search page (YouTube changed it): the extractor's search, first page only.
-        Err(ytsearch::Error::Shape(why)) if continues.is_none() && matches!(start.at, CursorAt::Query(_)) => {
+        Err(ytsearch::Error::Shape(why)) if continues.is_none() && start.skip == 0 && matches!(start.at, CursorAt::Query(_)) => {
             log(&format!("search page not read ({why}); using the extractor"));
             let q = known_query.clone().unwrap_or_default();
             return search_with_extractor(&settings, &q, limit.unwrap_or(20) as u32, show);
@@ -445,7 +445,8 @@ fn search(params: &Value) -> Result<Value, String> {
     } else if continues.is_some() {
         // The list changed while this page loaded (another search, a feed): the page is not wanted any more.
         return Err("the window's list changed while the page loaded".into());
-    } else {
+    } else if show || ffi::window_visible() {
+        // A new list in the window. A search that is not shown leaves the window's list (and its rows) as they are.
         let q = known_query.clone().unwrap_or_default();
         replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
         c.window_search = Some(WindowSearch {
@@ -454,7 +455,7 @@ fn search(params: &Value) -> Result<Value, String> {
             pages: 1,
             generation: c.generation,
         });
-        if show || ffi::window_visible() {
+        {
             let lines: Vec<String> = results.iter().map(row_text).collect();
             ffi::library_set(Some(&q), &lines);
             ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
@@ -463,11 +464,11 @@ fn search(params: &Value) -> Result<Value, String> {
             }
         }
     }
-    let page = c
-        .window_search
-        .as_ref()
-        .filter(|_| appended || continues.is_none())
-        .map(|w| w.pages);
+    let page = match (appended, &start.at) {
+        (true, _) => c.window_search.as_ref().map(|w| w.pages),
+        (false, CursorAt::Query(_)) if start.skip == 0 => Some(1),
+        _ => None,
+    };
     Ok(json!({
         "query": known_query,
         "results": results,
@@ -585,14 +586,14 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
             return Err(e);
         }
     };
-    replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
-    c.window_search = Some(WindowSearch {
-        query: query.to_string(),
-        next: None,
-        pages: 1,
-        generation: c.generation,
-    });
     if show || ffi::window_visible() {
+        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
+        c.window_search = Some(WindowSearch {
+            query: query.to_string(),
+            next: None,
+            pages: 1,
+            generation: c.generation,
+        });
         let lines: Vec<String> = results.iter().map(row_text).collect();
         ffi::library_set(Some(query), &lines);
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
