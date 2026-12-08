@@ -3,6 +3,8 @@
 //! GstCoreVideoMeta, no copy) and goes to the presenter with its running time. Audio stays in GStreamer.
 use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
+use crate::recovery::{self, LayerGuard};
+use crate::timing::{self, FrameClock};
 use crate::watchdog::{self, Watchdog};
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -47,6 +49,8 @@ struct Counters {
     pull: AtomicU8,              // what the pull thread waits for: PULL_*
     buffering_pct: AtomicI64,    // the last buffering message, -1 before the first
     video_eos: AtomicBool,       // the video track has ended (it can end before the audio does)
+    recover: AtomicBool,         // the watchdog asks the pull thread to recover the layer (recovery.rs)
+    audio_sink: Mutex<Option<gst::glib::WeakRef<gst::Element>>>, // for the test-only clock loss
 }
 
 const PULL_SAMPLE: u8 = 0; // waiting for a frame from the decoder (appsink empty)
@@ -62,6 +66,9 @@ struct Watch {
     stalls: u64,
     last: Option<Value>,
     last_qos: Option<Value>,
+    /// Recoveries done in this session (the layer flushed or replaced, frames timed by the layer's clock), and the last.
+    recoveries: u64,
+    last_recovery: Option<Value>,
 }
 
 pub struct Session {
@@ -93,6 +100,9 @@ pub struct Snapshot {
     /// Stalls that ended in this session, and the last one.
     pub stalls: u64,
     pub last_stall: Option<Value>,
+    /// Recoveries from a freeze in this session, and the last one (recovery.rs, timing.rs).
+    pub recoveries: u64,
+    pub last_recovery: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -161,6 +171,7 @@ impl Session {
                         && el.downcast_ref::<gst::Bin>().is_none()
                         && let Some(pad) = el.static_pad("sink")
                     {
+                        *c.audio_sink.lock().unwrap() = Some(el.downgrade());
                         let c = c.clone();
                         pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |_, _| {
                             c.audio_buffers.fetch_add(1, Relaxed);
@@ -185,7 +196,7 @@ impl Session {
             let bus = pipeline.bus().unwrap();
             let (state, playing, stopping, pl) = (state.clone(), playing.clone(), stopping.clone(), pipeline.downgrade());
             let (user_paused, buffering) = (user_paused.clone(), buffering.clone());
-            let w = WatchCtx {
+            let mut w = WatchCtx {
                 state: state.clone(),
                 playing: playing.clone(),
                 user_paused: user_paused.clone(),
@@ -193,6 +204,7 @@ impl Session {
                 seeking: seeking.clone(),
                 counters: counters.clone(),
                 watch: watch.clone(),
+                lose_clock_at: test_clock_lost(),
             };
             let start_s = o.start_s;
             let mut dog = Watchdog::new(o.stall_after_s);
@@ -246,6 +258,33 @@ impl Session {
                                 let _ = p.set_state(gst::State::Playing);
                             }
                         }
+                        // The element that provided the clock lost it (an audio sink that reopened its device, for
+                        // one): the clock stops. A pause and play selects a new clock and base time; until then
+                        // frames are timed by the layer's clock (timing.rs).
+                        M::ClockLost(_) => {
+                            let resume = playing.load(Relaxed) && !user_paused.load(Relaxed) && !buffering.load(Relaxed);
+                            let v = json!({
+                                "kind": "clock_lost",
+                                "trigger": "pipeline",
+                                "unix_s": unix_now(),
+                                "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+                                "clock": clock_facts(&p),
+                                "source": msg.src().map(|s| s.name().to_string()),
+                                "restarted_clock": resume,
+                                "gap_s": null,
+                            });
+                            log(&format!("recovered: the pipeline lost its clock; selecting a new one; {v}"));
+                            {
+                                let mut wl = w.watch.lock().unwrap();
+                                wl.recoveries += 1;
+                                wl.last_recovery = Some(v);
+                            }
+                            // Paused or buffering: the next play selects the new clock by itself.
+                            if resume {
+                                let _ = p.set_state(gst::State::Paused);
+                                let _ = p.set_state(gst::State::Playing);
+                            }
+                        }
                         M::Error(e) => {
                             *state.lock().unwrap() = (State::Error, Some(e.error().to_string()));
                             playing.store(false, Relaxed);
@@ -274,18 +313,20 @@ impl Session {
 
         // Pull thread: one frame at a time, held until it is within the lookahead of the pipeline clock.
         {
-            let (pl, playing, stopping, flush, seeking, counters) = (
-                pipeline.downgrade(),
-                playing.clone(),
-                stopping.clone(),
-                flush.clone(),
-                seeking.clone(),
-                counters.clone(),
-            );
-            let lookahead = (o.lookahead_ms * 1_000_000) as i64;
-            threads.push(std::thread::spawn(move || {
-                pull_loop(sink, pl, playing, stopping, flush, seeking, counters, lookahead)
-            }));
+            let pull = Pull {
+                pl: pipeline.downgrade(),
+                playing: playing.clone(),
+                stopping: stopping.clone(),
+                flush: flush.clone(),
+                seeking: seeking.clone(),
+                counters: counters.clone(),
+                watch: watch.clone(),
+                lookahead: (o.lookahead_ms * 1_000_000) as i64,
+                t0: Instant::now(),
+                clock: FrameClock::default(),
+                stop_at: test_clock_stop(),
+            };
+            threads.push(std::thread::spawn(move || pull.run(sink)));
         }
 
         ffi::presenter_prepare();
@@ -418,6 +459,8 @@ impl Session {
             stall,
             stalls: w.stalls,
             last_stall: w.last.clone(),
+            recoveries: w.recoveries,
+            last_recovery: w.last_recovery.clone(),
         }
     }
 }
@@ -437,10 +480,26 @@ impl Drop for Session {
 }
 
 fn running_now(p: &gst::Element) -> Option<i64> {
+    raw_running(p).map(|r| r.max(0))
+}
+
+/// The pipeline clock minus its base time in ns: negative while the clock is behind its base time.
+fn raw_running(p: &gst::Element) -> Option<i64> {
     let clock = p.clock()?;
     let base = p.base_time()?;
-    let now = clock.time();
-    Some(now.nseconds().saturating_sub(base.nseconds()) as i64)
+    Some(clock.time().nseconds() as i64 - base.nseconds() as i64)
+}
+
+/// The raw pipeline clock, for the record: its name, time and the pipeline's base time.
+fn clock_facts(p: &gst::Element) -> Value {
+    match p.clock() {
+        Some(c) => json!({
+            "name": c.name().to_string(),
+            "time_s": secs(c.time().nseconds() as i64),
+            "base_time_s": p.base_time().map(|b| secs(b.nseconds() as i64)),
+        }),
+        None => Value::Null,
+    }
 }
 
 fn pixel_buffer(buf: &gst::BufferRef, caps: Option<&gst::CapsRef>, counters: &Counters) -> Option<OwnedPixelBuffer> {
@@ -473,132 +532,342 @@ fn pixel_buffer(buf: &gst::BufferRef, caps: Option<&gst::CapsRef>, counters: &Co
     Some(pb)
 }
 
-/// Keep the layer's clock on the pipeline clock while playing: set it when (re)starting, then whenever it drifts past
-/// 2 ms. Returns the running time now, or None when not playing.
-fn sync_clock(p: &gst::Element, playing: &AtomicBool, synced: &mut bool) -> Option<i64> {
-    if !playing.load(Relaxed) {
-        if *synced {
-            ffi::presenter_set_rate(0.0);
-            *synced = false;
-        }
-        return None;
-    }
-    let now = running_now(p)?;
-    if !*synced || (ffi::presenter_time_ns() - now).abs() > 2_000_000 {
-        ffi::presenter_set_time(now, 1.0);
-        *synced = true;
-    }
-    Some(now)
-}
-
-#[allow(clippy::too_many_arguments)] // the pull thread's own handles, each used directly
-fn pull_loop(
-    sink: gst_app::AppSink,
+/// The pull thread: one frame at a time from the appsink, held until it is within the lookahead of the frame clock
+/// (timing.rs), then handed to the layer; a layer that stops taking frames is recovered (recovery.rs).
+struct Pull {
     pl: gst::glib::WeakRef<gst::Element>,
     playing: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     flush: Arc<AtomicBool>,
     seeking: Arc<AtomicBool>,
     counters: Arc<Counters>,
+    watch: Arc<Mutex<Watch>>,
     lookahead: i64,
-) {
-    let mut synced = false;
-    let mut first = true;
-    let debug = std::env::var_os("PLAYER_DEBUG_FRAMES").is_some();
-    let freeze = test_freeze();
-    let tick = || std::thread::sleep(Duration::from_millis(5));
-    while !stopping.load(Relaxed) {
-        if flush.swap(false, Relaxed) {
-            ffi::presenter_flush();
-            synced = false;
-        }
-        let Some(p) = pl.upgrade() else { break };
-        sync_clock(&p, &playing, &mut synced);
-        counters.pull.store(PULL_SAMPLE, Relaxed);
-        let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else {
-            if sink.is_eos() {
-                counters.video_eos.store(true, Relaxed);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            continue;
-        };
-        let (Some(buf), Some(seg)) = (sample.buffer(), sample.segment()) else {
-            continue;
-        };
-        let Some(seg) = seg.downcast_ref::<gst::ClockTime>() else {
-            continue;
-        };
-        let Some(rt) = buf.pts().and_then(|pts| seg.to_running_time(pts)) else {
-            continue;
-        };
-        let rt = rt.nseconds() as i64;
-        counters.last_pulled_rt.store(rt, Relaxed);
-        counters.video_eos.store(false, Relaxed);
-        let Some(pb) = pixel_buffer(buf, sample.caps(), &counters) else {
-            continue;
-        };
-        if counters.iosurface.load(Relaxed) == 0 {
-            counters.iosurface.store(if pb.has_iosurface() { 1 } else { 2 }, Relaxed);
-        }
-        drop(sample);
+    t0: Instant,
+    clock: FrameClock,
+    /// Test only: read the pipeline clock as stopped at this running time (test_clock_stop).
+    stop_at: Option<i64>,
+}
 
-        // Hold the frame until it is within the lookahead of the running clock. While paused or buffering the clock
-        // stands still, so frames wait here instead of filling the layer's queue (the first frame goes straight to the
-        // screen so a new video shows a picture at once).
-        let mut late_checked = false;
-        counters.pull.store(PULL_CLOCK, Relaxed);
-        while !stopping.load(Relaxed) && !flush.load(Relaxed) {
-            match sync_clock(&p, &playing, &mut synced) {
-                None if first => break,
-                None => tick(),
-                Some(now) => {
-                    if !late_checked {
-                        late_checked = true;
-                        if rt + 1_000_000_000 / 120 < now {
-                            counters.late.fetch_add(1, Relaxed);
-                        }
-                    }
-                    let ahead = rt - now - lookahead;
-                    if ahead <= 0 {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_micros(((ahead / 1000) as u64 + 500).min(20_000)));
+/// After a layer recovery, frames later than this are skipped until one is on time (the decoder catches up), for at
+/// most `CATCH_UP`.
+const CATCH_UP_LATE_NS: i64 = 100_000_000;
+const CATCH_UP: Duration = Duration::from_secs(3);
+
+/// A layer recovery whose first frame after has not reached the layer yet.
+struct Pending {
+    last_rt: i64,
+    at: Instant,
+    skipped: u64,
+}
+
+impl Pull {
+    fn at(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    /// Keep the layer's clock on the frame clock; returns the running time to time frames by (None when not playing).
+    fn sync_clock(&mut self, p: &gst::Element) -> Option<i64> {
+        let raw = raw_running(p).map(|r| self.stop_at.map_or(r, |s| r.min(s)));
+        let (now, act, event) = self
+            .clock
+            .step(self.at(), self.playing.load(Relaxed), raw, ffi::presenter_time_ns());
+        match act {
+            timing::Act::SetTime(ns) => ffi::presenter_set_time(ns, 1.0),
+            timing::Act::Stop => ffi::presenter_set_rate(0.0),
+            timing::Act::None => {}
+        }
+        match event {
+            timing::Event::None => {}
+            timing::Event::FellBack { clock_s } => {
+                let v = json!({
+                    "kind": "clock",
+                    "trigger": "pull_thread",
+                    "unix_s": unix_now(),
+                    "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+                    "clock_running_s": clock_s,
+                    "clock": clock_facts(p),
+                    "layer_clock_s": secs(ffi::presenter_time_ns()),
+                    "gap_s": null,
+                });
+                log(&format!(
+                    "recovered: the pipeline clock stands still at running time {clock_s:.1} s; frames are timed by the layer's clock; {v}"
+                ));
+                self.record(v);
+            }
+            timing::Event::CaughtUp { after_s, jump_s } => {
+                log(&format!(
+                    "the pipeline clock moves again after {after_s:.1} s; the layer's clock follows it ({jump_s:+.1} s); {}",
+                    clock_facts(p)
+                ));
+                let mut w = self.watch.lock().unwrap();
+                if let Some(r) = w.last_recovery.as_mut().filter(|r| r["kind"] == "clock") {
+                    r["moved_again_after_s"] = json!(after_s);
+                    r["layer_jump_s"] = json!(jump_s);
                 }
             }
         }
-        counters.pull.store(PULL_LAYER, Relaxed);
-        while !stopping.load(Relaxed) && !flush.load(Relaxed) && !ffi::presenter_ready() {
-            sync_clock(&p, &playing, &mut synced);
-            tick();
-        }
-        if flush.load(Relaxed) || stopping.load(Relaxed) {
-            continue; // a seek happened while this frame waited: it belongs to the old position
-        }
-        if freeze.is_some_and(|(a, b)| rt >= a && rt < b) {
-            continue; // the test's simulated freeze: frames come from the decoder on time but are never shown
-        }
-        if debug {
-            eprintln!(
-                "frame rt={rt} now={:?} tb={} playing={}",
-                running_now(&p),
-                ffi::presenter_time_ns(),
-                playing.load(Relaxed)
-            );
-        }
-        if ffi::presenter_enqueue(pb.ptr(), rt) {
-            counters.enqueued.fetch_add(1, Relaxed);
-            counters.last_enqueued_rt.store(rt, Relaxed);
-            seeking.store(false, Relaxed); // the first frame after a seek is on the layer
-            first = false;
-        }
-        if ffi::presenter_failed() {
-            stopping.store(true, Relaxed);
+        now
+    }
+
+    fn record(&self, v: Value) {
+        let mut w = self.watch.lock().unwrap();
+        w.recoveries += 1;
+        w.last_recovery = Some(v);
+    }
+
+    /// Flush or replace the layer, and record it.
+    fn recover(&mut self, p: &gst::Element, action: recovery::Action, requested: bool, last_rt: i64) {
+        let layer = json!({
+            "ready": ffi::presenter_ready(),
+            "failed": ffi::presenter_failed(),
+            "requires_flush": ffi::presenter_requires_flush(),
+            "error": ffi::presenter_error(),
+            "clock_s": secs(ffi::presenter_time_ns()),
+        });
+        let kind = match action {
+            recovery::Action::Replace => {
+                // Done on the main thread without blocking this one: the main thread may be stopping the video and
+                // waiting for this thread to end.
+                let before = ffi::presenter_replaced();
+                ffi::presenter_replace();
+                while ffi::presenter_replaced() == before && !self.stopping.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                "layer_replace"
+            }
+            _ => {
+                ffi::presenter_flush();
+                "layer_flush"
+            }
+        };
+        self.clock.resync();
+        let v = json!({
+            "kind": kind,
+            "trigger": if requested { "watchdog" } else { "pull_thread" },
+            "unix_s": unix_now(),
+            "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+            "running_time_s": running_now(p).map(secs),
+            "last_frame_s": (last_rt >= 0).then(|| secs(last_rt)),
+            "layer": layer,
+            "gap_s": null,
+        });
+        log(&format!("recovered: the display layer stopped taking frames; {kind}; {v}"));
+        self.record(v);
+    }
+
+    fn run(mut self, sink: gst_app::AppSink) {
+        let mut first = true;
+        let debug = std::env::var_os("PLAYER_DEBUG_FRAMES").is_some();
+        let freeze = test_freeze();
+        let mut wedge = TestWedge::from_env();
+        let tick = || std::thread::sleep(Duration::from_millis(5));
+        let counters = self.counters.clone();
+        let (stopping, flush, playing) = (self.stopping.clone(), self.flush.clone(), self.playing.clone());
+        let mut guard = LayerGuard::default();
+        // Running time of the last frame the layer took since the last flush (-1: none), the recovery waiting for its
+        // first frame, and until when late frames are skipped after one.
+        let mut last_rt = -1i64;
+        let mut pending: Option<Pending> = None;
+        let mut catch_up: Option<Instant> = None;
+        while !stopping.load(Relaxed) {
+            if flush.swap(false, Relaxed) {
+                ffi::presenter_flush();
+                self.clock.resync();
+                (last_rt, pending, catch_up, guard) = (-1, None, None, LayerGuard::default());
+            }
+            let Some(p) = self.pl.upgrade() else { break };
+            self.sync_clock(&p);
+            counters.pull.store(PULL_SAMPLE, Relaxed);
+            let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else {
+                if sink.is_eos() {
+                    counters.video_eos.store(true, Relaxed);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                continue;
+            };
+            let (Some(buf), Some(seg)) = (sample.buffer(), sample.segment()) else {
+                continue;
+            };
+            let Some(seg) = seg.downcast_ref::<gst::ClockTime>() else {
+                continue;
+            };
+            let Some(rt) = buf.pts().and_then(|pts| seg.to_running_time(pts)) else {
+                continue;
+            };
+            let rt = rt.nseconds() as i64;
+            counters.last_pulled_rt.store(rt, Relaxed);
+            counters.video_eos.store(false, Relaxed);
+            let Some(pb) = pixel_buffer(buf, sample.caps(), &counters) else {
+                continue;
+            };
+            if counters.iosurface.load(Relaxed) == 0 {
+                counters.iosurface.store(if pb.has_iosurface() { 1 } else { 2 }, Relaxed);
+            }
+            drop(sample);
+
+            // Hold the frame until it is within the lookahead of the frame clock. While paused or buffering the clock
+            // stands still, so frames wait here instead of filling the layer's queue (the first frame goes straight to
+            // the screen so a new video shows a picture at once).
+            let mut late_by = None;
+            counters.pull.store(PULL_CLOCK, Relaxed);
+            while !stopping.load(Relaxed) && !flush.load(Relaxed) {
+                match self.sync_clock(&p) {
+                    None if first => break,
+                    None => tick(),
+                    Some(now) => {
+                        if late_by.is_none() {
+                            late_by = Some(now - rt);
+                            if rt + 1_000_000_000 / 120 < now {
+                                counters.late.fetch_add(1, Relaxed);
+                            }
+                        }
+                        let ahead = rt - now - self.lookahead;
+                        if ahead <= 0 {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_micros(((ahead / 1000) as u64 + 500).min(20_000)));
+                    }
+                }
+            }
+            // After a recovery the decoder is behind: skip its late frames until one is on time.
+            if let Some(until) = catch_up {
+                if late_by.is_some_and(|l| l > CATCH_UP_LATE_NS) && Instant::now() < until {
+                    if let Some(pd) = pending.as_mut() {
+                        pd.skipped += 1;
+                    }
+                    continue;
+                }
+                catch_up = None;
+            }
+            counters.pull.store(PULL_LAYER, Relaxed);
+            while !stopping.load(Relaxed) && !flush.load(Relaxed) {
+                let refused = wedge.as_mut().is_some_and(|w| w.refusing(rt));
+                let ready = !refused && ffi::presenter_ready();
+                let requested = counters.recover.swap(false, Relaxed);
+                let action = guard.check(
+                    self.at(),
+                    ready,
+                    playing.load(Relaxed),
+                    ffi::presenter_time_ns(),
+                    last_rt,
+                    requested,
+                );
+                match action {
+                    recovery::Action::Wait if ready => break,
+                    recovery::Action::Wait => {}
+                    a => {
+                        self.recover(&p, a, requested, last_rt);
+                        if let Some(w) = wedge.as_mut() {
+                            w.recovered(a);
+                        }
+                        if pending.is_none() {
+                            pending = Some(Pending {
+                                last_rt,
+                                at: Instant::now(),
+                                skipped: 0,
+                            });
+                        }
+                        catch_up = Some(Instant::now() + CATCH_UP);
+                    }
+                }
+                self.sync_clock(&p);
+                tick();
+            }
+            if flush.load(Relaxed) || stopping.load(Relaxed) {
+                continue; // a seek happened while this frame waited: it belongs to the old position
+            }
+            if freeze.is_some_and(|(a, b)| rt >= a && rt < b) {
+                continue; // the test's simulated freeze: frames come from the decoder on time but are never shown
+            }
+            if debug {
+                eprintln!(
+                    "frame rt={rt} now={:?} tb={} playing={}",
+                    running_now(&p),
+                    ffi::presenter_time_ns(),
+                    playing.load(Relaxed)
+                );
+            }
+            if ffi::presenter_enqueue(pb.ptr(), rt) {
+                counters.enqueued.fetch_add(1, Relaxed);
+                counters.last_enqueued_rt.store(rt, Relaxed);
+                self.seeking.store(false, Relaxed); // the first frame after a seek is on the layer
+                first = false;
+                guard.took_frame();
+                counters.recover.store(false, Relaxed);
+                if let Some(pd) = pending.take() {
+                    // The picture was frozen from the last frame before the recovery until this one is shown: at its
+                    // time, or at once if it is late.
+                    let gap = (pd.last_rt >= 0).then(|| secs(rt.max(ffi::presenter_time_ns()) - pd.last_rt));
+                    let took = pd.at.elapsed().as_secs_f64();
+                    log(&format!(
+                        "recovered: frames reach the layer again; {}",
+                        json!({"gap_s": gap, "first_frame_after_s": (took * 1000.0).round() / 1000.0, "skipped_late_frames": pd.skipped})
+                    ));
+                    let mut w = self.watch.lock().unwrap();
+                    if let Some(r) = w.last_recovery.as_mut() {
+                        r["gap_s"] = json!(gap);
+                        r["first_frame_after_s"] = json!((took * 1000.0).round() / 1000.0);
+                        r["skipped_late_frames"] = json!(pd.skipped);
+                    }
+                }
+                last_rt = rt;
+            }
+            if ffi::presenter_failed() {
+                stopping.store(true, Relaxed);
+            }
         }
     }
 }
 
 fn secs(ns: i64) -> f64 {
     (ns as f64 / 1e6).round() / 1e3
+}
+
+/// Test only: `<PREFIX>_TEST_CLOCK_STOP=<s>` makes the pull thread read the pipeline clock as stopped at that running
+/// time (the sinks are not affected), the way it stood still after a loop restart in the soak.
+fn test_clock_stop() -> Option<i64> {
+    let v = std::env::var(crate::brand::env_var("TEST_CLOCK_STOP")).ok()?;
+    v.trim().parse::<f64>().ok().map(|s| (s * 1e9) as i64)
+}
+
+/// Test only: `<PREFIX>_TEST_CLOCK_LOST=<s>` makes the audio sink report the pipeline clock lost at that running time.
+fn test_clock_lost() -> Option<i64> {
+    let v = std::env::var(crate::brand::env_var("TEST_CLOCK_LOST")).ok()?;
+    v.trim().parse::<f64>().ok().map(|s| (s * 1e9) as i64)
+}
+
+/// Test only: `<PREFIX>_TEST_WEDGE=<from_s>[,replace]` makes the layer refuse frames from the first frame at that running
+/// time on, though it shows what it has (its queue drains), until it is flushed; with `replace`, until it is replaced.
+/// The way the layer stopped taking frames in the soak.
+struct TestWedge {
+    from: i64,
+    until_replaced: bool,
+    state: u8, // 0 not yet, 1 refusing, 2 over
+}
+
+impl TestWedge {
+    fn from_env() -> Option<TestWedge> {
+        let v = std::env::var(crate::brand::env_var("TEST_WEDGE")).ok()?;
+        let mut it = v.split(',');
+        let from: f64 = it.next()?.trim().parse().ok()?;
+        Some(TestWedge {
+            from: (from * 1e9) as i64,
+            until_replaced: it.next().is_some_and(|x| x.trim() == "replace"),
+            state: 0,
+        })
+    }
+    fn refusing(&mut self, rt: i64) -> bool {
+        if self.state == 0 && rt >= self.from {
+            self.state = 1;
+        }
+        self.state == 1
+    }
+    fn recovered(&mut self, a: recovery::Action) {
+        if self.state == 1 && (a == recovery::Action::Replace || !self.until_replaced) {
+            self.state = 2;
+        }
+    }
 }
 
 /// Test only: `<PREFIX>_TEST_FREEZE=<from_s>,<for_s>` makes the pull thread discard the frames whose running time falls
@@ -619,11 +888,20 @@ struct WatchCtx {
     seeking: Arc<AtomicBool>,
     counters: Arc<Counters>,
     watch: Arc<Mutex<Watch>>,
+    /// Test only: the audio sink reports its clock lost at this running time (test_clock_lost), once.
+    lose_clock_at: Option<i64>,
 }
 
 impl WatchCtx {
-    fn tick(&self, p: &gst::Element, dog: &mut Watchdog, at: f64) {
+    fn tick(&mut self, p: &gst::Element, dog: &mut Watchdog, at: f64) {
         let c = &self.counters;
+        if let Some(t) = self.lose_clock_at
+            && running_now(p).is_some_and(|now| now >= t)
+            && let (Some(clock), Some(sink)) = (p.clock(), c.audio_sink.lock().unwrap().as_ref().and_then(|w| w.upgrade()))
+        {
+            self.lose_clock_at = None;
+            let _ = sink.post_message(gst::message::ClockLost::builder(&clock).src(&sink).build());
+        }
         let enqueued = c.enqueued.load(Relaxed);
         let expected = self.state.lock().unwrap().0 == State::Playing
             && self.playing.load(Relaxed)
@@ -653,6 +931,10 @@ impl WatchCtx {
         let event = dog.step(s);
         let mut w = self.watch.lock().unwrap();
         w.current = dog.current();
+        // Stalled with the pull thread waiting for the layer to take frames: ask it to recover the layer.
+        if w.current.is_some() && c.pull.load(Relaxed) == PULL_LAYER {
+            c.recover.store(true, Relaxed);
+        }
         match event {
             watchdog::Event::None => {}
             watchdog::Event::Stalled(st) => {
@@ -712,11 +994,7 @@ impl WatchCtx {
             },
             "running_time_s": running_now(p).map(secs),
             // The raw pipeline clock: running time is clock minus base time and stops at 0 when the clock is behind.
-            "clock": p.clock().map(|c| json!({
-                "name": c.name().to_string(),
-                "time_s": secs(c.time().nseconds() as i64),
-                "base_time_s": p.base_time().map(|b| secs(b.nseconds() as i64)),
-            })),
+            "clock": clock_facts(p),
             "layer_clock_s": secs(ffi::presenter_time_ns()),
             "last_pulled_frame_s": rt(c.last_pulled_rt.load(Relaxed)),
             "last_enqueued_frame_s": rt(c.last_enqueued_rt.load(Relaxed)),

@@ -9,9 +9,11 @@ mod ffi;
 mod link;
 mod mcp;
 mod player;
+mod recovery;
 mod rpc;
 mod settings;
 mod signin;
+mod timing;
 mod watchdog;
 
 use serde_json::{Value, json};

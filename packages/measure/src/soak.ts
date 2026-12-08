@@ -8,7 +8,8 @@
 //     [--warmup 5] [--sleep-at <min> --sleep-for <min>] [--out measurements/<stamp>_soak] [--probe-every 10]
 //     [--settings <dir>]
 // --probe-every: seconds between status reads; each read records the freeze watchdog's state (a stall starting, its
-// facts, and how it ended), the frame counters and the app's memory. CPU of the whole tree is read with the footprint.
+// facts, and how it ended), the recoveries from a freeze (each one's record as last seen, with its gap), the frame
+// counters and the app's memory. CPU of the whole tree is read with the footprint.
 // --settings: a settings folder to use instead of an empty one (for example one whose extractor reuses a cached answer).
 // --sleep-at puts the display to sleep (`pmset displaysleepnow`, an action that changes no setting) at that minute and
 // wakes it (`caffeinate -u`, declared user activity) --sleep-for minutes later; whether the session locked is read
@@ -184,6 +185,9 @@ let stalls = 0;
 // The freeze watchdog, as seen in status: one record per stall (its facts when first seen, and how it ended).
 const watchdogStalls: Record<string, unknown>[] = [];
 let inStall: Record<string, unknown> | null = null;
+// Recoveries (the layer flushed or replaced, frames timed by the layer's clock), keyed by their own time and kind; the
+// count in status restarts with each loop, so each record is kept as last seen (its gap is filled in after it).
+const recoveries = new Map<string, Record<string, unknown>>();
 const sleepLog: Record<string, unknown> = {};
 while (now() < end) {
   sample();
@@ -206,6 +210,13 @@ while (now() < end) {
       log({ ev: "watchdog-stall-ended", last: s.last_stall });
       inStall = null;
     }
+    const rec = (s.last_recovery ?? null) as Record<string, unknown> | null;
+    if (rec) {
+      const key = `${loops}:${rec.unix_s}:${rec.kind}:${rec.position_s}`;
+      if (!recoveries.has(key))
+        log({ ev: "recovery", loop: loops, kind: rec.kind, trigger: rec.trigger, position_s: rec.position_s });
+      recoveries.set(key, { t: +(now() - t0).toFixed(1), loop: loops, count_in_loop: s.recoveries, ...rec });
+    }
     const pos = typeof s.position_s === "number" ? s.position_s : -1;
     probes.push({
       t: +(now() - t0).toFixed(1),
@@ -214,6 +225,7 @@ while (now() < end) {
       on_screen: s.window_on_screen,
       frames: s.frames,
       stalls: s.stalls,
+      recoveries: s.recoveries,
       memory: s.memory,
     });
     if (s.state === "ended") {
@@ -281,6 +293,7 @@ const result = {
   loops,
   position_stalls: stalls,
   watchdog_stalls: watchdogStalls,
+  recoveries: [...recoveries.values()],
   tree_cpu_pct_median: +med(samples.filter((x) => x.t >= warmupMin * 60).map((x) => x.cpu)).toFixed(1),
   trend: {
     tree: trend((s) => s.tree, from, to),

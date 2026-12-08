@@ -72,7 +72,7 @@ fn status_of(c: &Ctl) -> Value {
         "state": "idle", "error": c.error, "url": c.url, "title": null, "video_id": null,
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
         "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
-        "stall": null, "stalls": 0, "last_stall": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
+        "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
     });
     if let Some(r) = &c.resolved {
         v["title"] = json!(r.title);
@@ -96,6 +96,8 @@ fn status_of(c: &Ctl) -> Value {
         v["stall"] = json!(snap.stall);
         v["stalls"] = json!(snap.stalls);
         v["last_stall"] = json!(snap.last_stall);
+        v["recoveries"] = json!(snap.recoveries);
+        v["last_recovery"] = json!(snap.last_recovery);
         if snap.error.is_some() {
             v["error"] = json!(snap.error);
         }

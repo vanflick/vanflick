@@ -64,7 +64,7 @@ fn status_of(c: &Ctl) -> Value {
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
             "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
-            "stall": null, "stalls": 0, "last_stall": null, "window_id": null, "window_on_screen": false,
+            "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
     };
     let mut v = match &c.player {

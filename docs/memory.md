@@ -95,6 +95,10 @@ Search runs yt-dlp once per query as its own process, only while no video plays.
 
 The feed reads each subscribed channel's public feed with the system's curl (four at a time), with no extractor and no account, so it may run during playback. On the M1 Mac mini, two channels gave 9 videos from the last 14 days, from the command line with no app running, from the socket during playback, and from MCP. The app's footprint with the list shown was 17.9 MB, the same as with search results (the window's views), and 11.3 MB before the window was shown.
 
+## Freeze recoveries, 2026-12-07 (M1)
+
+The recoveries from a stalled picture (a wedged display layer flushed or replaced, frames timed by the layer's clock while the pipeline clock stands still, a new clock after a lost one) cost nothing measurable: playing 138.1 and 137.8 MB before, 138.3 and 138.4 MB after; idle 15.3 MB both. Table and method in [watchdog.md](watchdog.md), "Cost of the recoveries".
+
 ## Limits of this measurement
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.

@@ -131,6 +131,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -158,6 +197,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -677,6 +720,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -704,6 +786,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -853,6 +939,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -880,6 +1005,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -1029,6 +1158,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -1056,6 +1224,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -1226,6 +1398,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -1253,6 +1464,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -1412,6 +1627,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -1439,6 +1693,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -1588,6 +1846,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -1615,6 +1912,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
@@ -1764,6 +2065,45 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
             "type": [
@@ -1791,6 +2131,10 @@
               "number",
               "null"
             ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "type": "integer"
           },
           "stall": {
             "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
