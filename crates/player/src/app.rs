@@ -10,7 +10,7 @@
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::feeds::{self, FeedVideo};
 use crate::settings::Settings;
-use crate::{brand, ffi, link, locate, player, rpc};
+use crate::{brand, ffi, link, locate, player, rpc, ytsearch};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -43,6 +43,12 @@ struct Ctl {
     search_cancel: Option<Arc<AtomicBool>>,
     /// The watch links of the videos listed in the window, in order (for picking one by its row).
     listed: Vec<String>,
+    /// Counts the lists put in the window, so a page that loads after its list was replaced is dropped.
+    generation: u64,
+    /// The search listed in the window, when the list is a search.
+    window_search: Option<WindowSearch>,
+    /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
+    visitor: Option<String>,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -275,30 +281,295 @@ fn end_extractor_job(cancel: &Arc<AtomicBool>) {
     }
 }
 
-/// Search YouTube with the extractor, as its own short-lived process. Refused while a video plays, so the extractor's
-/// memory never stacks on top of playback; a video started during a search stops the search.
+/// At most this many videos in the window's list. Paging stops there, so the list (its rows and links) never grows
+/// without bound; a narrower search finds the rest.
+pub const MAX_LISTED: usize = 500;
+/// Pages fetched in one answer at most (with `limit`, or past pages that hold no new video).
+const MAX_PAGES_PER_CALL: u32 = 10;
+
+/// Where a search continues: `skip` videos into the page fetched by `token`, or by the query itself (the first page).
+/// Written as "<skip>.<token>" or "<skip>~<query in hex>"; clients treat it as opaque.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    pub skip: usize,
+    pub at: CursorAt,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum CursorAt {
+    Token(String),
+    Query(String),
+}
+
+impl Cursor {
+    pub fn encode(&self) -> String {
+        match &self.at {
+            CursorAt::Token(t) => format!("{}.{t}", self.skip),
+            CursorAt::Query(q) => format!("{}~{}", self.skip, q.bytes().map(|b| format!("{b:02x}")).collect::<String>()),
+        }
+    }
+    pub fn decode(s: &str) -> Option<Cursor> {
+        let i = s.find(['.', '~'])?;
+        let skip = s[..i].parse().ok()?;
+        let rest = &s[i + 1..];
+        let at = if s.as_bytes()[i] == b'.' {
+            ytsearch::valid_token(rest).then(|| CursorAt::Token(rest.to_string()))?
+        } else {
+            let bytes = (0..rest.len())
+                .step_by(2)
+                .map(|j| rest.get(j..j + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+                .collect::<Option<Vec<u8>>>()?;
+            CursorAt::Query(String::from_utf8(bytes).ok().filter(|q| !q.trim().is_empty())?)
+        };
+        Some(Cursor { skip, at })
+    }
+}
+
+/// The search listed in the window, so scrolling to its end can load the next page into it.
+struct WindowSearch {
+    query: String,
+    next: Option<Cursor>,
+    pages: u32,
+    /// The list's generation when this search filled it; a page that comes back after the list changed is dropped.
+    generation: u64,
+}
+
+/// Search YouTube: its search API through curl, one request per page of about 20 videos (ytsearch.rs), the extractor
+/// only when the answer is not a search page. Refused while a video plays, like every extractor job, and a video
+/// started meanwhile stops it.
+///
+/// What to fetch: `query` (the first page), `cursor` (the page an earlier answer's `next` points to), or `more` (the
+/// next page of the search listed in the window). A page that continues the window's search is appended to the list,
+/// without the videos already in it, until MAX_LISTED.
 fn search(params: &Value) -> Result<Value, String> {
-    let query = params
-        .get("query")
-        .and_then(Value::as_str)
-        .ok_or("search needs query")?
-        .trim()
-        .to_string();
-    if query.is_empty() {
-        return Err("search needs a query".into());
+    let more = params.get("more").and_then(Value::as_bool).unwrap_or(false);
+    let query = params.get("query").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty());
+    let cursor = params.get("cursor").and_then(Value::as_str);
+    if [more, query.is_some(), cursor.is_some()].iter().filter(|x| **x).count() != 1 {
+        return Err("search needs one of: query, cursor, more".into());
     }
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(20)
-        .clamp(1, MAX_RESULTS as u64) as u32;
+        .map(|l| l.clamp(1, MAX_RESULTS as u64) as usize);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
-    let (settings, cancel) = begin_extractor_job()?;
-    if show {
+    // Where to start, whether it continues the window's search, and the query when known.
+    let (start, continues, known_query) = {
+        let c = ctl().lock().unwrap();
+        let window_next = c
+            .window_search
+            .as_ref()
+            .and_then(|w| w.next.clone().map(|n| (n, w.query.clone(), w.generation)));
+        if more {
+            let (n, q, g) = window_next.ok_or("nothing more to load: the window's list is complete")?;
+            (n, Some(g), Some(q))
+        } else if let Some(cur) = cursor {
+            let cur = Cursor::decode(cur).ok_or("not a search cursor (use an answer's next)")?;
+            match window_next {
+                Some((n, q, g)) if n == cur => (cur, Some(g), Some(q)),
+                _ => {
+                    let q = match &cur.at {
+                        CursorAt::Query(q) => Some(q.clone()),
+                        CursorAt::Token(_) => None,
+                    };
+                    (cur, None, q)
+                }
+            }
+        } else {
+            let q = query.expect("checked").to_string();
+            (
+                Cursor {
+                    skip: 0,
+                    at: CursorAt::Query(q.clone()),
+                },
+                None,
+                Some(q),
+            )
+        }
+    };
+    let (settings, cancel) = match begin_extractor_job() {
+        Ok(x) => x,
+        Err(e) => {
+            if continues.is_some() {
+                ffi::library_footer(Some(&format!("Not loaded: {e}")), false);
+            }
+            return Err(e);
+        }
+    };
+    if show && continues.is_none() {
         ffi::window_message("Searching…");
         show_window();
     }
-    let res = YtDlp(&settings.extractor).search(&query, limit, Some(&cancel));
+    // Videos the window's list holds already count as seen when this page continues it.
+    let (visitor, known) = {
+        let c = ctl().lock().unwrap();
+        (c.visitor.clone(), if continues.is_some() { c.listed.clone() } else { Vec::new() })
+    };
+    let fetched = fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel);
+    drop(known);
+    end_extractor_job(&cancel);
+    let (mut results, next, requests, ms, visitor) = match fetched {
+        Ok(x) => x,
+        // Not a search page (YouTube changed it): the extractor's search, first page only.
+        Err(ytsearch::Error::Shape(why)) if continues.is_none() && matches!(start.at, CursorAt::Query(_)) => {
+            log(&format!("search page not read ({why}); using the extractor"));
+            let q = known_query.clone().unwrap_or_default();
+            return search_with_extractor(&settings, &q, limit.unwrap_or(20) as u32, show);
+        }
+        Err(e) => {
+            let e = e.to_string();
+            log(&format!("search failed: {e}"));
+            if continues.is_some() {
+                ffi::library_footer(Some(&format!("Could not load more: {e}")), false);
+            } else if show {
+                ffi::window_message(&format!("The search failed: {e}"));
+            }
+            return Err(e);
+        }
+    };
+    let mut c = ctl().lock().unwrap();
+    if visitor.is_some() {
+        c.visitor = visitor;
+    }
+    let mut next = next;
+    let appended = continues.is_some_and(|g| g == c.generation && c.window_search.is_some());
+    if appended {
+        let capped;
+        (results, next, capped) = take_new(&c.listed, results, next);
+        c.listed.extend(results.iter().map(|r| r.url.clone()));
+        let w = c.window_search.as_mut().expect("checked");
+        w.next = next.clone();
+        w.pages += 1;
+        let lines: Vec<String> = results.iter().map(row_text).collect();
+        ffi::library_append(&lines);
+        set_footer(next.is_some(), capped);
+    } else if continues.is_some() {
+        // The list changed while this page loaded (another search, a feed): the page is not wanted any more.
+        return Err("the window's list changed while the page loaded".into());
+    } else {
+        let q = known_query.clone().unwrap_or_default();
+        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
+        c.window_search = Some(WindowSearch {
+            query: q.clone(),
+            next: next.clone(),
+            pages: 1,
+            generation: c.generation,
+        });
+        if show || ffi::window_visible() {
+            let lines: Vec<String> = results.iter().map(row_text).collect();
+            ffi::library_set(Some(&q), &lines);
+            ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
+            if !results.is_empty() {
+                set_footer(next.is_some(), false);
+            }
+        }
+    }
+    let page = c
+        .window_search
+        .as_ref()
+        .filter(|_| appended || continues.is_none())
+        .map(|w| w.pages);
+    Ok(json!({
+        "query": known_query,
+        "results": results,
+        "next": next.map(|n| n.encode()),
+        "page": page,
+        "listed": c.listed.len(),
+        "requests": requests,
+        "search_ms": ms,
+        "source": "youtube",
+    }))
+}
+
+/// The row under the list: a page can still be loaded (nothing shown until the end is near), the end, or the cap.
+fn set_footer(more: bool, capped: bool) {
+    if capped {
+        let t = format!("The first {MAX_LISTED} videos are listed; a narrower search finds others");
+        ffi::library_footer(Some(&t), false);
+    } else if more {
+        ffi::library_footer(None, true);
+    } else {
+        ffi::library_footer(Some("End of results"), false);
+    }
+}
+
+/// What a page adds to the window's list: the videos it does not hold yet, up to MAX_LISTED. A full list, or a page with
+/// nothing new, ends the paging (so a search that keeps returning the same videos cannot ask again and again). Returns
+/// the videos to add, the cursor after them, and whether the cap ended it.
+fn take_new(listed: &[String], mut results: Vec<SearchResult>, mut next: Option<Cursor>) -> (Vec<SearchResult>, Option<Cursor>, bool) {
+    results.retain(|r| !listed.contains(&r.url));
+    let room = MAX_LISTED.saturating_sub(listed.len());
+    let capped = results.len() > room || (results.len() == room && next.is_some());
+    results.truncate(room);
+    if capped || results.is_empty() {
+        next = None;
+    }
+    (results, next, capped)
+}
+
+/// Fetch from `start` until `limit` videos (or one page with a video not in `known`, without a limit). Returns the
+/// videos, the cursor after them, the request count, the time and YouTube's visitor id.
+#[allow(clippy::type_complexity)]
+fn fetch_pages(
+    start: &Cursor,
+    limit: Option<usize>,
+    visitor: Option<&str>,
+    known: &[String],
+    cancel: &Arc<AtomicBool>,
+) -> Result<(Vec<SearchResult>, Option<Cursor>, u32, u128, Option<String>), ytsearch::Error> {
+    let t0 = Instant::now();
+    let mut visitor = visitor.map(str::to_string);
+    let mut at = start.at.clone();
+    let mut skip = start.skip;
+    let mut results: Vec<SearchResult> = Vec::new();
+    let mut requests = 0;
+    loop {
+        let want = match &at {
+            CursorAt::Query(q) => ytsearch::Want::Query(q),
+            CursorAt::Token(t) => ytsearch::Want::After(t),
+        };
+        let page = ytsearch::fetch(&want, visitor.as_deref(), Some(cancel))?;
+        requests += 1;
+        if page.visitor.is_some() {
+            visitor = page.visitor;
+        }
+        let page_len = page.results.len();
+        let mut taken = skip;
+        for r in page.results.into_iter().skip(skip) {
+            if limit.is_some_and(|l| results.len() >= l) {
+                break;
+            }
+            taken += 1;
+            if !known.contains(&r.url) && !results.iter().any(|x| x.id == r.id) {
+                results.push(r);
+            }
+        }
+        let next = if taken < page_len {
+            Some(Cursor { skip: taken, at }) // the limit ended inside this page: continue inside it
+        } else {
+            page.next.map(|t| Cursor {
+                skip: 0,
+                at: CursorAt::Token(t),
+            })
+        };
+        let done = match limit {
+            Some(l) => results.len() >= l,
+            None => !results.is_empty(),
+        };
+        match next {
+            // Without a limit, a page of videos already listed is skipped, but only twice in a row.
+            Some(n) if !done && requests < if limit.is_some() { MAX_PAGES_PER_CALL } else { 3 } => {
+                skip = n.skip;
+                at = n.at;
+            }
+            next => return Ok((results, next, requests, t0.elapsed().as_millis(), visitor)),
+        }
+    }
+}
+
+/// The extractor's search (yt-dlp's `ytsearch`), used when YouTube's answer is not a search page: one list, no paging.
+fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: bool) -> Result<Value, String> {
+    let (_, cancel) = begin_extractor_job()?;
+    let res = YtDlp(&settings.extractor).search(query, limit, Some(&cancel));
     end_extractor_job(&cancel);
     let mut c = ctl().lock().unwrap();
     let (results, run) = match res {
@@ -314,18 +585,37 @@ fn search(params: &Value) -> Result<Value, String> {
             return Err(e);
         }
     };
+    replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
+    c.window_search = Some(WindowSearch {
+        query: query.to_string(),
+        next: None,
+        pages: 1,
+        generation: c.generation,
+    });
     if show || ffi::window_visible() {
         let lines: Vec<String> = results.iter().map(row_text).collect();
-        ffi::library_set(Some(&query), &lines);
+        ffi::library_set(Some(query), &lines);
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
     }
-    c.listed = results.iter().map(|r| r.url.clone()).collect();
     Ok(json!({
         "query": query,
         "results": results,
+        "next": null,
+        "page": 1,
+        "listed": c.listed.len(),
+        "requests": null,
+        "search_ms": run.ms,
+        "source": "extractor",
         "extractor_ms": run.ms,
         "extractor_peak_mb": run.peak_mb.map(|m| (m * 10.0).round() / 10.0),
     }))
+}
+
+/// A new list in the window (a search, the feed, an account list): its links, a new generation, no search to continue.
+fn replace_list(c: &mut Ctl, urls: Vec<String>) {
+    c.listed = urls;
+    c.generation += 1;
+    c.window_search = None;
 }
 
 /// "3 h ago", "2 d ago" from a time in seconds since 1970.
@@ -381,7 +671,7 @@ fn feed(params: &Value) -> Result<Value, String> {
             show_window();
         }
     }
-    c.listed = videos.iter().map(|x| x.url.clone()).collect();
+    replace_list(&mut c, videos.iter().map(|x| x.url.clone()).collect());
     Ok(v)
 }
 
@@ -435,7 +725,7 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         ffi::library_set(Some(""), &lines);
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
     }
-    ctl().lock().unwrap().listed = results.iter().map(|r| r.url.clone()).collect();
+    replace_list(&mut ctl().lock().unwrap(), results.iter().map(|r| r.url.clone()).collect());
     Ok(json!({"list": method, "results": results, "extractor_ms": run.ms}))
 }
 
@@ -586,6 +876,9 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             }
         }
         ffi::EV_PICK => pick(value.max(0.0) as usize),
+        ffi::EV_MORE => {
+            let _ = handle("search", &json!({"more": true}));
+        }
         ffi::EV_HISTORY => {
             let _ = handle("history", &json!({"show": true}));
         }
@@ -702,6 +995,9 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         settings,
         search_cancel: None,
         listed: Vec::new(),
+        generation: 0,
+        window_search: None,
+        visitor: None,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
@@ -737,5 +1033,68 @@ mod tests {
             play_mute(&json!({"url": "u"}), true),
             "muted with the volume method: every video starts muted"
         );
+    }
+
+    #[test]
+    fn cursors_round_trip_and_refuse_junk() {
+        let t = Cursor {
+            skip: 0,
+            at: CursorAt::Token("EpMDEgZtYWhsZXIa_next-page%3D".into()),
+        };
+        assert_eq!(t.encode(), "0.EpMDEgZtYWhsZXIa_next-page%3D");
+        assert_eq!(Cursor::decode(&t.encode()), Some(t));
+        let q = Cursor {
+            skip: 5,
+            at: CursorAt::Query("mahler 5 \"Adagietto\" ü".into()),
+        };
+        assert_eq!(Cursor::decode(&q.encode()), Some(q));
+        for junk in [
+            "",
+            "x.EpMDEgZtYWhsZXIa_next",
+            "3",
+            "3.short",
+            "3~zz",
+            "3~6",
+            "3~",
+            "1.EpMDEgZtYWhsZXIa next",
+        ] {
+            assert_eq!(Cursor::decode(junk), None, "{junk}");
+        }
+    }
+
+    fn result(id: &str) -> SearchResult {
+        SearchResult {
+            id: id.into(),
+            title: id.into(),
+            channel: None,
+            channel_id: None,
+            duration_s: None,
+            views: None,
+            live: false,
+            url: format!("https://www.youtube.com/watch?v={id}"),
+        }
+    }
+
+    #[test]
+    fn a_page_adds_only_new_videos_up_to_the_cap() {
+        let next = Some(Cursor {
+            skip: 0,
+            at: CursorAt::Token("EpMDEgZtYWhsZXIa_next".into()),
+        });
+        let listed: Vec<String> = ["a", "b"].iter().map(|i| result(i).url).collect();
+        let (r, n, capped) = take_new(&listed, vec![result("b"), result("c")], next.clone());
+        assert_eq!(r.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert!(n.is_some() && !capped);
+        // Nothing new: the paging ends rather than asking again.
+        let (r, n, capped) = take_new(&listed, vec![result("a")], next.clone());
+        assert!(r.is_empty() && n.is_none() && !capped);
+        // Near the cap: what fits, then the end.
+        let full: Vec<String> = (0..MAX_LISTED - 1).map(|i| result(&format!("v{i}")).url).collect();
+        let (r, n, capped) = take_new(&full, vec![result("x"), result("y")], next.clone());
+        assert_eq!(r.len(), 1);
+        assert!(n.is_none() && capped);
+        // Exactly full with no more pages is simply the end.
+        let (r, n, capped) = take_new(&full, vec![result("x")], None);
+        assert!(r.len() == 1 && n.is_none() && !capped);
     }
 }

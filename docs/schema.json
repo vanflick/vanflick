@@ -436,18 +436,27 @@
       "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing)."
     },
     {
-      "cli": "search <query> [--limit <n>] [--show]",
+      "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--show]",
       "name": "search",
       "params": {
         "additionalProperties": false,
         "properties": {
+          "cursor": {
+            "description": "Continue where an earlier answer stopped: its next, as it was (opaque).",
+            "type": "string"
+          },
           "limit": {
-            "default": 20,
+            "description": "Return this many videos, fetching pages until there are (next then continues inside the last page). Without it: one page.",
             "maximum": 50,
             "minimum": 1,
             "type": "integer"
           },
+          "more": {
+            "description": "The next page of the search listed in the app's window, appended to that list.",
+            "type": "boolean"
+          },
           "query": {
+            "description": "A new search: its first page. Give exactly one of query, cursor and more.",
             "minLength": 1,
             "type": "string"
           },
@@ -457,9 +466,6 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "query"
-        ],
         "type": "object"
       },
       "result": {
@@ -473,8 +479,37 @@
               "null"
             ]
           },
+          "listed": {
+            "description": "Videos in the window's list now, at most 500; a page appended to it leaves out videos already there.",
+            "type": "integer"
+          },
+          "next": {
+            "description": "The cursor for the following page; null at the end of the results, or when the window's list is full.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page": {
+            "description": "Which page of the window's search this is (1 for a new one); null for a cursor outside it.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "query": {
-            "type": "string"
+            "description": "Null when a cursor continued a search the app did not list.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requests": {
+            "description": "Requests to YouTube for this answer.",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "results": {
             "items": {
@@ -525,15 +560,24 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "search_ms": {
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "youtube",
+              "extractor"
+            ]
           }
         },
         "required": [
-          "query",
-          "results"
+          "results",
+          "next"
         ],
         "type": "object"
       },
-      "summary": "Search YouTube with the extractor (a separate, short-lived process). Refused while a video plays; pause or stop first."
+      "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Refused while a video plays; pause or stop first."
     },
     {
       "cli": "feed [--days <n>] [--limit <n>] [--show]",

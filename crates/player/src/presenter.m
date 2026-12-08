@@ -11,7 +11,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11, VF_EV_MORE = 20 };
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -423,6 +423,11 @@ int vf_pixelbuffer_has_iosurface(CVPixelBufferRef pb) { return CVPixelBufferGetI
 static NSSearchField *search;
 static NSTableView *table;
 static NSArray<NSString *> *rows;
+// The dim row under the list ("Loading more…", "End of results"), or nil; whether another page can be asked for, and
+// whether one is on its way.
+static NSString *footer;
+static BOOL canMore, loadingMore;
+static void vf_check_near_end(int rows_ahead);
 
 @interface VFTable : NSTableView
 @end
@@ -437,7 +442,13 @@ static NSArray<NSString *> *rows;
 @end
 @implementation VFList
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
-  return (NSInteger)rows.count;
+  return (NSInteger)rows.count + (footer ? 1 : 0);
+}
+- (BOOL)tableView:(NSTableView *)t shouldSelectRow:(NSInteger)r {
+  return r < (NSInteger)rows.count;  // not the footer
+}
+- (void)scrolled:(NSNotification *)n {
+  vf_check_near_end(5);
 }
 - (NSView *)tableView:(NSTableView *)t viewForTableColumn:(NSTableColumn *)c row:(NSInteger)r {
   NSTextField *f = [t makeViewWithIdentifier:@"row" owner:self];
@@ -445,9 +456,10 @@ static NSArray<NSString *> *rows;
     f = [NSTextField labelWithString:@""];
     f.identifier = @"row";
     f.lineBreakMode = NSLineBreakByTruncatingTail;
-    f.textColor = [NSColor colorWithWhite:0.9 alpha:1];
   }
-  f.stringValue = r < (NSInteger)rows.count ? rows[(NSUInteger)r] : @"";
+  BOOL isRow = r < (NSInteger)rows.count;
+  f.textColor = [NSColor colorWithWhite:isRow ? 0.9 : 0.55 alpha:1];  // views are reused: set it every time
+  f.stringValue = isRow ? rows[(NSUInteger)r] : (footer ?: @"");
   return f;
 }
 - (void)searchEntered:(NSSearchField *)s {
@@ -503,6 +515,8 @@ void vf_library_enable(void) {
     scroll.hasVerticalScroller = YES;
     scroll.drawsBackground = NO;
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.contentView.postsBoundsChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:list selector:@selector(scrolled:) name:NSViewBoundsDidChangeNotification object:scroll.contentView];
     [content addSubview:search];
     [content addSubview:scroll positioned:NSWindowBelow relativeTo:message];
     [NSLayoutConstraint activateConstraints:@[
@@ -547,8 +561,49 @@ void vf_library_set(const char *query, const char *const *lines, int n) {
   NSString *q = query ? [NSString stringWithUTF8String:query] : nil;
   on_main(^{
     rows = a;
+    footer = nil;
+    canMore = loadingMore = NO;
     if (q) search.stringValue = q;
     [table reloadData];
+    [table scrollRowToVisible:0];  // a new list starts at its top
     if (n > 0) message.hidden = YES;
+  });
+}
+
+// When the end of the list is within `rows_ahead` rows of the view and another page can be loaded: show "Loading more…"
+// and ask once. The app answers with vf_library_append and vf_library_footer. Scrolling asks five rows ahead; a list
+// that arrives is checked with 0, so a page is loaded without scrolling only when the window shows the whole list.
+static void vf_check_near_end(int rows_ahead) {
+  if (!canMore || loadingMore || !rows.count || !table) return;
+  NSRect seen = table.visibleRect;
+  if (NSHeight(table.bounds) - NSMaxY(seen) > rows_ahead * (table.rowHeight + table.intercellSpacing.height) + 1) return;
+  loadingMore = YES;
+  BOOL had = footer != nil;
+  footer = @"Loading more…";
+  if (had) [table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndex:rows.count] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+  else [table insertRowsAtIndexes:[NSIndexSet indexSetWithIndex:rows.count] withAnimation:NSTableViewAnimationEffectNone];
+  if (on_event) on_event(VF_EV_MORE, (double)rows.count);
+}
+
+// Add lines at the end of the list, where the footer was; the scroll position stays.
+void vf_library_append(const char *const *lines, int n) {
+  NSMutableArray<NSString *> *a = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(n, 0)];
+  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:lines[i]] ?: @""];
+  on_main(^{
+    NSUInteger at = rows.count;
+    rows = [rows ?: @[] arrayByAddingObjectsFromArray:a];
+    if (a.count) [table insertRowsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, a.count)] withAnimation:NSTableViewAnimationEffectNone];
+  });
+}
+
+// The row under the list (text NULL: none), and whether scrolling near the end asks for another page.
+void vf_library_footer(const char *text, int more) {
+  NSString *t = text ? [NSString stringWithUTF8String:text] : nil;
+  on_main(^{
+    footer = t;
+    canMore = more != 0;
+    loadingMore = NO;
+    [table reloadData];
+    dispatch_async(dispatch_get_main_queue(), ^{ vf_check_near_end(0); });  // a tall window may already show the end
   });
 }

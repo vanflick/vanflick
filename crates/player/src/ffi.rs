@@ -15,6 +15,8 @@ pub const EV_PICK: c_int = 8;
 pub const EV_FEED: c_int = 9;
 pub const EV_HISTORY: c_int = 10;
 pub const EV_WATCH_LATER: c_int = 11;
+/// The list was scrolled near its end while another page can be loaded (presenter.m).
+pub const EV_MORE: c_int = 20;
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
@@ -22,6 +24,8 @@ unsafe extern "C" {
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
     fn vf_library_set(query: *const c_char, lines: *const *const c_char, n: c_int);
+    fn vf_library_append(lines: *const *const c_char, n: c_int);
+    fn vf_library_footer(text: *const c_char, more: c_int);
     fn vf_yield_activation(pid: c_int);
     fn vf_app_run();
     fn vf_app_quit();
@@ -95,6 +99,17 @@ pub fn library_set(query: Option<&str>, lines: &[String]) {
             ptrs.len() as c_int,
         )
     }
+}
+/// Add these lines at the end of the list (the next page of a search), keeping where it is scrolled.
+pub fn library_append(lines: &[String]) {
+    let owned: Vec<CString> = lines.iter().map(|l| cstr(l)).collect();
+    let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+    unsafe { vf_library_append(ptrs.as_ptr(), ptrs.len() as c_int) }
+}
+/// The dim row under the list (`None`: no row), and whether scrolling near the end asks for another page (EV_MORE).
+pub fn library_footer(text: Option<&str>, more: bool) {
+    let t = text.map(cstr);
+    unsafe { vf_library_footer(t.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), more as c_int) }
 }
 pub fn window_hide() {
     unsafe { vf_window_hide() }

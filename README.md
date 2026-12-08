@@ -38,11 +38,13 @@ A freeze watchdog watches the picture while a video plays: when no frame reaches
 ## Searching
 
 ```sh
-vanflick search big buck bunny            # JSON: title, channel, length, views and a watch link for each video
+vanflick search big buck bunny            # JSON: one page (about 20 videos) with title, channel, length, views, a watch link, and "next"
+vanflick search --cursor '<next>'         # the page after it
 vanflick search big buck bunny --show     # also list them in the window; double-click or Return plays one
+vanflick search --more                    # the next page of the window's search, added to its list
 ```
 
-The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Searching runs yt-dlp once as its own short-lived process, never while a video plays: pause or stop first (a video that starts during a search stops the search). Over the socket and MCP the method is `search` with `query`, `limit` (up to 50) and `show`.
+The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Scroll near the end of the results and the next page is added under them ("Loading more…"), without videos already listed, until YouTube has no more ("End of results") or the list holds 500 videos. Each page is one request to YouTube's own search API, sent with the system's curl; the next page continues the previous one with the token YouTube returns, so no page is fetched twice (yt-dlp is used only when YouTube's answer cannot be read, and then gives one page). Like every extractor job, searching never runs while a video plays: pause or stop first (a video that starts during a search stops the search). Over the socket and MCP the method is `search` with one of `query`, `cursor` (an answer's `next`) or `more`, and `limit` (fetch pages until this many videos, up to 50) and `show`. [docs/search.md](docs/search.md) compares the ways to page and their cost.
 
 ## Subscriptions, without an account
 

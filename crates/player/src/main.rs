@@ -19,6 +19,7 @@ mod start;
 mod timing;
 mod watchdog;
 mod ytdlp;
+mod ytsearch;
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -200,11 +201,17 @@ fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
 
 fn search(g: &Global, mut args: Vec<String>) -> ExitCode {
     let limit = take_opt(&mut args, "--limit");
+    let cursor = take_opt(&mut args, "--cursor");
+    let more = take_flag(&mut args, "--more");
     let show = take_flag(&mut args, "--show");
-    if args.is_empty() {
-        return usage();
-    }
-    let mut params = json!({"query": args.join(" "), "show": show});
+    // One of: a query, --cursor (an earlier answer's next), --more (the next page of the window's search).
+    let mut params = match (args.is_empty(), cursor, more) {
+        (false, None, false) => json!({"query": args.join(" ")}),
+        (true, Some(c), false) => json!({"cursor": c}),
+        (true, None, true) => json!({"more": true}),
+        _ => return usage(),
+    };
+    params["show"] = json!(show);
     if let Some(l) = limit {
         match l.parse::<u32>() {
             Ok(n) => params["limit"] = json!(n),
