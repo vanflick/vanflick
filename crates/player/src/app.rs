@@ -10,7 +10,7 @@
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::feeds::{self, FeedVideo};
 use crate::settings::Settings;
-use crate::{brand, ffi, link, player, rpc};
+use crate::{brand, ffi, link, locate, player, rpc};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -81,8 +81,14 @@ fn status_of(c: &Ctl) -> Value {
         memory["player"] = v.get("memory").cloned().unwrap_or(Value::Null);
     }
     v["memory"] = memory;
+    v["located"] = locate::tools(&c.settings.extractor.command).to_json();
     v["pid"] = json!(std::process::id());
     v
+}
+
+/// One line in the app's log (`app.log`).
+fn log(line: &str) {
+    crate::settings::log_line("app.log", "app", line);
 }
 
 fn now_unix() -> u64 {
@@ -133,6 +139,8 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
     let socket = c.socket.with_extension("player.sock");
     let _ = std::fs::remove_file(&socket);
     let mut cmd = Command::new(exe);
+    // The player runs the extractor too: with the PATH that has its folder and Deno's, it finds both at once.
+    cmd.env("PATH", &locate::tools(&c.settings.extractor.command).child_path);
     cmd.arg("player")
         .arg("--socket")
         .arg(&socket)
@@ -289,6 +297,7 @@ fn search(params: &Value) -> Result<Value, String> {
     let (results, run) = match res {
         Ok(r) => r,
         Err(e) => {
+            log(&format!("search failed: {e}"));
             if show {
                 ffi::window_message(&format!("The search failed: {e}"));
             }
@@ -403,6 +412,7 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
     };
     end_extractor_job(&cancel);
     let (results, run) = res.inspect_err(|e| {
+        log(&format!("{title} failed: {e}"));
         if show {
             ffi::window_message(&format!("{title} could not be loaded: {e}"));
         }
@@ -583,6 +593,26 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let listener = player::bind(&sock)?;
     let _ = LAUNCH.set((bundled, dock_launch));
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
+    // Find the extractor and Deno now, off the main thread, so the first search does not wait for it; say what was found.
+    let command = settings.extractor.command.clone();
+    std::thread::spawn(move || {
+        let t = locate::tools(&command);
+        match (&t.extractor, &t.deno) {
+            (Ok(e), Some(d)) => log(&format!(
+                "extractor {} (found by {}), deno {} (found by {})",
+                e.path.display(),
+                e.via,
+                d.path.display(),
+                d.via
+            )),
+            (Ok(e), None) => log(&format!(
+                "extractor {} (found by {}); deno not found, so YouTube extraction may fail",
+                e.path.display(),
+                e.via
+            )),
+            (Err(e), _) => log(e),
+        }
+    });
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
