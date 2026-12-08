@@ -1,6 +1,7 @@
 //! The one binary: the player app (`app`) and its command line (every other command), which talks to the app over the
 //! control socket. Output is JSON on stdout; exit codes: 0 ok, 1 the operation failed, 2 usage, 3 the app is not running.
 mod app;
+mod audio;
 mod brand;
 mod engine;
 mod extractor;

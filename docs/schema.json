@@ -86,6 +86,7 @@
             ]
           },
           "mute": {
+            "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it.",
             "type": "boolean"
           },
           "start_s": {
@@ -104,6 +105,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -806,6 +814,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -1138,6 +1153,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -1470,6 +1492,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -1823,6 +1852,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -2165,6 +2201,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -2497,6 +2540,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"
@@ -2829,6 +2879,13 @@
       },
       "result": {
         "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "buffering": {
             "description": "Paused by itself while the network queue refills.",
             "type": "boolean"

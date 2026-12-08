@@ -39,6 +39,7 @@ fn status_schema() -> Value {
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
             "frames": {"type": ["object", "null"], "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy."},
+            "audio": {"type": ["object", "null"], "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\"."},
             "stall": {"type": ["object", "null"], "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
                 "properties": {
                     "for_s": {"type": "number"}, "position_s": {"type": ["number", "null"]},
@@ -94,7 +95,7 @@ pub fn schema() -> Value {
                 "url": {"type": "string", "description": "A YouTube link (https://www.youtube.com/watch?v=...), a plain http(s) media address, or an absolute path or file:// URI of a local file."},
                 "codec": {"enum": ["auto", "vp9", "h264", "av1"], "default": "auto", "description": "auto: the first codec in settings that this Mac decodes in hardware."},
                 "start_s": {"type": "number", "minimum": 0},
-                "mute": {"type": "boolean"}}},
+                "mute": {"type": "boolean", "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it."}}},
              "result": status.clone()},
             {"name": "search", "summary": "Search YouTube with the extractor (a separate, short-lived process). Refused while a video plays; pause or stop first.",
              "cli": "search <query> [--limit <n>] [--show]",

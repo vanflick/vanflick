@@ -63,7 +63,7 @@ fn status_of(c: &Ctl) -> Value {
         json!({
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
-            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
+            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null,
             "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
     };
@@ -188,9 +188,9 @@ fn play(params: &Value) -> Result<Value, String> {
         link::Source::Direct { .. } => None,
     };
     let mut c = ctl().lock().unwrap();
-    if let Some(m) = params.get("mute").and_then(Value::as_bool) {
-        c.mute = m;
-    }
+    // `mute` mutes this video only. The app's own mute changes only with the volume method (or the settings at start):
+    // a muted test play once left every later video silent, clicked results included.
+    let mute = play_mute(params, c.mute);
     c.error = None;
     if let Some(cancel) = c.search_cancel.take() {
         cancel.store(true, Relaxed); // a search still running stops now
@@ -205,7 +205,7 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     remember_locked(&mut c); // the video being replaced
     let mut fwd = params.clone();
-    fwd["mute"] = json!(c.mute);
+    fwd["mute"] = json!(mute);
     let now = now_unix();
     if let Some(k) = &key
         && let Some((_, r, _)) = c.resolved_cache.iter().find(|(ck, _, e)| ck == k && *e > now + 600)
@@ -214,10 +214,15 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     c.loaded_key = key;
     let p = c.player.as_ref().expect("player started");
-    player_call(p, "volume", json!({"volume": c.volume, "mute": c.mute}))?;
+    player_call(p, "volume", json!({"volume": c.volume, "mute": mute}))?;
     player_call(p, "play", fwd)?;
     ffi::window_hide(); // the hint, if it was showing
     Ok(status_of(&c))
+}
+
+/// Whether a video starts muted: its play request's `mute` when given, else the app's mute.
+fn play_mute(params: &Value, app_mute: bool) -> bool {
+    params.get("mute").and_then(Value::as_bool).unwrap_or(app_mute)
 }
 
 /// "1:23:45" or "4:05" from seconds.
@@ -715,4 +720,22 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     ffi::app_run();
     let _ = std::fs::remove_file(&sock);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_muted_play_mutes_only_that_video() {
+        // `play --mute` (a test, a script) does not carry over to the next video: a click on a result or the Dock sends
+        // no mute, and plays with the app's own mute.
+        assert!(play_mute(&json!({"url": "u", "mute": true}), false));
+        assert!(!play_mute(&json!({"url": "u"}), false));
+        assert!(!play_mute(&json!({"url": "u", "mute": false}), true));
+        assert!(
+            play_mute(&json!({"url": "u"}), true),
+            "muted with the volume method: every video starts muted"
+        );
+    }
 }

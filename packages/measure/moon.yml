@@ -12,3 +12,8 @@ tasks:
     # End-to-end test of the freeze watchdog on the local fixture (scripts/fixtures.sh); needs a desktop session.
     script: "bun src/stall.ts --file ../../fixtures/bbb-1080p60-vp9.webm"
     options: { cache: false, runInCI: false }
+  sound:
+    # End-to-end test of the sound path on the local fixture (scripts/fixtures.sh): a muted play mutes only that video,
+    # and the next one reaches the audio sink with a signal. Needs a desktop session.
+    script: "bun src/sound.ts --file ../../fixtures/bbb-1080p60-h264.mp4"
+    options: { cache: false, runInCI: false }
