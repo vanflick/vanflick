@@ -585,6 +585,26 @@ extern "C" fn on_window_event(event: i32, value: f64) {
     });
 }
 
+/// Find the extractor and Deno once at start-up, so the first search does not wait for it, and say what was found.
+fn locate_at_start(command: &str) {
+    let t = locate::tools(command);
+    match (&t.extractor, &t.deno) {
+        (Ok(e), Some(d)) => log(&format!(
+            "extractor {} (found by {}), deno {} (found by {})",
+            e.path.display(),
+            e.via,
+            d.path.display(),
+            d.via
+        )),
+        (Ok(e), None) => log(&format!(
+            "extractor {} (found by {}); deno not found, so YouTube extraction may fail",
+            e.path.display(),
+            e.via
+        )),
+        (Err(e), _) => log(e),
+    }
+}
+
 /// Run the app in this process (main thread). Returns only on a startup error.
 ///
 /// `bundled`: the binary runs from inside an app bundle, so a click on its Dock icon plays the copied link.
@@ -593,26 +613,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let listener = player::bind(&sock)?;
     let _ = LAUNCH.set((bundled, dock_launch));
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
-    // Find the extractor and Deno now, off the main thread, so the first search does not wait for it; say what was found.
-    let command = settings.extractor.command.clone();
-    std::thread::spawn(move || {
-        let t = locate::tools(&command);
-        match (&t.extractor, &t.deno) {
-            (Ok(e), Some(d)) => log(&format!(
-                "extractor {} (found by {}), deno {} (found by {})",
-                e.path.display(),
-                e.via,
-                d.path.display(),
-                d.via
-            )),
-            (Ok(e), None) => log(&format!(
-                "extractor {} (found by {}); deno not found, so YouTube extraction may fail",
-                e.path.display(),
-                e.via
-            )),
-            (Err(e), _) => log(e),
-        }
-    });
+    let settings_command = settings.extractor.command.clone();
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
@@ -629,7 +630,11 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
+    let command = settings_command;
+    // The socket thread finds the extractor first (off the main thread, and without a thread of its own); requests wait
+    // in the socket's queue meanwhile.
     std::thread::spawn(move || {
+        locate_at_start(&command);
         for s in listener.incoming().flatten() {
             std::thread::spawn(move || player::serve_conn(s, handle));
         }

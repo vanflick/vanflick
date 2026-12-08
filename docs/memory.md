@@ -99,6 +99,10 @@ The feed reads each subscribed channel's public feed with the system's curl (fou
 
 The recoveries from a stalled picture (a wedged display layer flushed or replaced, frames timed by the layer's clock while the pipeline clock stands still, a new clock after a lost one) cost nothing measurable: playing 138.1 and 137.8 MB before, 138.3 and 138.4 MB after; idle 15.3 MB both. Table and method in [watchdog.md](watchdog.md), "Cost of the recoveries".
 
+## Finding the extractor at start-up, 2026-12-08 (MacBook, Apple silicon)
+
+The app finds yt-dlp and Deno once at start-up (locate.rs), on the socket thread before it takes its first request. Started under the PATH macOS gives an app (`/usr/bin:/bin:/usr/sbin:/sbin`) with no window, two runs each: the build before this change idled at 12.7 to 12.9 MB, a first version that looked them up on a thread of its own at 13.4 MB (+0.7 MB, kept after the thread ended), and the shipped version at 12.6 MB. The lookup itself is a few file checks; the login shell starts only when neither PATH nor the usual install folders have a program.
+
 ## Limits of this measurement
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.
