@@ -30,6 +30,22 @@ The first soak (below) found two freezes, both permanent. The player now recover
 
 - `cargo test`: `timing.rs` plays simulated video against simulated clocks: a healthy clock read in 10 ms steps and behind by a start's latency is followed exactly and causes no recovery; a clock that stops right after a restart (the soak's case) released 7 frames in 9 minutes under the old rule and all of them now, and so does one that stops behind its base time; a clock that stops mid-video and runs on from where the layer is causes no jump; one that runs on from where it stopped is followed back, so at the end the picture is where the sound is; a clock that moves but is behind its base time makes frames wait exactly as the old rule did; a new layer while the clock stands still goes on from where frames were timed; a pause stops the layer's clock and starts afresh. `recovery.rs`: a ready layer, or one whose queue is full, is left alone; a layer that refuses frames with an empty queue (the soak's case, at 360.85 s) is flushed 0.5 s later and replaced a second after that; one that works again after a flush starts from scratch; a paused layer is never recovered; the watchdog can ask for a flush.
 - `moon run measure:stall` adds four runs to the control and freeze runs: `wedge` (the test-only `<PREFIX>_TEST_WEDGE=15` makes the layer refuse frames from 15 s on, though it shows what it has, until it is flushed: it must be flushed once, the picture stand still under 1.5 s and no stall be reported), `wedge-replace` (`<PREFIX>_TEST_WEDGE=15,replace`, freed only by a new layer: a flush and then a new layer, under 2.5 s, no stall, the frame counters going on), `clock` (`<PREFIX>_TEST_CLOCK_STOP=0.1` makes the pull thread read the pipeline clock as stopped at 0.1 s, the soak's second freeze: frames must keep coming with one recovery of kind `clock` and no stall) and `clock-lost` (`<PREFIX>_TEST_CLOCK_LOST=10` makes the audio sink report the clock lost at 10 s: one recovery of kind `clock_lost`, a new clock selected, no stall). Without the recoveries, the wedge runs would freeze the picture to the end by construction (the layer never takes another frame) and the clock run would stop after the first frames (the unit test above shows the old rule).
+  All six runs passed on an M3 Max and on the M1 (as an `Interactive` launchd job). On the M1: the wedge was flushed 0.43 s after the last frame and the picture stood still 0.44 s; the layer freed only by replacement stood still 1.45 s (a flush, then a new layer a second later); the stopped clock and the lost clock (`GstAudioSinkClock`, lost by the macOS audio sink) played on with no stall.
+
+### Cost of the recoveries
+
+No new thread, and nothing allocated while nothing is wrong: per frame the frame clock compares a few integers it already read, and while the pull thread waits for the layer it does a few more comparisons per 5 ms. A recovery writes one record and one log line. Measured on the M1 like the watchdog below (the local VP9 fixture, two runs each of the build before, the merged main, and after, in alternating order; physical footprint in MB, medians of the 1 s samples):
+
+|                              | before (2 runs) | after (2 runs) |
+| ---------------------------- | --------------- | -------------- |
+| Idle, app started, no video  | 15.3 · 15.3     | 15.3 · 15.2    |
+| Playing, whole tree          | 138.1 · 137.8   | 138.3 · 138.4  |
+| of which the player process  | 26.4 · 25.9     | 26.5 · 26.8    |
+| of which the decoder service | 96.4 · 96.4     | 96.5 · 96.5    |
+| Playing, p95 of the tree     | 138.5 · 138.7   | 138.7 · 138.8  |
+| Idle after `stop`            | 15.3 · 15.3     | 15.2 · 15.2    |
+
+The difference is within the run-to-run spread (at most 0.6 MB while playing, nothing idle). These runs used the bare binary, which is why idle reads 15 MB here and 11.4 MB in the table below. Frames dropped by the layer in the 211 s runs: 148 and 28 before, 6 and 0 after, of about 12,600 shown.
 
 ## Cost
 
