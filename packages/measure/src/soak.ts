@@ -5,7 +5,11 @@
 // is the trend: a least-squares slope per process after the warm-up, and the first and last 10 minutes' medians, so
 // steady growth (a leak) shows as a positive slope that the noise does not explain.
 //   bun packages/measure/src/soak.ts --bin target/release/<command> --url <youtube url> [--codec vp9] [--minutes 60]
-//     [--warmup 5] [--sleep-at <min> --sleep-for <min>] [--out measurements/<stamp>_soak]
+//     [--warmup 5] [--sleep-at <min> --sleep-for <min>] [--out measurements/<stamp>_soak] [--probe-every 10]
+//     [--settings <dir>]
+// --probe-every: seconds between status reads; each read records the freeze watchdog's state (a stall starting, its
+// facts, and how it ended), the frame counters and the app's memory. CPU of the whole tree is read with the footprint.
+// --settings: a settings folder to use instead of an empty one (for example one whose extractor reuses a cached answer).
 // --sleep-at puts the display to sleep (`pmset displaysleepnow`, an action that changes no setting) at that minute and
 // wakes it (`caffeinate -u`, declared user activity) --sleep-for minutes later; whether the session locked is read
 // from the console state. Playback must be running again within 30 s of the wake.
@@ -14,7 +18,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allPids, mem, tree } from "./proc.ts";
+import { allPids, cpuSeconds, mem, tree } from "./proc.ts";
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d?: string): string => {
@@ -30,13 +34,14 @@ const minutes = Number(opt("minutes", "60"));
 const warmupMin = Number(opt("warmup", "5"));
 const sleepAt = argv.includes("--sleep-at") ? Number(opt("sleep-at")) : null;
 const sleepFor = Number(opt("sleep-for", "5"));
+const probeEvery = Number(opt("probe-every", "10"));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const out = opt("out", join("measurements", `${stamp}_soak`));
 mkdirSync(out, { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "soak-"));
 const sock = join(scratch, "control.sock");
-const cfg = join(scratch, "settings");
-mkdirSync(cfg);
+const cfg = argv.includes("--settings") ? opt("settings") : join(scratch, "settings");
+mkdirSync(cfg, { recursive: true });
 
 const MB = 1048576;
 const now = () => performance.now() / 1000;
@@ -64,24 +69,34 @@ function consoleLocked(): boolean {
   return /<key>IOConsoleLocked<\/key>\s*<true\/>/.test(r.stdout.toString());
 }
 
-// Samples: t, tree, app, player, decoder service (MB).
+// Samples: t, tree, app, player, decoder service (MB), and the tree's CPU since the last sample (100 = one core).
 interface Sample {
   t: number;
   tree: number;
   app: number;
   player: number;
   decoder: number;
+  cpu: number;
 }
 const samples: Sample[] = [];
-const rows = ["t_s,tree_mb,app_mb,player_mb,decoder_mb,others"];
+const rows = ["t_s,tree_mb,app_mb,player_mb,decoder_mb,tree_cpu_pct,others"];
+const cpuLast = new Map<number, number>();
+let cpuAt = 0;
 let appPid = 0;
 const preexisting = new Set(allPids());
 function sample(): void {
-  const s: Sample = { t: now() - t0, tree: 0, app: 0, player: 0, decoder: 0 };
+  const s: Sample = { t: now() - t0, tree: 0, app: 0, player: 0, decoder: 0, cpu: 0 };
   const others: string[] = [];
+  let cpuDelta = 0;
   for (const p of tree(appPid, preexisting)) {
     const m = mem(p.pid);
     if (!m) continue;
+    const c = cpuSeconds(p.pid);
+    if (c !== null) {
+      const before = cpuLast.get(p.pid);
+      if (before !== undefined) cpuDelta += Math.max(0, c - before);
+      cpuLast.set(p.pid, c);
+    }
     const v = m.footprint / MB;
     s.tree += v;
     if (p.pid === appPid) s.app = v;
@@ -89,6 +104,8 @@ function sample(): void {
     else if (p.name.startsWith("VTDecoderXPC")) s.decoder += v;
     else others.push(`${p.name}:${v.toFixed(1)}`);
   }
+  if (cpuAt > 0) s.cpu = (cpuDelta / (s.t - cpuAt)) * 100;
+  cpuAt = s.t;
   samples.push(s);
   rows.push(
     [
@@ -97,6 +114,7 @@ function sample(): void {
       s.app.toFixed(2),
       s.player.toFixed(2),
       s.decoder.toFixed(2),
+      s.cpu.toFixed(1),
       others.join(" "),
     ].join(","),
   );
@@ -163,12 +181,31 @@ let wokeAt: number | null = null;
 let resumedAt: number | null = null;
 let lastPos = -1;
 let stalls = 0;
+// The freeze watchdog, as seen in status: one record per stall (its facts when first seen, and how it ended).
+const watchdogStalls: Record<string, unknown>[] = [];
+let inStall: Record<string, unknown> | null = null;
 const sleepLog: Record<string, unknown> = {};
 while (now() < end) {
   sample();
   if (now() >= nextProbe) {
-    nextProbe += 10;
+    nextProbe += probeEvery;
     const s = await cli("status");
+    const stall = (s.stall ?? null) as Record<string, unknown> | null;
+    if (stall && !inStall) {
+      inStall = { t: +(now() - t0).toFixed(1), loop: loops, first_seen: stall };
+      watchdogStalls.push(inStall);
+      log({
+        ev: "watchdog-stall",
+        loop: loops,
+        for_s: stall.for_s,
+        position_s: stall.position_s,
+        signal: stall.signal,
+      });
+    } else if (!stall && inStall) {
+      inStall.ended = { t: +(now() - t0).toFixed(1), state: s.state, last_stall: s.last_stall };
+      log({ ev: "watchdog-stall-ended", last: s.last_stall });
+      inStall = null;
+    }
     const pos = typeof s.position_s === "number" ? s.position_s : -1;
     probes.push({
       t: +(now() - t0).toFixed(1),
@@ -176,16 +213,23 @@ while (now() < end) {
       position_s: s.position_s,
       on_screen: s.window_on_screen,
       frames: s.frames,
+      stalls: s.stalls,
       memory: s.memory,
     });
     if (s.state === "ended") {
       loops++;
       log({ ev: "loop", n: loops });
       await cli("resume");
-    } else if (s.state === "playing" && pos >= 0 && pos === lastPos && wokeAt === null && !slept) {
+    } else if (
+      (s.state === "playing" || s.state === "stalled") &&
+      pos >= 0 &&
+      pos === lastPos &&
+      wokeAt === null &&
+      !slept
+    ) {
       stalls++;
       log({ ev: "position-stalled", position_s: pos });
-    } else if (s.state !== "playing" && s.state !== "ended")
+    } else if (s.state !== "playing" && s.state !== "stalled" && s.state !== "ended")
       log({ ev: "not-playing", status: s.state, error: s.error });
     if (wokeAt !== null && resumedAt === null && s.state === "playing" && pos > lastPos && s.window_on_screen) {
       resumedAt = now();
@@ -236,6 +280,8 @@ const result = {
   stream: first.stream,
   loops,
   position_stalls: stalls,
+  watchdog_stalls: watchdogStalls,
+  tree_cpu_pct_median: +med(samples.filter((x) => x.t >= warmupMin * 60).map((x) => x.cpu)).toFixed(1),
   trend: {
     tree: trend((s) => s.tree, from, to),
     app: trend((s) => s.app, from, to),

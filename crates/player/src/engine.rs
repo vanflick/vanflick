@@ -3,15 +3,17 @@
 //! GstCoreVideoMeta, no copy) and goes to the presenter with its running time. Audio stays in GStreamer.
 use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
+use crate::watchdog::{self, Watchdog};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
 use serde::Serialize;
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering::*};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// GStreamer's applemedia plugin attaches this meta to VideoToolbox output (sys/applemedia/corevideobuffer.h). The
 /// header is not installed, so the layout is mirrored here and the meta is found by its API type name at run time.
@@ -38,6 +40,28 @@ struct Counters {
     late: AtomicI64,
     copied: AtomicI64,
     iosurface: AtomicU8, // 0 unknown, 1 yes, 2 no
+    // For the freeze watchdog: plain counters, a few atomic stores per frame.
+    audio_buffers: AtomicI64,
+    last_pulled_rt: AtomicI64,   // running time (ns) of the last frame taken from the appsink, -1 before the first
+    last_enqueued_rt: AtomicI64, // running time (ns) of the last frame handed to the layer, -1 before the first
+    pull: AtomicU8,              // what the pull thread waits for: PULL_*
+    buffering_pct: AtomicI64,    // the last buffering message, -1 before the first
+    video_eos: AtomicBool,       // the video track has ended (it can end before the audio does)
+}
+
+const PULL_SAMPLE: u8 = 0; // waiting for a frame from the decoder (appsink empty)
+const PULL_CLOCK: u8 = 1; // holding a frame until it is within the lookahead of the clock
+const PULL_LAYER: u8 = 2; // waiting for the layer to take more frames
+
+/// The freeze watchdog's state, shared by the bus thread (which steps it) and status.
+#[derive(Default)]
+struct Watch {
+    current: Option<watchdog::Stall>,
+    /// Facts read once when the stall began (queues, QoS, the pull thread, the clocks).
+    diagnostics: Option<Value>,
+    stalls: u64,
+    last: Option<Value>,
+    last_qos: Option<Value>,
 }
 
 pub struct Session {
@@ -48,7 +72,9 @@ pub struct Session {
     flush: Arc<AtomicBool>,
     user_paused: Arc<AtomicBool>,
     buffering: Arc<AtomicBool>,
+    seeking: Arc<AtomicBool>,
     counters: Arc<Counters>,
+    watch: Arc<Mutex<Watch>>,
     decoders: Arc<Mutex<Vec<String>>>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
@@ -62,6 +88,11 @@ pub struct Snapshot {
     pub hardware_decoder: bool,
     pub decoders: Vec<String>,
     pub frames: Frames,
+    /// The current stall (the picture stopped while playing) with what still moves and the facts read when it began.
+    pub stall: Option<Value>,
+    /// Stalls that ended in this session, and the last one.
+    pub stalls: u64,
+    pub last_stall: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -80,6 +111,8 @@ pub struct Options {
     pub mute: bool,
     pub lookahead_ms: u64,
     pub start_s: f64,
+    /// The freeze watchdog's threshold in seconds (0: off).
+    pub stall_after_s: f64,
 }
 
 impl Session {
@@ -106,17 +139,33 @@ impl Session {
         pipeline.set_property("mute", o.mute);
 
         let decoders = Arc::new(Mutex::new(Vec::new()));
+        let counters = Arc::new(Counters::default());
+        counters.last_pulled_rt.store(-1, Relaxed);
+        counters.last_enqueued_rt.store(-1, Relaxed);
+        counters.buffering_pct.store(-1, Relaxed);
         {
             let d = decoders.clone();
+            let c = counters.clone();
             pipeline
                 .downcast_ref::<gst::Bin>()
                 .unwrap()
                 .connect_deep_element_added(move |_, _, el| {
-                    if let Some(f) = el.factory()
-                        && f.has_type(gst::ElementFactoryType::DECODER)
-                        && f.has_type(gst::ElementFactoryType::MEDIA_VIDEO)
-                    {
+                    let Some(f) = el.factory() else { return };
+                    if f.has_type(gst::ElementFactoryType::DECODER) && f.has_type(gst::ElementFactoryType::MEDIA_VIDEO) {
                         d.lock().unwrap().push(el.name().to_string());
+                    }
+                    // The audio sink itself (not the auto-detecting bin around it): count the buffers it takes, so the
+                    // watchdog can tell whether audio still moves while the picture is stopped.
+                    if f.has_type(gst::ElementFactoryType::SINK)
+                        && f.has_type(gst::ElementFactoryType::MEDIA_AUDIO)
+                        && el.downcast_ref::<gst::Bin>().is_none()
+                        && let Some(pad) = el.static_pad("sink")
+                    {
+                        let c = c.clone();
+                        pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |_, _| {
+                            c.audio_buffers.fetch_add(1, Relaxed);
+                            gst::PadProbeReturn::Ok
+                        });
                     }
                 });
         }
@@ -127,7 +176,8 @@ impl Session {
         let flush = Arc::new(AtomicBool::new(false));
         let user_paused = Arc::new(AtomicBool::new(false));
         let buffering = Arc::new(AtomicBool::new(false));
-        let counters = Arc::new(Counters::default());
+        let seeking = Arc::new(AtomicBool::new(o.start_s > 0.0));
+        let watch = Arc::new(Mutex::new(Watch::default()));
         let mut threads = vec![];
 
         // Bus thread: state, errors, end of stream; the first PLAYING applies a start position.
@@ -135,10 +185,29 @@ impl Session {
             let bus = pipeline.bus().unwrap();
             let (state, playing, stopping, pl) = (state.clone(), playing.clone(), stopping.clone(), pipeline.downgrade());
             let (user_paused, buffering) = (user_paused.clone(), buffering.clone());
+            let w = WatchCtx {
+                state: state.clone(),
+                playing: playing.clone(),
+                user_paused: user_paused.clone(),
+                buffering: buffering.clone(),
+                seeking: seeking.clone(),
+                counters: counters.clone(),
+                watch: watch.clone(),
+            };
             let start_s = o.start_s;
+            let mut dog = Watchdog::new(o.stall_after_s);
             threads.push(std::thread::spawn(move || {
                 let mut started = false;
+                let t0 = Instant::now();
+                let mut next_watch = Duration::ZERO;
                 while !stopping.load(Relaxed) {
+                    // The watchdog reads its counters every half second, between bus messages.
+                    if t0.elapsed() >= next_watch {
+                        next_watch = t0.elapsed() + Duration::from_millis(500);
+                        if let Some(p) = pl.upgrade() {
+                            w.tick(&p, &mut dog, t0.elapsed().as_secs_f64());
+                        }
+                    }
                     let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(100)) else {
                         continue;
                     };
@@ -151,6 +220,7 @@ impl Session {
                             if now == gst::State::Playing && !started {
                                 started = true;
                                 if start_s > 0.0 {
+                                    w.seeking.store(true, Relaxed);
                                     let _ = p.seek_simple(
                                         gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
                                         gst::ClockTime::from_nseconds((start_s * 1e9) as u64),
@@ -169,6 +239,7 @@ impl Session {
                         // Network streams: pause while the queue refills, resume at 100 % unless the user paused.
                         M::Buffering(b) => {
                             let pct = b.percent();
+                            w.counters.buffering_pct.store(pct as i64, Relaxed);
                             if pct < 100 && !buffering.swap(true, Relaxed) {
                                 let _ = p.set_state(gst::State::Paused);
                             } else if pct >= 100 && buffering.swap(false, Relaxed) && !user_paused.load(Relaxed) {
@@ -184,6 +255,17 @@ impl Session {
                             state.lock().unwrap().0 = State::Ended;
                             playing.store(false, Relaxed);
                         }
+                        M::Qos(q) => {
+                            let (processed, dropped) = q.stats();
+                            w.watch.lock().unwrap().last_qos = Some(json!({
+                                "element": msg.src().map(|s| s.name().to_string()),
+                                "running_time_s": q.running_time().map(|t| secs(t.nseconds() as i64)),
+                                "jitter_ms": q.jitter() as f64 / 1e6,
+                                "proportion": q.proportion(),
+                                "processed": processed.value(),
+                                "dropped": dropped.value(),
+                            }));
+                        }
                         _ => {}
                     }
                 }
@@ -192,16 +274,17 @@ impl Session {
 
         // Pull thread: one frame at a time, held until it is within the lookahead of the pipeline clock.
         {
-            let (pl, playing, stopping, flush, counters) = (
+            let (pl, playing, stopping, flush, seeking, counters) = (
                 pipeline.downgrade(),
                 playing.clone(),
                 stopping.clone(),
                 flush.clone(),
+                seeking.clone(),
                 counters.clone(),
             );
             let lookahead = (o.lookahead_ms * 1_000_000) as i64;
             threads.push(std::thread::spawn(move || {
-                pull_loop(sink, pl, playing, stopping, flush, counters, lookahead)
+                pull_loop(sink, pl, playing, stopping, flush, seeking, counters, lookahead)
             }));
         }
 
@@ -214,7 +297,9 @@ impl Session {
             flush,
             user_paused,
             buffering,
+            seeking,
             counters,
+            watch,
             decoders,
             threads,
         };
@@ -264,6 +349,7 @@ impl Session {
             target = target.min((d - 0.5).max(0.0));
         }
         self.flush.store(true, Relaxed);
+        self.seeking.store(true, Relaxed);
         self.pipeline
             .seek_simple(
                 gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
@@ -303,6 +389,12 @@ impl Session {
         let decoders = self.decoders.lock().unwrap().clone();
         let (total, dropped, optimized) = ffi::presenter_metrics();
         let c = &self.counters;
+        let w = self.watch.lock().unwrap();
+        let stall = w.current.as_ref().map(|s| {
+            let mut v = json!(s);
+            v["diagnostics"] = w.diagnostics.clone().unwrap_or(Value::Null);
+            v
+        });
         Snapshot {
             state,
             error,
@@ -323,6 +415,9 @@ impl Session {
                     _ => None,
                 },
             },
+            stall,
+            stalls: w.stalls,
+            last_stall: w.last.clone(),
         }
     }
 }
@@ -396,18 +491,21 @@ fn sync_clock(p: &gst::Element, playing: &AtomicBool, synced: &mut bool) -> Opti
     Some(now)
 }
 
+#[allow(clippy::too_many_arguments)] // the pull thread's own handles, each used directly
 fn pull_loop(
     sink: gst_app::AppSink,
     pl: gst::glib::WeakRef<gst::Element>,
     playing: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     flush: Arc<AtomicBool>,
+    seeking: Arc<AtomicBool>,
     counters: Arc<Counters>,
     lookahead: i64,
 ) {
     let mut synced = false;
     let mut first = true;
     let debug = std::env::var_os("PLAYER_DEBUG_FRAMES").is_some();
+    let freeze = test_freeze();
     let tick = || std::thread::sleep(Duration::from_millis(5));
     while !stopping.load(Relaxed) {
         if flush.swap(false, Relaxed) {
@@ -416,8 +514,10 @@ fn pull_loop(
         }
         let Some(p) = pl.upgrade() else { break };
         sync_clock(&p, &playing, &mut synced);
+        counters.pull.store(PULL_SAMPLE, Relaxed);
         let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else {
             if sink.is_eos() {
+                counters.video_eos.store(true, Relaxed);
                 std::thread::sleep(Duration::from_millis(50));
             }
             continue;
@@ -432,6 +532,8 @@ fn pull_loop(
             continue;
         };
         let rt = rt.nseconds() as i64;
+        counters.last_pulled_rt.store(rt, Relaxed);
+        counters.video_eos.store(false, Relaxed);
         let Some(pb) = pixel_buffer(buf, sample.caps(), &counters) else {
             continue;
         };
@@ -444,6 +546,7 @@ fn pull_loop(
         // stands still, so frames wait here instead of filling the layer's queue (the first frame goes straight to the
         // screen so a new video shows a picture at once).
         let mut late_checked = false;
+        counters.pull.store(PULL_CLOCK, Relaxed);
         while !stopping.load(Relaxed) && !flush.load(Relaxed) {
             match sync_clock(&p, &playing, &mut synced) {
                 None if first => break,
@@ -463,12 +566,16 @@ fn pull_loop(
                 }
             }
         }
+        counters.pull.store(PULL_LAYER, Relaxed);
         while !stopping.load(Relaxed) && !flush.load(Relaxed) && !ffi::presenter_ready() {
             sync_clock(&p, &playing, &mut synced);
             tick();
         }
         if flush.load(Relaxed) || stopping.load(Relaxed) {
             continue; // a seek happened while this frame waited: it belongs to the old position
+        }
+        if freeze.is_some_and(|(a, b)| rt >= a && rt < b) {
+            continue; // the test's simulated freeze: frames come from the decoder on time but are never shown
         }
         if debug {
             eprintln!(
@@ -480,10 +587,180 @@ fn pull_loop(
         }
         if ffi::presenter_enqueue(pb.ptr(), rt) {
             counters.enqueued.fetch_add(1, Relaxed);
+            counters.last_enqueued_rt.store(rt, Relaxed);
+            seeking.store(false, Relaxed); // the first frame after a seek is on the layer
             first = false;
         }
         if ffi::presenter_failed() {
             stopping.store(true, Relaxed);
         }
+    }
+}
+
+fn secs(ns: i64) -> f64 {
+    (ns as f64 / 1e6).round() / 1e3
+}
+
+/// Test only: `<PREFIX>_TEST_FREEZE=<from_s>,<for_s>` makes the pull thread discard the frames whose running time falls
+/// in that span (audio and position go on), the way the picture froze in the dropped-frames study.
+fn test_freeze() -> Option<(i64, i64)> {
+    let v = std::env::var(crate::brand::env_var("TEST_FREEZE")).ok()?;
+    let (a, b) = v.split_once(',')?;
+    let (a, b): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    Some(((a * 1e9) as i64, ((a + b) * 1e9) as i64))
+}
+
+/// What the bus thread needs to step the freeze watchdog.
+struct WatchCtx {
+    state: Arc<Mutex<(State, Option<String>)>>,
+    playing: Arc<AtomicBool>,
+    user_paused: Arc<AtomicBool>,
+    buffering: Arc<AtomicBool>,
+    seeking: Arc<AtomicBool>,
+    counters: Arc<Counters>,
+    watch: Arc<Mutex<Watch>>,
+}
+
+impl WatchCtx {
+    fn tick(&self, p: &gst::Element, dog: &mut Watchdog, at: f64) {
+        let c = &self.counters;
+        let enqueued = c.enqueued.load(Relaxed);
+        let expected = self.state.lock().unwrap().0 == State::Playing
+            && self.playing.load(Relaxed)
+            && !self.user_paused.load(Relaxed)
+            && !self.buffering.load(Relaxed)
+            && !self.seeking.load(Relaxed)
+            && !c.video_eos.load(Relaxed)
+            && enqueued > 0;
+        // The layer's own count of frames shown, while the window is on screen and its counters are fresh (a covered
+        // window or a sleeping display shows nothing; a busy main thread stops the counters).
+        let (on_screen, age_ms) = ffi::presenter_watch();
+        let (total, dropped, _) = ffi::presenter_metrics();
+        let shown = (on_screen && total >= 0 && (0..5000).contains(&age_ms)).then(|| total - dropped.max(0));
+        let s = watchdog::Sample {
+            at,
+            expected,
+            enqueued,
+            shown,
+            position_s: if expected {
+                p.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9)
+            } else {
+                None
+            },
+            audio_buffers: c.audio_buffers.load(Relaxed),
+            layer_clock_ns: ffi::presenter_time_ns(),
+        };
+        let event = dog.step(s);
+        let mut w = self.watch.lock().unwrap();
+        w.current = dog.current();
+        match event {
+            watchdog::Event::None => {}
+            watchdog::Event::Stalled(st) => {
+                let d = self.diagnostics(p, on_screen, age_ms, w.last_qos.clone());
+                log(&format!(
+                    "stalled: no frame shown for {:.1} s at position {:?} s; {} {}",
+                    st.for_s,
+                    st.position_s,
+                    json!(st),
+                    d
+                ));
+                w.diagnostics = Some(d);
+            }
+            watchdog::Event::Cleared { stall, resumed } => {
+                log(&format!(
+                    "stall ended after {:.1} s ({}); {}",
+                    stall.for_s,
+                    if resumed { "frames resumed" } else { "playback stopped or paused" },
+                    json!(stall)
+                ));
+                w.stalls += 1;
+                let mut v = json!(stall);
+                v["ended_unix_s"] = json!(unix_now());
+                v["resumed"] = json!(resumed);
+                v["diagnostics"] = w.diagnostics.take().unwrap_or(Value::Null);
+                w.last = Some(v);
+            }
+        }
+    }
+
+    /// Facts for finding the cause, read once when a stall begins: what the pull thread waits for, the clocks, the
+    /// layer, buffering, the last QoS message, and the fill level of every queue in the pipeline.
+    fn diagnostics(&self, p: &gst::Element, on_screen: bool, metrics_age_ms: i64, last_qos: Option<Value>) -> Value {
+        let c = &self.counters;
+        let rt = |v: i64| (v >= 0).then(|| secs(v));
+        let mut queues = vec![];
+        if let Some(bin) = p.downcast_ref::<gst::Bin>() {
+            for el in bin.iterate_recurse().into_iter().flatten() {
+                let mut levels = level_props(el.upcast_ref());
+                for pad in el.pads() {
+                    let l = level_props(pad.upcast_ref());
+                    if !l.is_empty() {
+                        levels.insert(pad.name().to_string(), Value::Object(l));
+                    }
+                }
+                if !levels.is_empty() {
+                    queues.push(json!({"element": el.name().to_string(), "levels": levels}));
+                }
+            }
+        }
+        json!({
+            "pipeline_state": format!("{:?}", p.current_state()).to_lowercase(),
+            "pull_thread": match c.pull.load(Relaxed) {
+                PULL_SAMPLE => "waiting for a frame from the decoder",
+                PULL_CLOCK => "holding a frame until its time",
+                _ => "waiting for the layer to take more frames",
+            },
+            "running_time_s": running_now(p).map(secs),
+            "layer_clock_s": secs(ffi::presenter_time_ns()),
+            "last_pulled_frame_s": rt(c.last_pulled_rt.load(Relaxed)),
+            "last_enqueued_frame_s": rt(c.last_enqueued_rt.load(Relaxed)),
+            "layer_ready": ffi::presenter_ready(),
+            "layer_failed": ffi::presenter_failed(),
+            "layer_metrics_age_ms": metrics_age_ms,
+            "window_on_screen": on_screen,
+            "buffering_percent": (c.buffering_pct.load(Relaxed) >= 0).then(|| c.buffering_pct.load(Relaxed)),
+            "last_qos": last_qos,
+            "queues": queues,
+        })
+    }
+}
+
+/// The current-level-* properties of a queue element or a multiqueue pad (empty for anything else).
+fn level_props(o: &gst::glib::Object) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    for (name, key) in [
+        ("current-level-buffers", "buffers"),
+        ("current-level-bytes", "bytes"),
+        ("current-level-time", "time_s"),
+    ] {
+        let Some(spec) = o.find_property(name) else { continue };
+        let v = o.property_value(name);
+        let n = match spec.value_type() {
+            t if t == u64::static_type() => v.get::<u64>().ok().map(|x| x as f64),
+            t if t == u32::static_type() => v.get::<u32>().ok().map(|x| x as f64),
+            t if t == i64::static_type() => v.get::<i64>().ok().map(|x| x as f64),
+            _ => None,
+        };
+        if let Some(n) = n {
+            m.insert(key.into(), json!(if key == "time_s" { (n / 1e6).round() / 1e3 } else { n }));
+        }
+    }
+    m
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// One line in the player's log (`~/Library/Logs/<bundle id>/player.log`).
+fn log(line: &str) {
+    let line = format!("{} player[{}]: {line}\n", unix_now(), std::process::id());
+    let path = crate::settings::log_dir().join("player.log");
+    let _ = std::fs::create_dir_all(crate::settings::log_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
     }
 }

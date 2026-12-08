@@ -12,6 +12,7 @@ mod player;
 mod rpc;
 mod settings;
 mod signin;
+mod watchdog;
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -59,7 +60,7 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
 }
 
 fn log_path() -> PathBuf {
-    settings::home().join("Library/Logs").join(brand::BUNDLE_ID).join("app.log")
+    settings::log_dir().join("app.log")
 }
 
 /// Start the app in the background when no app answers on the socket, and wait until it listens.

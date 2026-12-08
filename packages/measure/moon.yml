@@ -8,3 +8,7 @@ tasks:
     script: "bunx biome check src && bunx tsc -p tsconfig.json"
   check:
     deps: ["~:lint"]
+  stall:
+    # End-to-end test of the freeze watchdog on the local fixture (scripts/fixtures.sh); needs a desktop session.
+    script: "bun src/stall.ts --file ../../fixtures/bbb-1080p60-vp9.webm"
+    options: { cache: false, runInCI: false }

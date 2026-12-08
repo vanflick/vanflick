@@ -131,6 +131,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -152,12 +159,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -622,6 +677,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -643,12 +705,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -743,6 +853,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -764,12 +881,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -864,6 +1029,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -885,12 +1057,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -1006,6 +1226,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1027,12 +1254,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -1137,6 +1412,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1158,12 +1440,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -1258,6 +1588,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1279,12 +1616,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"
@@ -1379,6 +1764,13 @@
           "hardware_decoder": {
             "type": "boolean"
           },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1400,12 +1792,60 @@
               "null"
             ]
           },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
           "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
             "enum": [
               "idle",
               "resolving",
               "loading",
               "playing",
+              "stalled",
               "paused",
               "ended",
               "error"

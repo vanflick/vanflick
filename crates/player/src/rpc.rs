@@ -25,7 +25,7 @@ fn status_schema() -> Value {
         "type": "object",
         "required": ["state", "pid"],
         "properties": {
-            "state": {"enum": ["idle", "resolving", "loading", "playing", "paused", "ended", "error"]},
+            "state": {"enum": ["idle", "resolving", "loading", "playing", "stalled", "paused", "ended", "error"], "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall)."},
             "error": {"type": ["string", "null"]},
             "url": {"type": ["string", "null"]},
             "title": {"type": ["string", "null"]},
@@ -39,6 +39,14 @@ fn status_schema() -> Value {
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
             "frames": {"type": ["object", "null"], "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy."},
+            "stall": {"type": ["object", "null"], "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+                "properties": {
+                    "for_s": {"type": "number"}, "position_s": {"type": ["number", "null"]},
+                    "position_advancing": {"type": "boolean"}, "audio_advancing": {"type": "boolean"},
+                    "enqueued_advancing": {"type": "boolean"}, "layer_clock_advancing": {"type": "boolean"},
+                    "signal": {"enum": ["enqueued", "shown"]}, "diagnostics": {"type": ["object", "null"]}}},
+            "stalls": {"type": "integer", "description": "Stalls that ended during this video."},
+            "last_stall": {"type": ["object", "null"], "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped)."},
             "memory": {"type": "object", "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded."},
             "pid": {"type": "integer", "description": "The app process."},
             "player_pid": {"type": "integer", "description": "The player process, which exists only while a video is loaded."},

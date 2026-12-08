@@ -23,6 +23,8 @@ static BOOL shown_once;
 static NSTextField *message;
 static NSView *content;
 static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
+static atomic_llong m_metrics_at;  // mach continuous time (ns) of the last metrics answer, 0 before the first
+static atomic_int m_on_screen;     // the window's on-screen state, read on the main thread with the metrics
 
 @interface VFView : NSView
 @end
@@ -91,12 +93,14 @@ static BOOL display_is_on(void) {
 }
 
 static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
+  atomic_store(&m_on_screen, win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0);
   if (!renderer) return;
   [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
     if (!pm || !renderer) return;  // released while the answer was on its way
     atomic_store(&m_total, (long)pm.totalNumberOfFrames);
     atomic_store(&m_dropped, (long)pm.numberOfDroppedFrames);
     atomic_store(&m_optimized, (long)pm.numberOfFramesDisplayedUsingOptimizedCompositing);
+    atomic_store(&m_metrics_at, (long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
   }];
 }
 
@@ -152,7 +156,7 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
   // playing unseen. On waking, a visible player window is brought back to the front.
   __block BOOL display_on = YES;
   NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
-    poll_metrics();
+    poll_metrics();  // the freeze watchdog (engine.rs) reads these too
     if (!accessory) return;
     BOOL on = display_is_on();
     if (on && !display_on && win.visible) {
@@ -282,6 +286,7 @@ void vf_presenter_release(void) {
       atomic_store(&m_total, -1);
       atomic_store(&m_dropped, -1);
       atomic_store(&m_optimized, -1);
+      atomic_store(&m_metrics_at, 0);
       [CATransaction flush];
     }
   });
@@ -330,6 +335,14 @@ void vf_presenter_metrics(long *total, long *dropped, long *optimized) {
   *total = atomic_load(&m_total);
   *dropped = atomic_load(&m_dropped);
   *optimized = atomic_load(&m_optimized);
+}
+
+// For the freeze watchdog, from any thread: whether the window was on screen at the last poll, and how old the layer's
+// counters are in milliseconds (-1 before the first answer).
+void vf_presenter_watch(int *on_screen, int64_t *metrics_age_ms) {
+  *on_screen = atomic_load(&m_on_screen);
+  long long at = atomic_load(&m_metrics_at);
+  *metrics_age_ms = at ? ((long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - at) / 1000000 : -1;
 }
 
 // Fallback when the decoder's own pixel buffer is missing: copy NV12 planes into a new IOSurface-backed buffer.
