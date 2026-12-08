@@ -59,6 +59,10 @@ fn status_schema() -> Value {
                     "extractor": {"type": ["string", "null"]}, "extractor_found_by": {"enum": ["setting", "own copy", "PATH", "install folder", "login shell", null]},
                     "extractor_error": {"type": ["string", "null"], "description": "Where it looked and the setting to set, when the extractor was not found."},
                     "deno": {"type": ["string", "null"]}, "deno_found_by": {"enum": ["PATH", "install folder", "login shell", null]}}},
+            "network": {"type": "object", "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+                "properties": {
+                    "proxy": {"type": ["string", "null"]}, "from": {"type": "string"}, "setting": {"type": "string"},
+                    "environment": {"type": "array", "items": {"type": "string"}}, "environment_followed": {"type": "boolean"}}},
             "pid": {"type": "integer", "description": "The app process."},
             "player_pid": {"type": "integer", "description": "The player process, which exists only while a video is loaded."},
             "window_on_screen": {"type": "boolean", "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen)."},

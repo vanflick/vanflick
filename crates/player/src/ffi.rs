@@ -159,6 +159,30 @@ pub fn window_message(text: &str) {
     let t = cstr(text);
     unsafe { vf_window_message(t.as_ptr()) }
 }
+unsafe extern "C" {
+    fn vf_system_proxy(url: *const c_char, out: *mut c_char, outlen: usize, how: *mut c_char, howlen: usize) -> c_int;
+}
+
+/// The proxy macOS's network settings give for `url` (proxy.m): Ok((proxy URL, empty for a direct connection, how it
+/// was decided)), or Err(why it could not be decided, such as a PAC file that does not answer).
+pub fn system_proxy(url: &str) -> Result<(String, String), String> {
+    let u = CString::new(url).map_err(|_| "not an address".to_string())?;
+    let mut out = vec![0u8; 1024];
+    let mut how = vec![0u8; 1024];
+    // SAFETY: both buffers are writable for their length; proxy.m writes NUL-terminated strings within them.
+    let ok = unsafe {
+        vf_system_proxy(
+            u.as_ptr(),
+            out.as_mut_ptr() as *mut c_char,
+            out.len(),
+            how.as_mut_ptr() as *mut c_char,
+            how.len(),
+        )
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+    if ok == 1 { Ok((text(&out), text(&how))) } else { Err(text(&how)) }
+}
+
 /// The clipboard's plain text. Must not be called on the main thread while it waits on this thread.
 pub fn clipboard_text() -> Option<String> {
     let p = unsafe { vf_clipboard_text() };

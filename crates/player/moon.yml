@@ -23,5 +23,10 @@ tasks:
     script: "../../scripts/install-macos.sh"
     deps: ["~:bundle"]
     options: { cache: false, runInCI: false }
+  launch:
+    # Start the installed app with a clean environment and check that no proxy variable reached it (ps eww). Every
+    # test or install step that starts the app goes through this, never a bare `open`.
+    script: "../../scripts/launch-macos.sh"
+    options: { cache: false, runInCI: false }
   check:
     deps: ["~:fmt", "~:lint", "~:test", "~:build", "~:bundle"]

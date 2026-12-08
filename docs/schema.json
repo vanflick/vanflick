@@ -241,6 +241,33 @@
           "muted": {
             "type": "boolean"
           },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -1068,6 +1095,33 @@
           "muted": {
             "type": "boolean"
           },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -1481,6 +1535,33 @@
           "muted": {
             "type": "boolean"
           },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -1893,6 +1974,33 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
@@ -2328,6 +2436,33 @@
           "muted": {
             "type": "boolean"
           },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -2750,6 +2885,33 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
@@ -3243,6 +3405,33 @@
           "muted": {
             "type": "boolean"
           },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -3655,6 +3844,33 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",

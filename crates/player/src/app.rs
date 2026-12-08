@@ -105,6 +105,7 @@ fn status_of(c: &Ctl) -> Value {
     let tools = locate::tools(&c.settings.extractor);
     v["located"] = tools.to_json();
     v["yt_dlp"] = crate::ytdlp::status(&c.settings.extractor, &tools);
+    v["network"] = crate::net::status();
     v["pid"] = json!(std::process::id());
     v
 }

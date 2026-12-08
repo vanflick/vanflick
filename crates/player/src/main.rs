@@ -10,6 +10,7 @@ mod ffi;
 mod link;
 mod locate;
 mod mcp;
+mod net;
 mod options;
 mod player;
 mod recovery;
@@ -33,8 +34,20 @@ pub struct Global {
     pub config_dir: PathBuf,
 }
 
+/// Print one JSON answer. A closed standard output (`| head`) is not an error worth a panic: CLI commands end there by
+/// SIGPIPE like any Unix tool (`quiet_broken_pipe`), and where SIGPIPE is ignored the write error is dropped.
 fn out(v: &Value) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    use std::io::Write;
+    let mut o = std::io::stdout().lock();
+    let _ = writeln!(o, "{}", serde_json::to_string_pretty(v).unwrap_or_default()).and_then(|()| o.flush());
+}
+
+/// Command-line commands end quietly when their reader goes away, with the usual status (killed by SIGPIPE, 141 in a
+/// shell), instead of Rust's default: SIGPIPE ignored, so `println!` panics on the broken pipe and the process aborts
+/// with a crash report. The app and the player keep it ignored: a client that hangs up must not kill them.
+fn quiet_broken_pipe() {
+    // SAFETY: restoring the default disposition of one signal; no handler runs Rust code.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 }
 
 fn fail(code: u8, msg: impl Into<String>) -> ExitCode {
@@ -43,7 +56,9 @@ fn fail(code: u8, msg: impl Into<String>) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!(
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
         "usage: {} <command> [args] [--socket <path>] [--config-dir <dir>]   ({} schema lists every command)",
         brand::COMMAND,
         brand::COMMAND
@@ -477,11 +492,15 @@ fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     client(g, "options", params)
 }
 
+/// Load the settings, and use their network.proxy in this process (net.rs).
 fn load_settings(g: &Global) -> Result<settings::Loaded, String> {
-    settings::load(&g.config_dir)
+    let l = settings::load(&g.config_dir)?;
+    net::configure(&l.settings.network.proxy)?;
+    Ok(l)
 }
 
 fn main() -> ExitCode {
+    net::init(); // first: takes the proxy variables out of the environment while this is the only thread
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let socket = take_opt(&mut args, "--socket").map(PathBuf::from);
     let config_dir = take_opt(&mut args, "--config-dir").map(PathBuf::from);
@@ -490,10 +509,14 @@ fn main() -> ExitCode {
         config_dir: settings::folder(config_dir.as_deref()),
     };
     args.retain(|a| !a.starts_with("-psn_")); // older macOS adds a process serial number when Finder starts an app
+    let _ = load_settings(&g); // network.proxy for every command; a broken settings file is reported where it matters
     if args.is_empty() {
         return if bundled() { dock_launch(&g) } else { usage() };
     }
     let cmd = args.remove(0);
+    if cmd != "app" && cmd != "player" {
+        quiet_broken_pipe();
+    }
     match cmd.as_str() {
         "app" => {
             let loaded = match load_settings(&g) {
@@ -577,6 +600,7 @@ fn main() -> ExitCode {
                         let tools = locate::tools(&l.settings.extractor);
                         v["located"] = tools.to_json();
                         v["yt_dlp"] = ytdlp::status(&l.settings.extractor, &tools);
+                        v["network"] = net::status();
                         if args.iter().any(|a| a == "--origin") {
                             v["origin"] = json!(l.origin);
                         }

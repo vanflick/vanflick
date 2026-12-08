@@ -321,33 +321,45 @@ pub fn sha256_file(p: &Path) -> Result<String, String> {
     Ok(md.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn curl() -> Command {
+/// curl for one address, with the route to it (net.rs).
+fn curl(url: &str) -> (crate::net::Route, Command) {
     let mut c = Command::new("/usr/bin/curl");
-    c.args([
-        "-fsSL",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--connect-timeout",
-        "20",
-        "-A",
-    ])
-    .arg(format!("{}-updater", crate::brand::COMMAND))
-    .stdin(Stdio::null());
-    c
+    let (route, proxy_args) = crate::net::curl_args(url);
+    crate::net::other_program(&mut c)
+        .args(&proxy_args)
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "20",
+            "-A",
+        ])
+        .arg(format!("{}-updater", crate::brand::COMMAND))
+        .stdin(Stdio::null());
+    (route, c)
+}
+
+/// curl's last words, or the proxy's part in them.
+fn curl_failure(route: &crate::net::Route, stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let why = err.trim();
+    crate::net::explain(route, why.strip_prefix("curl: ").unwrap_or(why)).unwrap_or_else(|| why.to_string())
 }
 
 /// One request to the releases API: the channel's latest release.
 fn latest_release(ch: Channel) -> Result<Release, String> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", ch.repo());
-    let out = curl()
+    let (route, mut c) = curl(&url);
+    let out = c
         .args(["--max-time", "30", "-H", "Accept: application/vnd.github+json", &url])
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("could not run curl: {e}"))?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let why = curl_failure(&route, &out.stderr);
         return Err(format!("could not read the latest {} release ({why})", ch.name()));
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("the releases API answer is not JSON: {e}"))?;
@@ -355,7 +367,8 @@ fn latest_release(ch: Channel) -> Result<Release, String> {
 }
 
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    let out = curl()
+    let (route, mut c) = curl(url);
+    let out = c
         .args(["--max-time", "900", "--retry", "2", "-o"])
         .arg(to)
         .arg(url)
@@ -366,10 +379,7 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "download of {url} failed ({})",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("download of {url} failed ({})", curl_failure(&route, &out.stderr)))
     }
 }
 

@@ -82,19 +82,22 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>) ->
         return page;
     }
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args([
-        "-fsS",
-        "--compressed",
-        "--proto",
-        "=https",
-        "--max-filesize",
-        "8000000",
-        "--max-time",
-    ])
-    .arg(TIMEOUT_S.to_string())
-    .args(["-H", "Content-Type: application/json", "-H", "X-YouTube-Client-Name: 1"])
-    .args(["-H", &format!("X-YouTube-Client-Version: {CLIENT_VERSION}")])
-    .args(["-H", "Origin: https://www.youtube.com"]);
+    let (route, proxy_args) = crate::net::curl_args(ENDPOINT);
+    crate::net::other_program(&mut cmd)
+        .args(&proxy_args)
+        .args([
+            "-fsS",
+            "--compressed",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "8000000",
+            "--max-time",
+        ])
+        .arg(TIMEOUT_S.to_string())
+        .args(["-H", "Content-Type: application/json", "-H", "X-YouTube-Client-Name: 1"])
+        .args(["-H", &format!("X-YouTube-Client-Version: {CLIENT_VERSION}")])
+        .args(["-H", "Origin: https://www.youtube.com"]);
     if let Some(v) = visitor.filter(|v| valid_token(v)) {
         cmd.args(["-H", &format!("X-Goog-Visitor-Id: {v}")]);
     }
@@ -137,6 +140,9 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>) ->
     if !status.success() {
         let why = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no message").trim();
         let why = why.strip_prefix("curl: ").unwrap_or(why);
+        if let Some(m) = crate::net::explain(&route, why) {
+            return Err(other(format!("the search could not reach YouTube: {m}")));
+        }
         return Err(other(format!("YouTube did not answer the search ({why})")));
     }
     let resp = parsed.map_err(|e| Error::Shape(format!("the search answer is not JSON: {e}")))?;
