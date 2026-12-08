@@ -132,7 +132,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -145,7 +145,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -241,7 +242,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -763,7 +764,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -776,7 +777,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -872,7 +874,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -1024,7 +1026,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -1037,7 +1039,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -1133,7 +1136,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -1285,7 +1288,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -1298,7 +1301,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -1394,7 +1398,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -1567,7 +1571,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -1580,7 +1584,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -1676,7 +1681,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -1838,7 +1843,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -1851,7 +1856,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -1947,7 +1953,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -2099,7 +2105,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -2112,7 +2118,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -2208,7 +2215,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {
@@ -2360,7 +2367,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock or clock_lost), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it).",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -2373,7 +2380,8 @@
                   "layer_flush",
                   "layer_replace",
                   "clock",
-                  "clock_lost"
+                  "clock_lost",
+                  "start_refused"
                 ]
               },
               "position_s": {
@@ -2469,7 +2477,7 @@
             ]
           },
           "recoveries": {
-            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play). Each is also a line in player.log.",
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
             "type": "integer"
           },
           "stall": {

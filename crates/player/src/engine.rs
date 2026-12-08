@@ -4,6 +4,7 @@
 use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
 use crate::recovery::{self, LayerGuard};
+use crate::start;
 use crate::timing::{self, FrameClock};
 use crate::watchdog::{self, Watchdog};
 use gstreamer as gst;
@@ -210,6 +211,8 @@ impl Session {
             let mut dog = Watchdog::new(o.stall_after_s);
             threads.push(std::thread::spawn(move || {
                 let mut started = false;
+                // The first refusal of the stream before the first frame, and the retries since (start.rs).
+                let mut refused: Option<(Instant, u32)> = None;
                 let t0 = Instant::now();
                 let mut next_watch = Duration::ZERO;
                 while !stopping.load(Relaxed) {
@@ -286,7 +289,63 @@ impl Session {
                             }
                         }
                         M::Error(e) => {
-                            *state.lock().unwrap() = (State::Error, Some(e.error().to_string()));
+                            let err = e.error();
+                            // The element's details, without the stream address (it carries the account's IP address
+                            // and signatures, which stay out of the log).
+                            let debug = e.debug().map(|d| d.to_string()).unwrap_or_default();
+                            let debug = debug.split(", URL:").next().unwrap_or_default().replace('\n', " ");
+                            let src = msg.src().map(|s| s.name().to_string()).unwrap_or_default();
+                            // Refused before the first frame: the same addresses again after a pause (start.rs).
+                            if w.counters.enqueued.load(Relaxed) == 0
+                                && start::is_refusal(err.matches(gst::ResourceError::NotAuthorized), err.message(), &debug)
+                            {
+                                let (first, attempt) = refused.unwrap_or((Instant::now(), 0));
+                                let since = first.elapsed().as_secs_f64();
+                                if let Some(pause) = start::pause_before(attempt, since) {
+                                    refused = Some((first, attempt + 1));
+                                    let v = json!({
+                                        "kind": "start_refused",
+                                        "trigger": "pipeline",
+                                        "unix_s": unix_now(),
+                                        "error": err.to_string(),
+                                        "source": src,
+                                        "attempt": attempt + 1,
+                                        "pause_s": pause,
+                                        "since_first_refusal_s": (since * 10.0).round() / 10.0,
+                                    });
+                                    log(&format!(
+                                        "the server refused the stream before the first frame; trying again in {pause} s; {v}"
+                                    ));
+                                    {
+                                        let mut wl = w.watch.lock().unwrap();
+                                        wl.recoveries += 1;
+                                        wl.last_recovery = Some(v);
+                                    }
+                                    // Going to NULL also drops the failed attempt's other messages from the bus.
+                                    let _ = p.set_state(gst::State::Null);
+                                    let until = Instant::now() + Duration::from_secs_f64(pause);
+                                    while Instant::now() < until && !stopping.load(Relaxed) {
+                                        std::thread::sleep(Duration::from_millis(20));
+                                    }
+                                    if !stopping.load(Relaxed) {
+                                        let _ = p.set_state(gst::State::Playing);
+                                    }
+                                    continue;
+                                }
+                            }
+                            // Keep the first error: once one element fails, the next ones fail because of it (a refused
+                            // request is followed by "Stream doesn't contain enough data" from the type finder).
+                            let mut st = state.lock().unwrap();
+                            if st.0 != State::Error {
+                                log(&format!(
+                                    "playback failed: {err} (from {src}; {debug}){}",
+                                    refused.map_or(String::new(), |(_, n)| format!(" after {n} retries"))
+                                ));
+                                *st = (State::Error, Some(err.to_string()));
+                                // The window would otherwise stay black with nothing said.
+                                ffi::window_message("This video could not be played.");
+                            }
+                            drop(st);
                             playing.store(false, Relaxed);
                             ffi::presenter_set_rate(0.0);
                         }

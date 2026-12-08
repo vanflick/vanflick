@@ -549,8 +549,11 @@ fn clipboard_action() {
                 }
                 None => {
                     let dir = c.config_dir.clone();
+                    // The hint is for an empty window: over a list (search results left from before) it covered the
+                    // rows, so it is shown only when nothing is listed.
+                    let empty = c.listed.is_empty();
                     drop(c);
-                    ffi::window_message(&copy_hint());
+                    ffi::window_message(if empty { copy_hint() } else { String::new() }.as_str());
                     show_window();
                     if has_subscriptions(&dir) {
                         let _ = handle("feed", &json!({"show": true}));
