@@ -64,7 +64,7 @@ fn status_of(c: &Ctl) -> Value {
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
             "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
-            "window_id": null, "window_on_screen": false,
+            "stall": null, "stalls": 0, "last_stall": null, "window_id": null, "window_on_screen": false,
         })
     };
     let mut v = match &c.player {
@@ -244,7 +244,7 @@ fn begin_extractor_job() -> Result<(Settings, Arc<AtomicBool>), String> {
             .ok()
             .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default();
-        if matches!(state.as_str(), "playing" | "loading" | "resolving") {
+        if matches!(state.as_str(), "playing" | "stalled" | "loading" | "resolving") {
             return Err("this runs only while no video plays: pause or stop it first".into());
         }
     }

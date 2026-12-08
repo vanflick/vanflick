@@ -33,6 +33,8 @@ vanflick quit
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
 
+A freeze watchdog watches the picture while a video plays: when no frame reaches the window, or the window shows none, for 3 seconds (`player.stall_after_s`; 0 turns it off) while the video is playing and not paused, buffering or seeking, `status` says `"state": "stalled"` and its `stall` field tells how long, whether sound and the position still advance, and what the player saw when it began. It clears when frames move again, and each stall leaves a line in `player.log` in `~/Library/Logs/<bundle id>/` (the `bundle_id` in `brand.toml`). See [docs/watchdog.md](docs/watchdog.md).
+
 ## Searching
 
 ```sh

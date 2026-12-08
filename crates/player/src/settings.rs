@@ -36,6 +36,9 @@ pub struct Player {
     pub mute: bool,
     /// Frames queued ahead of the clock (bounds memory held by the display layer).
     pub lookahead_ms: u64,
+    /// The freeze watchdog: report the video as stalled when no frame is shown for this many seconds while it should be
+    /// playing (0 turns it off).
+    pub stall_after_s: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ impl Default for Player {
             volume: 1.0,
             mute: false,
             lookahead_ms: 100,
+            stall_after_s: 3.0,
         }
     }
 }
@@ -110,6 +114,11 @@ pub fn folder(override_dir: Option<&Path>) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"));
     base.join(brand::CONFIG_DIR)
+}
+
+/// Where the app and the player write their logs.
+pub fn log_dir() -> PathBuf {
+    home().join("Library/Logs").join(brand::BUNDLE_ID)
 }
 
 pub fn home() -> PathBuf {

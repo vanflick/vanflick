@@ -72,7 +72,7 @@ fn status_of(c: &Ctl) -> Value {
         "state": "idle", "error": c.error, "url": c.url, "title": null, "video_id": null,
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
         "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
-        "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
+        "stall": null, "stalls": 0, "last_stall": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
     });
     if let Some(r) = &c.resolved {
         v["title"] = json!(r.title);
@@ -90,6 +90,12 @@ fn status_of(c: &Ctl) -> Value {
         let snap = s.snapshot();
         let (vol, mute) = s.volume();
         v["state"] = json!(snap.state);
+        if snap.stall.is_some() && snap.state == State::Playing {
+            v["state"] = json!("stalled"); // playing, but the picture has stopped (watchdog.rs)
+        }
+        v["stall"] = json!(snap.stall);
+        v["stalls"] = json!(snap.stalls);
+        v["last_stall"] = json!(snap.last_stall);
         if snap.error.is_some() {
             v["error"] = json!(snap.error);
         }
@@ -177,6 +183,7 @@ fn play(params: &Value) -> Result<Value, String> {
                     mute,
                     lookahead_ms: settings.player.lookahead_ms,
                     start_s,
+                    stall_after_s: settings.player.stall_after_s,
                 };
                 match Session::start(&r, &o) {
                     Ok(s) => {
@@ -206,6 +213,7 @@ fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
         mute,
         lookahead_ms: c.settings.player.lookahead_ms,
         start_s,
+        stall_after_s: c.settings.player.stall_after_s,
     };
     c.session = Some(Session::start(&r, &o)?);
     Ok(())

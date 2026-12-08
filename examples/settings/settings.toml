@@ -7,6 +7,9 @@ codecs = ["vp9", "h264", "av1"]
 max_height = 1080
 volume = 1.0
 mute = false
+# The freeze watchdog: status says "stalled" when no frame is shown for this many seconds while the video should be
+# playing (0 turns it off).
+stall_after_s = 3.0
 
 [window]
 width = 862

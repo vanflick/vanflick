@@ -7,6 +7,7 @@ const lib = dlopen("/usr/lib/libSystem.B.dylib", {
   proc_pidinfo: { args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
   proc_pid_rusage: { args: [FFIType.i32, FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
   responsibility_get_pid_responsible_for_pid: { args: [FFIType.i32], returns: FFIType.i32 },
+  mach_timebase_info: { args: [FFIType.ptr], returns: FFIType.i32 },
 });
 
 const pidBuf = new Int32Array(16384);
@@ -30,6 +31,15 @@ export interface Mem {
   rss: number;
   peak: number;
 }
+/** CPU time (user + system) of a process in seconds; rusage counts it in mach time units. */
+const tb = new Uint32Array(2);
+lib.symbols.mach_timebase_info(ptr(tb));
+const tickNs = (tb[0] ?? 1) / (tb[1] || 1);
+export function cpuSeconds(pid: number): number | null {
+  if (lib.symbols.proc_pid_rusage(pid, 6, ptr(ruBuf)) !== 0) return null;
+  return (Number(ruBuf[2] ?? 0n) + Number(ruBuf[3] ?? 0n)) * tickNs * 1e-9; // words 2, 3: ri_user_time, ri_system_time
+}
+
 /** rusage v6: word 8 resident size, 9 physical footprint, 30 lifetime peak physical footprint. */
 export function mem(pid: number): Mem | null {
   if (lib.symbols.proc_pid_rusage(pid, 6, ptr(ruBuf)) !== 0) return null;

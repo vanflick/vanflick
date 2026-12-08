@@ -44,6 +44,7 @@ unsafe extern "C" {
     fn vf_presenter_prepare();
     fn vf_presenter_release();
     fn vf_presenter_metrics(total: *mut c_long, dropped: *mut c_long, optimized: *mut c_long);
+    fn vf_presenter_watch(on_screen: *mut c_int, metrics_age_ms: *mut i64);
     fn vf_pixelbuffer_from_nv12(w: c_int, h: c_int, y: *const u8, ys: usize, uv: *const u8, uvs: usize) -> PixelBuffer;
     fn vf_pixelbuffer_has_iosurface(pb: PixelBuffer) -> c_int;
 }
@@ -177,6 +178,13 @@ pub fn presenter_metrics() -> (i64, i64, i64) {
     let (mut t, mut d, mut o): (c_long, c_long, c_long) = (0, 0, 0);
     unsafe { vf_presenter_metrics(&mut t, &mut d, &mut o) };
     (t, d, o)
+}
+
+/// For the freeze watchdog: (window on screen at the last poll, age of the layer's counters in ms or -1). Any thread.
+pub fn presenter_watch() -> (bool, i64) {
+    let (mut on, mut age): (c_int, i64) = (0, -1);
+    unsafe { vf_presenter_watch(&mut on, &mut age) };
+    (on != 0, age)
 }
 
 /// An owned CVPixelBuffer reference.
