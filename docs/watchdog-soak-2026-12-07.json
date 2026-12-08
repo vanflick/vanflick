@@ -1,0 +1,420 @@
+{
+ "yt1": {
+  "minutes": 40,
+  "stream": {
+   "vcodec": "vp9",
+   "video_format": "303",
+   "audio_format": "251",
+   "width": 1920,
+   "height": 1080,
+   "fps": 60
+  },
+  "loops": 2,
+  "status_reads": 1199,
+  "states": {
+   "playing": 816,
+   "ended": 2,
+   "stalled": 381
+  },
+  "window_on_screen_reads": 1199,
+  "watchdog_stalls_seen_in_status": 1,
+  "stall_lines_in_player_log": 1,
+  "stalls": [
+   {
+    "t_s": 1640.1,
+    "loop": 2,
+    "position_s": 361.15,
+    "signal": "enqueued",
+    "first_seen_for_s": 3.6,
+    "final_for_s": null,
+    "resumed": null,
+    "position_advancing": true,
+    "audio_advancing": true,
+    "enqueued_advancing": false,
+    "layer_clock_advancing": true,
+    "pull_thread": "waiting for the layer to take more frames",
+    "running_time_s": 364.192,
+    "last_pulled_frame_s": 360.867,
+    "last_enqueued_frame_s": 360.85,
+    "layer_ready": false,
+    "buffering_percent": 100,
+    "last_qos": null,
+    "queues": [
+     {
+      "element": "aqueue",
+      "levels": {
+       "buffers": 50,
+       "bytes": 192000,
+       "time_s": 1
+      }
+     },
+     {
+      "element": "vqueue",
+      "levels": {
+       "buffers": 3,
+       "bytes": 9331200,
+       "time_s": 0.05
+      }
+     },
+     {
+      "element": "presenter",
+      "levels": {
+       "buffers": 2,
+       "bytes": 6220800,
+       "time_s": 0.033
+      }
+     },
+     {
+      "element": "multiqueue8",
+      "levels": {
+       "sink_0": {
+        "buffers": 250,
+        "bytes": 80456,
+        "time_s": 5
+       },
+       "src_0": {
+        "buffers": 250,
+        "bytes": 80456,
+        "time_s": 5
+       }
+      }
+     },
+     {
+      "element": "multiqueue7",
+      "levels": {
+       "sink_0": {
+        "buffers": 300,
+        "bytes": 2853962,
+        "time_s": 5
+       },
+       "src_0": {
+        "buffers": 300,
+        "bytes": 2853962,
+        "time_s": 5
+       }
+      }
+     },
+     {
+      "element": "multiqueue6",
+      "levels": {
+       "sink_0": {
+        "buffers": 6,
+        "bytes": 2736,
+        "time_s": 0.1
+       },
+       "sink_1": {
+        "buffers": 5,
+        "bytes": 1693,
+        "time_s": 0.1
+       },
+       "src_0": {
+        "buffers": 6,
+        "bytes": 2736,
+        "time_s": 0.1
+       },
+       "src_1": {
+        "buffers": 5,
+        "bytes": 1693,
+        "time_s": 0.1
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "position_stalls_by_soak_script": 245,
+  "frames": {
+   "shown": 97662,
+   "dropped": 38,
+   "dropped_pct": 0.04,
+   "late": 0
+  },
+  "tree_cpu_pct": {
+   "median": 16.0,
+   "p95": 18.9
+  },
+  "tree_mb": {
+   "median": 154.6,
+   "p95": 157.9,
+   "max": 159.3,
+   "per_10min_median": [
+    157.1,
+    157.3,
+    153.5,
+    152.2
+   ],
+   "slope_mb_per_hour": -9.63,
+   "slope_se": 0.17
+  },
+  "player_mb_median": 36.8,
+  "decoder_mb_median": 103.3,
+  "idle_after_stop_mb": 12.2,
+  "final": {
+   "decoders": [
+    "vtdechw2"
+   ]
+  }
+ },
+ "yt2": {
+  "minutes": 40,
+  "stream": {
+   "vcodec": "vp9",
+   "video_format": "303",
+   "audio_format": "251",
+   "width": 1920,
+   "height": 1080,
+   "fps": 60
+  },
+  "loops": 3,
+  "status_reads": 1198,
+  "states": {
+   "playing": 1195,
+   "ended": 3
+  },
+  "window_on_screen_reads": 1198,
+  "watchdog_stalls_seen_in_status": 0,
+  "stall_lines_in_player_log": 0,
+  "stalls": [],
+  "position_stalls_by_soak_script": 0,
+  "frames": {
+   "shown": 142566,
+   "dropped": 737,
+   "dropped_pct": 0.51,
+   "late": 0
+  },
+  "tree_cpu_pct": {
+   "median": 17.0,
+   "p95": 19.0
+  },
+  "tree_mb": {
+   "median": 159.8,
+   "p95": 162.4,
+   "max": 164.2,
+   "per_10min_median": [
+    161.5,
+    159.2,
+    159.0,
+    160.9
+   ],
+   "slope_mb_per_hour": -0.3,
+   "slope_se": 0.19
+  },
+  "player_mb_median": 39.8,
+  "decoder_mb_median": 105.6,
+  "idle_after_stop_mb": 15.8,
+  "final": {
+   "decoders": [
+    "vtdechw3"
+   ]
+  }
+ },
+ "yt3": {
+  "minutes": 40,
+  "stream": {
+   "vcodec": "vp9",
+   "video_format": "303",
+   "audio_format": "251",
+   "width": 1920,
+   "height": 1080,
+   "fps": 60
+  },
+  "loops": 2,
+  "status_reads": 1199,
+  "states": {
+   "playing": 636,
+   "ended": 2,
+   "stalled": 561
+  },
+  "window_on_screen_reads": 1199,
+  "watchdog_stalls_seen_in_status": 1,
+  "stall_lines_in_player_log": 1,
+  "stalls": [
+   {
+    "t_s": 1280.2,
+    "loop": 2,
+    "position_s": 0.218,
+    "signal": "enqueued",
+    "first_seen_for_s": 3.6,
+    "final_for_s": null,
+    "resumed": null,
+    "position_advancing": true,
+    "audio_advancing": true,
+    "enqueued_advancing": false,
+    "layer_clock_advancing": false,
+    "pull_thread": "holding a frame until its time",
+    "running_time_s": 0,
+    "last_pulled_frame_s": 0.117,
+    "last_enqueued_frame_s": 0.1,
+    "layer_ready": true,
+    "buffering_percent": 100,
+    "last_qos": null,
+    "queues": [
+     {
+      "element": "aqueue",
+      "levels": {
+       "buffers": 50,
+       "bytes": 192000,
+       "time_s": 1
+      }
+     },
+     {
+      "element": "vqueue",
+      "levels": {
+       "buffers": 3,
+       "bytes": 9331200,
+       "time_s": 0.05
+      }
+     },
+     {
+      "element": "presenter",
+      "levels": {
+       "buffers": 2,
+       "bytes": 6220800,
+       "time_s": 0.033
+      }
+     },
+     {
+      "element": "multiqueue8",
+      "levels": {
+       "sink_0": {
+        "buffers": 55,
+        "bytes": 16163,
+        "time_s": 1.1
+       },
+       "src_0": {
+        "buffers": 55,
+        "bytes": 16163,
+        "time_s": 1.1
+       }
+      }
+     },
+     {
+      "element": "multiqueue7",
+      "levels": {
+       "sink_0": {
+        "buffers": 301,
+        "bytes": 613490,
+        "time_s": 5.016
+       },
+       "src_0": {
+        "buffers": 301,
+        "bytes": 613490,
+        "time_s": 5.016
+       }
+      }
+     },
+     {
+      "element": "multiqueue6",
+      "levels": {
+       "sink_0": {
+        "buffers": 6,
+        "bytes": 2562,
+        "time_s": 0.1
+       },
+       "sink_1": {
+        "buffers": 5,
+        "bytes": 1433,
+        "time_s": 0.1
+       },
+       "src_0": {
+        "buffers": 6,
+        "bytes": 2562,
+        "time_s": 0.1
+       },
+       "src_1": {
+        "buffers": 5,
+        "bytes": 1433,
+        "time_s": 0.1
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "position_stalls_by_soak_script": 244,
+  "frames": {
+   "shown": 75653,
+   "dropped": 487,
+   "dropped_pct": 0.64,
+   "late": 0
+  },
+  "tree_cpu_pct": {
+   "median": 10.4,
+   "p95": 19.4
+  },
+  "tree_mb": {
+   "median": 158.7,
+   "p95": 164.9,
+   "max": 166.1,
+   "per_10min_median": [
+    164.2,
+    161.7,
+    133.9,
+    133.7
+   ],
+   "slope_mb_per_hour": -69.5,
+   "slope_se": 0.83
+  },
+  "player_mb_median": 35.5,
+  "decoder_mb_median": 82.4,
+  "idle_after_stop_mb": 15.8,
+  "final": {
+   "decoders": [
+    "vtdechw2"
+   ]
+  }
+ },
+ "fx1": {
+  "minutes": 40,
+  "stream": {
+   "vcodec": "",
+   "video_format": "direct",
+   "audio_format": null,
+   "width": null,
+   "height": null,
+   "fps": null
+  },
+  "loops": 3,
+  "status_reads": 1200,
+  "states": {
+   "playing": 1197,
+   "ended": 3
+  },
+  "window_on_screen_reads": 1200,
+  "watchdog_stalls_seen_in_status": 0,
+  "stall_lines_in_player_log": 0,
+  "stalls": [],
+  "position_stalls_by_soak_script": 0,
+  "frames": {
+   "shown": 135590,
+   "dropped": 7989,
+   "dropped_pct": 5.56,
+   "late": 0
+  },
+  "tree_cpu_pct": {
+   "median": 16.5,
+   "p95": 19.2
+  },
+  "tree_mb": {
+   "median": 138.4,
+   "p95": 139.4,
+   "max": 142.6,
+   "per_10min_median": [
+    138.4,
+    138.6,
+    138.5,
+    138.2
+   ],
+   "slope_mb_per_hour": -0.64,
+   "slope_se": 0.09
+  },
+  "player_mb_median": 26.3,
+  "decoder_mb_median": 96.3,
+  "idle_after_stop_mb": 15.7,
+  "final": {
+   "decoders": [
+    "vtdechw3"
+   ]
+  }
+ }
+}
