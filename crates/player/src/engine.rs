@@ -51,6 +51,7 @@ struct Counters {
     buffering_pct: AtomicI64,    // the last buffering message, -1 before the first
     video_eos: AtomicBool,       // the video track has ended (it can end before the audio does)
     recover: AtomicBool,         // the watchdog asks the pull thread to recover the layer (recovery.rs)
+    loading_shown: AtomicBool,   // "Loading…" is in the window while a refused start is retried (start.rs)
     audio_sink: Mutex<Option<gst::glib::WeakRef<gst::Element>>>, // for the test-only clock loss
 }
 
@@ -320,6 +321,10 @@ impl Session {
                                         let mut wl = w.watch.lock().unwrap();
                                         wl.recoveries += 1;
                                         wl.last_recovery = Some(v);
+                                    }
+                                    // Say it is loading, not a black window; the first frame clears it.
+                                    if !w.counters.loading_shown.swap(true, Relaxed) {
+                                        ffi::window_message("Loading…");
                                     }
                                     // Going to NULL also drops the failed attempt's other messages from the bus.
                                     let _ = p.set_state(gst::State::Null);
@@ -848,6 +853,9 @@ impl Pull {
                 );
             }
             if ffi::presenter_enqueue(pb.ptr(), rt) {
+                if first && counters.loading_shown.swap(false, Relaxed) {
+                    ffi::window_message("");
+                }
                 counters.enqueued.fetch_add(1, Relaxed);
                 counters.last_enqueued_rt.store(rt, Relaxed);
                 self.seeking.store(false, Relaxed); // the first frame after a seek is on the layer

@@ -83,6 +83,14 @@ pub fn codec_filter(codec: &str) -> Option<&'static str> {
     }
 }
 
+/// The YouTube client yt-dlp resolves streams with when not signed in: `visionos`, one of yt-dlp's own default clients
+/// (2026.12.06 uses `tv_samsung,visionos`) and one that needs no JavaScript player. Measured on 2026-12-08: stream
+/// addresses from the TV client (`c=TVHTML5`) were refused with 403 for more than 10 s after they were resolved, and
+/// accepted minutes later, so playback could not start; addresses from `visionos` were accepted 0.2 s after. yt-dlp
+/// issue 12794 reports the same refusal for every client that needs the JavaScript player, but not for the ones that
+/// do not. It offers the same VP9, H.264 and AV1 formats up to 1080p. Signed in, yt-dlp's defaults for accounts stay.
+const UNSIGNED_CLIENT: &str = "youtube:player_client=visionos";
+
 /// The format selector: each preferred codec as separate video + Opus audio over plain HTTPS, then any video + audio.
 pub fn format_selector(codecs: &[String], max_height: u32) -> String {
     let mut alts: Vec<String> = codecs
@@ -139,8 +147,12 @@ impl YtDlp<'_> {
                 });
             }
         }
-        cmd.args(args)
+        // The settings' extra arguments go before the `--` that ends the options (after it they would be taken for
+        // links), and after ours, so they can override them (a different player client, for one).
+        let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+        cmd.args(&args[..end])
             .args(&self.0.args)
+            .args(&args[end..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -297,6 +309,8 @@ impl Extractor for YtDlp<'_> {
         let mut args = vec!["--no-warnings", "--no-playlist", "-J", "-f", &selector];
         if req.cookies.is_some() {
             args.push("--mark-watched"); // signed in: the view goes into the account's history
+        } else {
+            args.extend(["--extractor-args", UNSIGNED_CLIENT]);
         }
         args.extend(["--", req.url]);
         let run = self.run(&args, None, req.cookies)?;
