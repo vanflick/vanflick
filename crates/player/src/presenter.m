@@ -27,6 +27,8 @@ static atomic_llong m_metrics_at;  // mach continuous time (ns) of the last metr
 static atomic_int m_on_screen;     // the window's on-screen state, read on the main thread with the metrics
 // Counts of the layers this video had before a replacement (vf_presenter_replace), so the counters keep growing.
 static atomic_long m_base_total, m_base_dropped, m_base_optimized;
+static atomic_int p_released;  // releases so far: a replacement asked for before a release is dropped
+static atomic_int p_replaced;  // replacements done (or dropped) so far, for the thread that asked
 
 @interface VFView : NSView
 @end
@@ -293,6 +295,7 @@ void vf_presenter_prepare(void) {
 void vf_presenter_release(void) {
   on_main_sync(^{
     @autoreleasepool {
+      atomic_fetch_add(&p_released, 1);
       drop_layer();
       atomic_store(&m_base_total, 0);
       atomic_store(&m_base_dropped, 0);
@@ -306,17 +309,27 @@ void vf_presenter_release(void) {
   });
 }
 
-// Replace a wedged layer with a new one (its clock stopped at 0; the caller sets it again). The frame counters go on
-// from the old layer's last reading. Call only from the thread that enqueues frames.
+// Replace a wedged layer with a new one (its clock stopped at 0; the caller sets it again), on the main thread without
+// waiting for it: the caller (the thread that enqueues frames) watches vf_presenter_replaced. Not waiting matters: the
+// main thread may be stopping the video and waiting for that thread to end. A release in between drops the request.
+// The frame counters go on from the old layer's last reading.
+int vf_presenter_replaced(void) { return atomic_load(&p_replaced); }
+
 void vf_presenter_replace(void) {
-  on_main_sync(^{
+  int gen = atomic_load(&p_released);
+  dispatch_async(dispatch_get_main_queue(), ^{
     @autoreleasepool {
+      if (gen != atomic_load(&p_released) || !avlayer) {
+        atomic_fetch_add(&p_replaced, 1);
+        return;
+      }
       atomic_store(&m_base_total, MAX(0, atomic_load(&m_total)));
       atomic_store(&m_base_dropped, MAX(0, atomic_load(&m_dropped)));
       atomic_store(&m_base_optimized, MAX(0, atomic_load(&m_optimized)));
       drop_layer();
       make_layer();
       [CATransaction flush];
+      atomic_fetch_add(&p_replaced, 1);
     }
   });
 }

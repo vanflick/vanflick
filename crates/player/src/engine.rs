@@ -627,7 +627,13 @@ impl Pull {
         });
         let kind = match action {
             recovery::Action::Replace => {
+                // Done on the main thread without blocking this one: the main thread may be stopping the video and
+                // waiting for this thread to end.
+                let before = ffi::presenter_replaced();
                 ffi::presenter_replace();
+                while ffi::presenter_replaced() == before && !self.stopping.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
                 "layer_replace"
             }
             _ => {

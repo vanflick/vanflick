@@ -46,6 +46,7 @@ unsafe extern "C" {
     fn vf_presenter_prepare();
     fn vf_presenter_release();
     fn vf_presenter_replace();
+    fn vf_presenter_replaced() -> c_int;
     fn vf_presenter_metrics(total: *mut c_long, dropped: *mut c_long, optimized: *mut c_long);
     fn vf_presenter_watch(on_screen: *mut c_int, metrics_age_ms: *mut i64);
     fn vf_pixelbuffer_from_nv12(w: c_int, h: c_int, y: *const u8, ys: usize, uv: *const u8, uvs: usize) -> PixelBuffer;
@@ -188,10 +189,13 @@ pub fn presenter_prepare() {
 pub fn presenter_release() {
     unsafe { vf_presenter_release() }
 }
-/// Replace a wedged display layer with a new one (its clock stopped at 0); the frame counters go on. From the thread
-/// that enqueues frames.
+/// Ask the main thread to replace a wedged display layer with a new one (its clock stopped at 0); the frame counters go
+/// on. Returns at once; `presenter_replaced` counts replacements done. From the thread that enqueues frames.
 pub fn presenter_replace() {
     unsafe { vf_presenter_replace() }
+}
+pub fn presenter_replaced() -> i32 {
+    unsafe { vf_presenter_replaced() }
 }
 
 /// The layer's own counters: (frames total, dropped, shown on the optimised compositing path); -1 before the first.
