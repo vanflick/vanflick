@@ -71,7 +71,7 @@ fn status_of(c: &Ctl) -> Value {
     let mut v = json!({
         "state": "idle", "error": c.error, "url": c.url, "title": null, "video_id": null,
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
-        "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null,
+        "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null,
         "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
     });
     if let Some(r) = &c.resolved {
@@ -109,6 +109,7 @@ fn status_of(c: &Ctl) -> Value {
         v["hardware_decoder"] = json!(snap.hardware_decoder);
         v["decoders"] = json!(snap.decoders);
         v["frames"] = json!(snap.frames);
+        v["audio"] = json!(snap.audio);
         v["volume"] = json!(vol);
         v["muted"] = json!(mute);
     } else if c.error.is_some() {

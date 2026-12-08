@@ -1,6 +1,7 @@
 //! The playback engine: GStreamer playbin3 fetches and decodes (VideoToolbox hardware decoder, vtdechw) into an appsink
 //! limited to system-memory NV12. Each frame's CVPixelBuffer is the decoder's own IOSurface-backed buffer (from
 //! GstCoreVideoMeta, no copy) and goes to the presenter with its running time. Audio stays in GStreamer.
+use crate::audio;
 use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
 use crate::recovery::{self, LayerGuard};
@@ -53,6 +54,9 @@ struct Counters {
     recover: AtomicBool,         // the watchdog asks the pull thread to recover the layer (recovery.rs)
     loading_shown: AtomicBool,   // "Loading…" is in the window while a refused start is retried (start.rs)
     audio_sink: Mutex<Option<gst::glib::WeakRef<gst::Element>>>, // for the test-only clock loss
+    meter: Mutex<audio::Meter>,  // the level of what the audio sink receives (audio.rs)
+    played_ms: AtomicI64,        // time spent playing as expected, counted by the watchdog's ticks
+    audio_judged: AtomicBool,    // silence was judged (once, after audio::JUDGE_AFTER_S of playback)
 }
 
 const PULL_SAMPLE: u8 = 0; // waiting for a frame from the decoder (appsink empty)
@@ -105,6 +109,28 @@ pub struct Snapshot {
     /// Recoveries from a freeze in this session, and the last one (recovery.rs, timing.rs).
     pub recoveries: u64,
     pub last_recovery: Option<Value>,
+    pub audio: Audio,
+}
+
+/// What the audio sink receives (audio.rs).
+#[derive(Serialize)]
+pub struct Audio {
+    /// The audio sink element's factory (osxaudiosink on a Mac), once one is linked.
+    pub sink: Option<String>,
+    /// The output device it opened (osxaudiosink: the Core Audio device id, the system's default output unless set).
+    pub device: Option<String>,
+    /// The sample format it receives.
+    pub format: Option<String>,
+    /// Buffers it took.
+    pub buffers: i64,
+    /// Peak level of the samples it received in the last full second, in dBFS, after the volume and mute (null: none
+    /// yet, or digital silence, which is what muted gives).
+    pub level_db: Option<f64>,
+    pub volume: f64,
+    pub muted: bool,
+    /// After 5 s of playback: why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach
+    /// the sink, no signal in the audio), or null.
+    pub silent: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -175,8 +201,9 @@ impl Session {
                     {
                         *c.audio_sink.lock().unwrap() = Some(el.downgrade());
                         let c = c.clone();
-                        pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |_, _| {
+                        pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |pad, info| {
                             c.audio_buffers.fetch_add(1, Relaxed);
+                            measure_audio(&c, pad, info);
                             gst::PadProbeReturn::Ok
                         });
                     }
@@ -529,7 +556,68 @@ impl Session {
             last_stall: w.last.clone(),
             recoveries: w.recoveries,
             last_recovery: w.last_recovery.clone(),
+            audio: self.audio(),
         }
+    }
+
+    /// What the audio sink receives and why nothing would be heard (audio.rs).
+    fn audio(&self) -> Audio {
+        let c = &self.counters;
+        let sink = c.audio_sink.lock().unwrap().as_ref().and_then(|w| w.upgrade());
+        let (volume, muted) = self.volume();
+        let m = c.meter.lock().unwrap();
+        let buffers = c.audio_buffers.load(Relaxed);
+        let readable = m.format.as_deref().is_some_and(|f| audio::peak(f, &[]).is_some());
+        Audio {
+            sink: sink.as_ref().and_then(|s| s.factory()).map(|f| f.name().to_string()),
+            device: sink.as_ref().and_then(device_of),
+            format: m.format.clone(),
+            buffers,
+            level_db: m.last_peak.and_then(audio::db),
+            volume,
+            muted,
+            silent: c
+                .audio_judged
+                .load(Relaxed)
+                .then(|| audio::silence(muted, volume, sink.is_some(), buffers, readable.then_some(m.signal_seen)))
+                .flatten(),
+        }
+    }
+}
+
+/// The audio sink's output device, when it says (osxaudiosink: the Core Audio id of the device it opened).
+fn device_of(sink: &gst::Element) -> Option<String> {
+    let p = sink.find_property("device")?;
+    let v = sink.property_value("device");
+    Some(match p.value_type() {
+        t if t == gst::glib::Type::I32 => v.get::<i32>().ok()?.to_string(),
+        t if t == gst::glib::Type::U32 => v.get::<u32>().ok()?.to_string(),
+        t if t == gst::glib::Type::STRING => v.get::<Option<String>>().ok()??,
+        _ => return None,
+    })
+}
+
+/// One buffer (or list) on the audio sink's pad: its peak goes into the meter.
+fn measure_audio(c: &Counters, pad: &gst::Pad, info: &gst::PadProbeInfo) {
+    let mut m = c.meter.lock().unwrap();
+    if m.format.is_none() {
+        m.format = pad
+            .current_caps()
+            .and_then(|caps| caps.structure(0).and_then(|s| s.get::<String>("format").ok()));
+    }
+    let Some(format) = m.format.clone() else { return };
+    let now = Instant::now();
+    let mut add = |b: &gst::BufferRef| {
+        if let Ok(map) = b.map_readable()
+            && let Some(p) = audio::peak(&format, map.as_slice())
+        {
+            m.add(now, p);
+        }
+    };
+    if let Some(b) = info.buffer() {
+        add(b);
+    } else if let Some(list) = info.buffer_list() {
+        list.iter().for_each(add);
     }
 }
 
@@ -964,6 +1052,25 @@ struct WatchCtx {
 }
 
 impl WatchCtx {
+    /// Once, after audio::JUDGE_AFTER_S of playback: say in the log whether sound comes out, and why not.
+    fn judge_audio(&self, p: &gst::Element) {
+        let c = &self.counters;
+        let sink = c.audio_sink.lock().unwrap().as_ref().and_then(|w| w.upgrade());
+        let (volume, muted) = (p.property::<f64>("volume"), p.property::<bool>("mute"));
+        let m = c.meter.lock().unwrap();
+        let readable = m.format.as_deref().is_some_and(|f| audio::peak(f, &[]).is_some());
+        let buffers = c.audio_buffers.load(Relaxed);
+        let facts = json!({
+            "sink": sink.as_ref().and_then(|s| s.factory()).map(|f| f.name().to_string()),
+            "device": sink.as_ref().and_then(device_of), "format": m.format, "buffers": buffers,
+            "level_db": m.last_peak.and_then(audio::db), "volume": volume, "muted": muted,
+        });
+        match audio::silence(muted, volume, sink.is_some(), buffers, readable.then_some(m.signal_seen)) {
+            Some(why) => log(&format!("no sound: {why}; {facts}")),
+            None => log(&format!("sound: {facts}")),
+        }
+    }
+
     fn tick(&mut self, p: &gst::Element, dog: &mut Watchdog, at: f64) {
         let c = &self.counters;
         if let Some(t) = self.lose_clock_at
@@ -999,6 +1106,12 @@ impl WatchCtx {
             audio_buffers: c.audio_buffers.load(Relaxed),
             layer_clock_ns: ffi::presenter_time_ns(),
         };
+        if expected {
+            c.played_ms.fetch_add(500, Relaxed); // ticks are half a second apart
+        }
+        if c.played_ms.load(Relaxed) as f64 >= audio::JUDGE_AFTER_S * 1000.0 && !c.audio_judged.swap(true, Relaxed) {
+            self.judge_audio(p);
+        }
         let event = dog.step(s);
         let mut w = self.watch.lock().unwrap();
         w.current = dog.current();
