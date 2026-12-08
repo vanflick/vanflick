@@ -25,6 +25,8 @@ static NSView *content;
 static atomic_long m_total = -1, m_dropped = -1, m_optimized = -1;
 static atomic_llong m_metrics_at;  // mach continuous time (ns) of the last metrics answer, 0 before the first
 static atomic_int m_on_screen;     // the window's on-screen state, read on the main thread with the metrics
+// Counts of the layers this video had before a replacement (vf_presenter_replace), so the counters keep growing.
+static atomic_long m_base_total, m_base_dropped, m_base_optimized;
 
 @interface VFView : NSView
 @end
@@ -94,12 +96,13 @@ static BOOL display_is_on(void) {
 
 static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
   atomic_store(&m_on_screen, win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0);
-  if (!renderer) return;
-  [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
-    if (!pm || !renderer) return;  // released while the answer was on its way
-    atomic_store(&m_total, (long)pm.totalNumberOfFrames);
-    atomic_store(&m_dropped, (long)pm.numberOfDroppedFrames);
-    atomic_store(&m_optimized, (long)pm.numberOfFramesDisplayedUsingOptimizedCompositing);
+  AVSampleBufferVideoRenderer *asked = renderer;
+  if (!asked) return;
+  [asked loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
+    if (!pm || asked != renderer) return;  // released or replaced while the answer was on its way
+    atomic_store(&m_total, atomic_load(&m_base_total) + (long)pm.totalNumberOfFrames);
+    atomic_store(&m_dropped, atomic_load(&m_base_dropped) + (long)pm.numberOfDroppedFrames);
+    atomic_store(&m_optimized, atomic_load(&m_base_optimized) + (long)pm.numberOfFramesDisplayedUsingOptimizedCompositing);
     atomic_store(&m_metrics_at, (long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
   }];
 }
@@ -252,20 +255,36 @@ static void on_main_sync(dispatch_block_t b) {
 
 // Create the display layer, its clock and its renderer for a new video (the previous one must be released first).
 // Runs on the main thread and returns once the layer is in the window, so frames can be enqueued from any thread.
+static void make_layer(void) {  // main thread
+  if (avlayer) return;
+  CALayer *root = content.layer;
+  avlayer = [AVSampleBufferDisplayLayer layer];
+  avlayer.frame = root.bounds;
+  avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+  avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
+  avlayer.contentsScale = win.backingScaleFactor;
+  CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
+  CMTimebaseSetRate(timebase, 0.0);
+  avlayer.controlTimebase = timebase;
+  renderer = avlayer.sampleBufferRenderer;
+  [root insertSublayer:avlayer atIndex:0];
+}
+
+static void drop_layer(void) {  // main thread
+  if (renderer) [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+  [avlayer removeFromSuperlayer];
+  avlayer.controlTimebase = nil;
+  avlayer = nil;
+  renderer = nil;
+  if (timebase) CFRelease(timebase);
+  timebase = NULL;
+  if (fmt) CFRelease(fmt);
+  fmt = NULL;
+}
+
 void vf_presenter_prepare(void) {
   on_main_sync(^{
-    if (avlayer) return;
-    CALayer *root = content.layer;
-    avlayer = [AVSampleBufferDisplayLayer layer];
-    avlayer.frame = root.bounds;
-    avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
-    avlayer.contentsScale = win.backingScaleFactor;
-    CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
-    CMTimebaseSetRate(timebase, 0.0);
-    avlayer.controlTimebase = timebase;
-    renderer = avlayer.sampleBufferRenderer;
-    [root insertSublayer:avlayer atIndex:0];
+    make_layer();
   });
 }
 
@@ -274,19 +293,29 @@ void vf_presenter_prepare(void) {
 void vf_presenter_release(void) {
   on_main_sync(^{
     @autoreleasepool {
-      if (renderer) [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
-      [avlayer removeFromSuperlayer];
-      avlayer.controlTimebase = nil;
-      avlayer = nil;
-      renderer = nil;
-      if (timebase) CFRelease(timebase);
-      timebase = NULL;
-      if (fmt) CFRelease(fmt);
-      fmt = NULL;
+      drop_layer();
+      atomic_store(&m_base_total, 0);
+      atomic_store(&m_base_dropped, 0);
+      atomic_store(&m_base_optimized, 0);
       atomic_store(&m_total, -1);
       atomic_store(&m_dropped, -1);
       atomic_store(&m_optimized, -1);
       atomic_store(&m_metrics_at, 0);
+      [CATransaction flush];
+    }
+  });
+}
+
+// Replace a wedged layer with a new one (its clock stopped at 0; the caller sets it again). The frame counters go on
+// from the old layer's last reading. Call only from the thread that enqueues frames.
+void vf_presenter_replace(void) {
+  on_main_sync(^{
+    @autoreleasepool {
+      atomic_store(&m_base_total, MAX(0, atomic_load(&m_total)));
+      atomic_store(&m_base_dropped, MAX(0, atomic_load(&m_dropped)));
+      atomic_store(&m_base_optimized, MAX(0, atomic_load(&m_optimized)));
+      drop_layer();
+      make_layer();
       [CATransaction flush];
     }
   });
