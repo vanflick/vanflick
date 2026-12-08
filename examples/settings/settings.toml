@@ -25,6 +25,11 @@ update = "nightly"
 args = []
 timeout_secs = 90
 
+[network]
+# The proxy for every connection: "system" (default: the Mac's network settings, including a PAC file), "env" (the
+# HTTPS_PROXY family of the environment the app was started with), "none", or a proxy URL (docs/network.md).
+proxy = "system"
+
 [signin]
 # Off by default. YouTube may restrict accounts used this way (see the README). The cookie lives in the macOS
 # Keychain (`vanflick signin set`), never in this folder.

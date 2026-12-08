@@ -23,6 +23,7 @@ pub struct Settings {
     pub window: Window,
     pub extractor: Extractor,
     pub signin: Signin,
+    pub network: Network,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +71,21 @@ pub struct Signin {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    /// The proxy for every connection (search, the extractor, its updates, the video streams): "system" (macOS's network
+    /// settings, including a PAC file), "env" (the HTTPS_PROXY family of the environment the app was started with),
+    /// "none", or a proxy URL (http://, socks5://, ...). net.rs, docs/network.md.
+    pub proxy: String,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self { proxy: "system".into() }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -77,6 +93,7 @@ impl Default for Settings {
             window: Window::default(),
             extractor: Extractor::default(),
             signin: Signin { enabled: false },
+            network: Network::default(),
         }
     }
 }
@@ -206,6 +223,7 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
         .try_into()
         .map_err(|e: toml::de::Error| format!("settings: {e}"))?;
     crate::ytdlp::channel(&settings.extractor.update).map_err(|e| format!("settings: {e}"))?;
+    crate::net::Mode::parse(&settings.network.proxy).map_err(|e| format!("settings: {e}"))?;
     Ok(Loaded { settings, origin, files })
 }
 
@@ -372,6 +390,16 @@ mod tests {
         assert_eq!(load(&d).unwrap().settings.extractor.update, "stable");
         std::fs::write(d.join("settings.toml"), "[extractor]\nupdate = \"weekly\"\n").unwrap();
         assert!(load(&d).err().is_some_and(|e| e.contains("extractor.update")));
+    }
+
+    #[test]
+    fn network_proxy_is_checked() {
+        let d = tmpdir("proxy");
+        assert_eq!(load(&d).unwrap().settings.network.proxy, "system");
+        std::fs::write(d.join("settings.toml"), "[network]\nproxy = \"env\"\n").unwrap();
+        assert_eq!(load(&d).unwrap().settings.network.proxy, "env");
+        std::fs::write(d.join("settings.toml"), "[network]\nproxy = \"127.0.0.1:8080\"\n").unwrap();
+        assert!(load(&d).err().is_some_and(|e| e.contains("network.proxy")));
     }
 
     #[test]

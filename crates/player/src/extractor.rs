@@ -255,6 +255,9 @@ impl YtDlp<'_> {
         let exe = real.as_ref().unwrap_or(&found.path);
         let mut cmd = Command::new(exe);
         cmd.env("PATH", &tools.child_path); // so yt-dlp finds Deno (locate.rs)
+        // Its connections all go to YouTube (the stream addresses it returns are fetched by the player, not here).
+        let (route, proxy_args) = crate::net::ytdlp_args(crate::net::STATUS_URL);
+        crate::net::other_program(&mut cmd).args(&proxy_args);
         let pair = match cookies {
             Some(_) => Some(UnixStream::pair().map_err(|e| format!("socket pair: {e}"))?),
             None => None,
@@ -342,6 +345,9 @@ impl YtDlp<'_> {
         }
         if !status.success() {
             let tail: String = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no message").to_string();
+            if let Some(m) = crate::net::explain(&route, &tail) {
+                return Err(format!("the extractor could not reach YouTube: {m}"));
+            }
             return Err(format!("the extractor failed ({status}): {tail}"));
         }
         let json: Value = serde_json::from_slice(&out).map_err(|e| format!("extractor output is not JSON: {e}"))?;

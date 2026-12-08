@@ -332,6 +332,27 @@ impl Session {
                 });
         }
 
+        // Every HTTP source gets the route to its own address from net.rs, so no proxy variable and no other resolver
+        // decides (net::init made GLib's default resolver the direct one). Called on a streaming thread.
+        pipeline.connect("source-setup", false, |vals| {
+            let src = vals.get(1)?.get::<gst::Element>().ok()?;
+            let is_text = |name: &str| src.find_property(name).is_some_and(|p| p.value_type() == String::static_type());
+            if is_text("proxy") && is_text("location") {
+                let location = src
+                    .property_value("location")
+                    .get::<Option<String>>()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Some(p) = crate::net::route(&location).proxy {
+                    src.set_property("proxy", p);
+                }
+            }
+            None
+        });
+        // For the error text: the streams come from one kind of host, so one route says whether a proxy was in the way.
+        let stream_route = crate::net::route(&r.video_url);
+
         let state = Arc::new(Mutex::new((State::Loading, None)));
         let playing = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
@@ -540,7 +561,9 @@ impl Session {
                                     "playback failed: {err} (from {src}; {debug}){}",
                                     refused.map_or(String::new(), |(_, n)| format!(" after {n} retries"))
                                 ));
-                                *st = (State::Error, Some(err.to_string()));
+                                let text = crate::net::explain(&stream_route, &format!("{err}; {debug}"))
+                                    .map_or_else(|| err.to_string(), |m| format!("the stream could not be fetched: {m}"));
+                                *st = (State::Error, Some(text));
                                 // The window would otherwise stay black with nothing said.
                                 crate::player::message("This video could not be played.");
                             }

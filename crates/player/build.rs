@@ -20,11 +20,13 @@ fn main() {
     println!("cargo:rerun-if-changed=../../brand.toml");
     println!("cargo:rerun-if-changed=src/presenter.m");
     println!("cargo:rerun-if-changed=src/keychain.m");
+    println!("cargo:rerun-if-changed=src/proxy.m");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let mut b = cc::Build::new();
         b.file("src/presenter.m")
             .file("src/keychain.m")
+            .file("src/proxy.m")
             .flag("-fobjc-arc")
             .flag("-Wno-unused-parameter");
         // Keep build-machine paths out of the binary (the artifact PII screen checks this).
@@ -42,6 +44,7 @@ fn main() {
             "IOKit",
             "CoreAudio",
             "Security",
+            "CFNetwork",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }

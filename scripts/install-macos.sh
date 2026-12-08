@@ -2,8 +2,9 @@
 # Install the app built by scripts/bundle.sh for the current user:
 #   1. copy it to ~/Applications (replacing an older copy; quits a running one first),
 #   2. link the command into ~/.local/bin, so the command line and the app are the same binary,
-#   3. add it to the Dock once, at the end, keeping every existing Dock item and its order (--no-dock skips this).
-# Usage: scripts/install-macos.sh [--no-dock]
+#   3. add it to the Dock once, at the end, keeping every existing Dock item and its order (--no-dock skips this),
+#   4. start it again when a copy was running (or with --launch), always with a clean environment (launch-macos.sh).
+# Usage: scripts/install-macos.sh [--no-dock] [--launch]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -16,13 +17,22 @@ dest_dir="$HOME/Applications"
 dest="$dest_dir/$name.app"
 bin_dir="$HOME/.local/bin"
 add_dock=1
-[ "${1:-}" = "--no-dock" ] && add_dock=0
+launch=0
+for a in "$@"; do
+  case "$a" in
+    --no-dock) add_dock=0 ;;
+    --launch) launch=1 ;;
+    *) echo "install: unknown option $a" >&2; exit 2 ;;
+  esac
+done
 
 [ -d "$src" ] || { echo "install: build the app first: scripts/bundle.sh" >&2; exit 1; }
 
 # A running copy holds the old binary; ask it to quit through its own socket.
 if [ -x "$dest/Contents/MacOS/$command" ]; then
-  "$dest/Contents/MacOS/$command" quit >/dev/null 2>&1 || true
+  if "$dest/Contents/MacOS/$command" quit >/dev/null 2>&1; then
+    launch=1
+  fi
   sleep 1
 fi
 mkdir -p "$dest_dir" "$bin_dir"
@@ -45,4 +55,8 @@ if [ "$add_dock" = 1 ]; then
     killall Dock
     echo "added to the end of the Dock"
   fi
+fi
+
+if [ "$launch" = 1 ]; then
+  scripts/launch-macos.sh "$dest"
 fi

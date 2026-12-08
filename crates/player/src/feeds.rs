@@ -39,16 +39,28 @@ pub fn fetch(url: &str, timeout_s: u64) -> Result<String, String> {
     if !url.starts_with("https://www.youtube.com/") {
         return Err(format!("not a YouTube address: {url}"));
     }
-    let out = Command::new("/usr/bin/curl")
+    let (route, proxy_args) = crate::net::curl_args(url);
+    let out = crate::net::other_program(&mut Command::new("/usr/bin/curl"))
+        .args(&proxy_args)
         .args(["-fsSL", "--proto", "=https", "--max-filesize", "8000000", "--max-time"])
         .arg(timeout_s.to_string())
         .arg("--")
         .arg(url)
         .stdin(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("could not start curl: {e}"))?;
     if !out.status.success() {
-        return Err(format!("could not fetch {url} ({})", out.status));
+        let err = String::from_utf8_lossy(&out.stderr);
+        let why = err.trim().strip_prefix("curl: ").unwrap_or(err.trim());
+        if let Some(m) = crate::net::explain(&route, why) {
+            return Err(format!("could not fetch {url}: {m}"));
+        }
+        return Err(format!(
+            "could not fetch {url} ({}{}{why})",
+            out.status,
+            if why.is_empty() { "" } else { ": " }
+        ));
     }
     String::from_utf8(out.stdout).map_err(|_| "the page is not text".into())
 }
