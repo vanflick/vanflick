@@ -10,6 +10,7 @@ mod ffi;
 mod link;
 mod locate;
 mod mcp;
+mod options;
 mod player;
 mod recovery;
 mod rpc;
@@ -192,7 +193,11 @@ fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
         };
         let state = s.get("state").and_then(Value::as_str).unwrap_or("");
         let frames = s.pointer("/frames/enqueued").and_then(Value::as_i64).unwrap_or(0);
-        if (state == "playing" && frames > 0) || state == "error" || state == "ended" || t0.elapsed() > Duration::from_secs(180) {
+        // Audio only has no frames: the sound reaching the sink is enough.
+        let sound = s.pointer("/options/audio_only").and_then(Value::as_bool) == Some(true)
+            && s.pointer("/audio/buffers").and_then(Value::as_i64).unwrap_or(0) > 0;
+        if (state == "playing" && (frames > 0 || sound)) || state == "error" || state == "ended" || t0.elapsed() > Duration::from_secs(180)
+        {
             out(&s);
             return if state == "error" { ExitCode::from(1) } else { ExitCode::SUCCESS };
         }
@@ -422,6 +427,56 @@ fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
     client(g, "volume", params)
 }
 
+/// options [--quality auto|2160|...|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off]
+/// [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]
+/// With no option, prints the current ones (status.options).
+fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let mut params = json!({});
+    if take_flag(&mut args, "--reset") {
+        params["reset"] = json!(true);
+    }
+    if take_flag(&mut args, "--mute") {
+        params["mute"] = json!(true);
+    }
+    if take_flag(&mut args, "--unmute") {
+        params["mute"] = json!(false);
+    }
+    for (flag, key) in [
+        ("--quality", "quality"),
+        ("--fps", "fps"),
+        ("--codec", "codec"),
+        ("--buffer", "buffer"),
+    ] {
+        if let Some(v) = take_opt(&mut args, flag) {
+            params[key] = json!(v);
+        }
+    }
+    for (flag, key) in [("--audio-only", "audio_only"), ("--hw-decode", "hw_decode")] {
+        if let Some(v) = take_opt(&mut args, flag) {
+            params[key] = match v.as_str() {
+                "on" | "true" | "yes" => json!(true),
+                "off" | "false" | "no" => json!(false),
+                _ => return fail(2, format!("{flag} takes on or off, not {v}")),
+            };
+        }
+    }
+    for (flag, key) in [("--speed", "speed"), ("--volume", "volume")] {
+        if let Some(v) = take_opt(&mut args, flag) {
+            match v.parse::<f64>() {
+                Ok(n) => params[key] = json!(n),
+                Err(_) => return fail(2, format!("{flag} takes a number, not {v}")),
+            }
+        }
+    }
+    if !args.is_empty() {
+        return usage();
+    }
+    if let Err(e) = ensure_app(g) {
+        return fail(1, e);
+    }
+    client(g, "options", params)
+}
+
 fn load_settings(g: &Global) -> Result<settings::Loaded, String> {
     settings::load(&g.config_dir)
 }
@@ -470,6 +525,7 @@ fn main() -> ExitCode {
         "signin" => signin_cmd(&g, args),
         "yt-dlp" => ytdlp_cmd(&g, args),
         "volume" => volume(&g, args),
+        "options" => options_cmd(&g, args),
         "schema" => {
             out(&rpc::schema());
             ExitCode::SUCCESS
@@ -489,6 +545,7 @@ fn main() -> ExitCode {
                 url,
                 codecs: &codecs,
                 max_height: l.settings.player.max_height,
+                max_fps: None,
                 cookies: cookie.as_ref().map(|c| c.as_str()),
             }) {
                 Ok(r) => {

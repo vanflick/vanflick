@@ -16,13 +16,24 @@ Status has `audio` while a video is loaded, and the player writes one line to `p
 
 | Field               | What                                                                                                                                                                  |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sink`, `device`    | The audio sink element (`osxaudiosink`) and the Core Audio device it opened (the system's default output unless set)                                                  |
+| `sink`, `device`    | The audio sink element (`osxaudiosink`) and the Core Audio device it opened (the system's default output)                                                             |
+| `device_name`       | That device's name, as Sound settings shows it                                                                                                                        |
 | `format`, `buffers` | The sample format it receives and the buffers it has taken                                                                                                            |
 | `level_db`          | Peak level of the last full second, dBFS, measured on the sink's input, after the volume and mute (null: digital silence, which is what muted gives)                  |
 | `volume`, `muted`   | The pipeline's volume and mute                                                                                                                                        |
 | `silent`            | After 5 s of playback: `muted`, `volume is 0`, `no audio stream`, `no audio buffers reach the sink` or `no signal in the audio` (no second above -60 dBFS), else null |
 
 A refused or missing audio stream shows as `no audio stream` or `no audio buffers reach the sink`; a stream of zeros as `no signal in the audio`.
+
+## Following the system's default output
+
+VanFlick plays on the output macOS has selected (Sound settings, or the menu bar's sound menu), never on a device of its own choosing, and follows it when it changes: headphones plugged in or out, AirPods connecting, a USB device. Before 2026-12-08 the audio sink kept the device it opened at the start of a video, so a change during playback left the sound on the old device.
+
+The player listens for Core Audio's default-output change (`kAudioHardwarePropertyDefaultOutputDevice`). When it changes, a new `osxaudiosink` opens the new device while the old one still plays; then, between two buffers, the new sink takes the old one's place inside the audio bin, and the pipeline picks the new sink's clock (the clock-lost path the player already had). The position keeps going and the picture does not restart. When the sink cannot be swapped (paused, or the old device does not let go within a second), the stream restarts at its position on the new device instead.
+
+`status.audio` counts the changes in `output_changes` and describes the last one in `last_output_change`: `from`, `to`, `name`, `how` (`moved` or `restarted`), `open_ms` (opening the new device while the old one still played) and `gap_ms` (from the swap until the new device took its first buffer). Each change is also a line in `player.log`. The Playback menu shows the device as "Output: System default (name)", and Stats names it.
+
+`moon run measure:output` tests it on the local fixture: it switches the system's default output with Core Audio's own API (to a silent virtual device such as BlackHole when there is one) and back, and selects the original device again at the end, also on failure. On 2026-12-08 (MacBook Pro, Apple M3 Max, macOS 26.7.3), from Bluetooth headphones to BlackHole and back, both moves were `moved` with the position still advancing: the new device took its first buffer 191 ms and 49 ms after the swap (opening it took place before, while the old one played).
 
 ## Test
 

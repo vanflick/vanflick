@@ -7,15 +7,21 @@
 //! in place: its plugins, type system and caches stay for the life of a process, and the memory a video leaves behind is
 //! too fragmented for malloc to return. So the app itself never loads GStreamer and stays at its idle footprint between
 //! videos (docs/memory.md).
+//!
+//! The video window is the app's too: the player renders into a Core Animation context that the app's window hosts
+//! (presenter.m), so the menu bar, the Playback menu and the video's context menu belong to the app, a regular app.
+//! The player says what to show as JSON lines on its standard output (read by `read_player_events`).
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::feeds::{self, FeedVideo};
+use crate::options::Prefs;
 use crate::settings::Settings;
 use crate::{brand, ffi, link, locate, player, rpc, ytsearch};
 use serde_json::{Value, json};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 struct Player {
@@ -23,14 +29,16 @@ struct Player {
     /// Held open for the player's life: when the app goes away, the player sees end of input and exits.
     _stdin: ChildStdin,
     socket: PathBuf,
+    /// The app's window shows this player's picture (else the player has a window of its own, the fallback).
+    hosted: Arc<AtomicBool>,
 }
 
 struct Ctl {
     player: Option<Player>,
     /// Why the last player ended, when it did not end because it was asked to.
     error: Option<String>,
-    volume: f64,
-    mute: bool,
+    /// The playback options (options.rs): volume, mute, quality and the rest, remembered in the state file.
+    prefs: Prefs,
     socket: PathBuf,
     config_dir: PathBuf,
     /// Streams resolved earlier in this session, by link and codec, kept until YouTube's addresses expire, so playing
@@ -68,7 +76,7 @@ fn status_of(c: &Ctl) -> Value {
     let idle = || {
         json!({
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
-            "video_id": null, "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
+            "video_id": null, "position_s": null, "duration_s": null, "volume": c.prefs.volume, "muted": c.prefs.mute,
             "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null,
             "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
@@ -85,7 +93,14 @@ fn status_of(c: &Ctl) -> Value {
     if let Some(p) = &c.player {
         v["player_pid"] = json!(p.child.id());
         memory["player"] = v.get("memory").cloned().unwrap_or(Value::Null);
+        if p.hosted.load(Relaxed) {
+            // The window is the app's: its number and visibility come from here.
+            v["window_id"] = json!(ffi::video_window_id());
+            v["window_on_screen"] = json!(ffi::video_view().3);
+        }
     }
+    v["options"] = c.prefs.to_json();
+    v.as_object_mut().map(|o| o.remove("hosted"));
     v["memory"] = memory;
     let tools = locate::tools(&c.settings.extractor);
     v["located"] = tools.to_json();
@@ -132,6 +147,7 @@ fn stop_locked(c: &mut Ctl) {
     while t0.elapsed() < Duration::from_secs(3) {
         if p.child.try_wait().ok().flatten().is_some() {
             let _ = std::fs::remove_file(&p.socket);
+            ffi::video_hide();
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -139,6 +155,73 @@ fn stop_locked(c: &mut Ctl) {
     let _ = p.child.kill();
     let _ = p.child.wait();
     let _ = std::fs::remove_file(&p.socket);
+    ffi::video_hide();
+}
+
+/// Counts players started, so the end of an old player's events never hides a newer player's video.
+static PLAYER_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// The player's events (JSON lines on its standard output): show the video in the app's window, or a message over it.
+/// When the player exits, its window goes away.
+fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>) {
+    for line in std::io::BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        match v.get("event").and_then(Value::as_str) {
+            Some("show") => {
+                let ctx = v.get("context").and_then(Value::as_u64).unwrap_or(0) as u32;
+                if ctx == 0 {
+                    continue;
+                }
+                hosted.store(true, Relaxed);
+                ffi::video_show(ctx, v.get("title").and_then(Value::as_str).unwrap_or(""));
+                wake_view();
+                std::thread::spawn(push_menu_state);
+            }
+            Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
+            _ => {
+                if let Some(e) = v.get("error").and_then(Value::as_str) {
+                    log(&format!("player: {e}"));
+                }
+            }
+        }
+    }
+    if PLAYER_GEN.load(Relaxed) == generation {
+        ffi::video_hide();
+        std::thread::spawn(push_menu_state);
+    }
+}
+
+/// The video view changed (size, scale, on screen): the view thread tells the player, newest state only.
+static VIEW: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn wake_view() {
+    *VIEW.0.lock().unwrap() = true;
+    VIEW.1.notify_one();
+}
+
+fn view_sender() {
+    loop {
+        {
+            let mut dirty = VIEW.0.lock().unwrap();
+            while !*dirty {
+                dirty = VIEW.1.wait(dirty).unwrap();
+            }
+            *dirty = false;
+        }
+        let socket = {
+            let c = ctl().lock().unwrap();
+            c.player.as_ref().filter(|p| p.hosted.load(Relaxed)).map(|p| p.socket.clone())
+        };
+        let Some(socket) = socket else { continue };
+        let (w, h, scale, on) = ffi::video_view();
+        let _ = rpc::call(
+            &socket,
+            "view",
+            json!({"width": w, "height": h, "scale": scale, "on_screen": on}),
+            Duration::from_secs(2),
+        );
+    }
 }
 
 /// Start a player process on a private socket next to the app's and wait until it answers.
@@ -159,13 +242,22 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
     }
     let mut child = cmd
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start the player: {e}"))?;
     let stdin = child.stdin.take().ok_or("no pipe to the player")?;
+    let stdout = child.stdout.take().ok_or("no pipe from the player")?;
+    let hosted = Arc::new(AtomicBool::new(false));
+    let generation = PLAYER_GEN.fetch_add(1, Relaxed) + 1;
+    {
+        let hosted = hosted.clone();
+        std::thread::spawn(move || read_player_events(stdout, generation, hosted));
+    }
     let mut p = Player {
         child,
         _stdin: stdin,
         socket,
+        hosted,
     };
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(15) {
@@ -189,14 +281,15 @@ fn play(params: &Value) -> Result<Value, String> {
     if !["auto", "vp9", "h264", "av1"].contains(&codec) {
         return Err(format!("unknown codec {codec}"));
     }
+    // The cache keeps every stream the extractor listed, so one entry per link serves every codec and quality.
     let key = match &source {
-        link::Source::YouTube(u) => Some(format!("{u} {codec}")),
+        link::Source::YouTube(u) => Some(u.to_string()),
         link::Source::Direct { .. } => None,
     };
     let mut c = ctl().lock().unwrap();
     // `mute` mutes this video only. The app's own mute changes only with the volume method (or the settings at start):
     // a muted test play once left every later video silent, clicked results included.
-    let mute = play_mute(params, c.mute);
+    let mute = play_mute(params, c.prefs.mute);
     c.error = None;
     if let Some(cancel) = c.search_cancel.take() {
         cancel.store(true, Relaxed); // a search still running stops now
@@ -212,6 +305,7 @@ fn play(params: &Value) -> Result<Value, String> {
     remember_locked(&mut c); // the video being replaced
     let mut fwd = params.clone();
     fwd["mute"] = json!(mute);
+    fwd["options"] = c.prefs.to_json();
     let now = now_unix();
     if let Some(k) = &key
         && let Some((_, r, _)) = c.resolved_cache.iter().find(|(ck, _, e)| ck == k && *e > now + 600)
@@ -220,10 +314,240 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     c.loaded_key = key;
     let p = c.player.as_ref().expect("player started");
-    player_call(p, "volume", json!({"volume": c.volume, "mute": mute}))?;
+    player_call(p, "volume", json!({"volume": c.prefs.volume, "mute": mute}))?;
     player_call(p, "play", fwd)?;
     ffi::window_hide(); // the hint, if it was showing
-    Ok(status_of(&c))
+    let v = status_of(&c);
+    drop(c);
+    std::thread::spawn(push_menu_state);
+    Ok(v)
+}
+
+/// Change playback options (options.rs), remember them in the state file, and apply them to the loaded video:
+/// volume and mute in place, the others by picking the streams again and restarting at the current position.
+fn set_options(params: &Value) -> Result<Value, String> {
+    let mut p = params.clone();
+    let reset = p
+        .as_object_mut()
+        .and_then(|o| o.remove("reset"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut c = ctl().lock().unwrap();
+    let changed = if reset {
+        let base = Prefs::from_settings(&c.settings).to_json();
+        c.prefs.apply(&base)?
+    } else {
+        c.prefs.apply(&p)?
+    };
+    let saved = c.prefs.save(&crate::options::state_path());
+    if let Err(e) = &saved {
+        log(&format!("could not save the playback options: {e}"));
+    }
+    let mut applied = json!({});
+    // Back to hardware decoding: a new player process, because the software decoder's memory (about 190 MB at 1080p)
+    // stays in the old one until it exits (docs/playback-options.md).
+    if changed.contains(&"hw_decode") && c.prefs.hw_decode && c.player.is_some() {
+        let st = status_of(&c);
+        if let Some(url) = st.get("url").and_then(Value::as_str).map(str::to_string) {
+            let at = st.get("position_s").and_then(Value::as_f64).unwrap_or(0.0);
+            let muted = st.get("muted").and_then(Value::as_bool).unwrap_or(c.prefs.mute);
+            stop_locked(&mut c);
+            drop(c);
+            play(&json!({"url": url, "start_s": at, "mute": muted}))?;
+            c = ctl().lock().unwrap();
+            for k in &changed {
+                applied[*k] = json!("now");
+            }
+        }
+    }
+    if !changed.is_empty() && applied.as_object().is_some_and(|o| o.is_empty()) {
+        match &c.player {
+            Some(pl) => {
+                let r = player_call(pl, "options", json!({"options": c.prefs.to_json()}))?;
+                applied = r.get("applied").cloned().unwrap_or(json!({}));
+            }
+            None => {
+                for k in &changed {
+                    applied[*k] = json!("next video");
+                }
+            }
+        }
+    }
+    let mut v = status_of(&c);
+    v["changed"] = json!(changed);
+    v["applied"] = applied;
+    v["saved"] = json!(saved.is_ok());
+    drop(c);
+    std::thread::spawn(push_menu_state);
+    Ok(v)
+}
+
+/// A command from the Playback menu or the video's context menu (presenter.m).
+fn menu_command(cmd: &str) {
+    match cmd {
+        "menu:open" => {
+            if !MENU_OPEN.swap(true, Relaxed) {
+                std::thread::spawn(|| {
+                    // Stats stay current while a menu is open; nothing runs while they are closed.
+                    while MENU_OPEN.load(Relaxed) {
+                        push_menu_state();
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                });
+            }
+        }
+        "menu:close" => MENU_OPEN.store(false, Relaxed),
+        _ => {
+            let current = ctl().lock().unwrap().prefs.to_json();
+            if let Some((method, params)) = parse_command(cmd, &current) {
+                if let Err((_, e)) = handle(&method, &params) {
+                    log(&format!("{cmd}: {e}"));
+                }
+                push_menu_state();
+            }
+        }
+    }
+}
+
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// A menu command as a control method: "toggle", "seek:-10" (by seconds), "set:<option>=<value>" ("toggle" flips a
+/// true/false option; numbers stay numbers).
+fn parse_command(cmd: &str, current: &Value) -> Option<(String, Value)> {
+    if cmd == "toggle" {
+        return Some(("toggle".into(), json!({})));
+    }
+    if let Some(d) = cmd.strip_prefix("seek:") {
+        return Some(("seek".into(), json!({"delta_s": d.parse::<f64>().ok()?})));
+    }
+    let (key, val) = cmd.strip_prefix("set:")?.split_once('=')?;
+    let v = match val {
+        "toggle" => json!(!current.get(key)?.as_bool()?),
+        _ if matches!(key, "volume" | "speed") => json!(val.parse::<f64>().ok()?),
+        _ => json!(val),
+    };
+    Some(("options".into(), json!({ key: v })))
+}
+
+extern "C" fn on_menu_command(cmd: *const std::ffi::c_char) {
+    if cmd.is_null() {
+        return;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(cmd) }.to_string_lossy().into_owned();
+    std::thread::spawn(move || menu_command(&s));
+}
+
+/// Which codecs this Mac decodes in hardware (asked once; VideoToolbox answers without loading a decoder).
+fn hw_codecs() -> &'static [(String, bool)] {
+    static HW: OnceLock<Vec<(String, bool)>> = OnceLock::new();
+    HW.get_or_init(|| {
+        ["av1", "vp9", "h264"]
+            .iter()
+            .map(|c| (c.to_string(), player::hw_supported(c)))
+            .collect()
+    })
+}
+
+/// Send the menus their state: the options, titles that depend on this Mac, and the Stats lines.
+fn push_menu_state() {
+    let c = ctl().lock().unwrap();
+    let st = c.player.as_ref().map(|_| status_of(&c));
+    let state = menu_state(&c.prefs, &c.settings, st.as_ref(), hw_codecs());
+    drop(c);
+    ffi::menu_state(&state.to_string());
+}
+
+/// The menus' state (presenter.m `vf_menu_state`): {"loaded", "options", "titles": {command: title}, "stats": [lines]}.
+fn menu_state(prefs: &Prefs, settings: &Settings, status: Option<&Value>, hw: &[(String, bool)]) -> Value {
+    let hw_of = |c: &str| hw.iter().any(|(n, h)| n == c && *h);
+    let auto = crate::player::codec_order_with(settings, None, &hw_of)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let name = |c: &str| match c {
+        "av1" => "AV1",
+        "vp9" => "VP9",
+        "h264" => "H.264",
+        _ => "",
+    };
+    // Measured (docs/memory.md): with hardware decoding VP9 takes the least memory, then H.264; AV1 costs
+    // about 70 MB more. Software decoding costs CPU instead (docs/playback-options.md).
+    let codec_title = |c: &str| match (c, hw_of(c)) {
+        ("vp9", true) => "VP9 (hardware, lightest)".to_string(),
+        ("av1", true) => "AV1 (hardware, more memory)".to_string(),
+        (c, true) => format!("{} (hardware)", name(c)),
+        (c, false) => format!("{} (software, more CPU)", name(c)),
+    };
+    let device = status.and_then(|s| s.pointer("/audio/device_name")).and_then(Value::as_str);
+    let mut titles = json!({
+        "set:quality=auto": format!("Auto (up to {}p)", settings.player.max_height),
+        "set:fps=auto": "Auto (up to 60 fps)",
+        "set:codec=auto": format!("Auto ({} on this Mac)", name(&auto)),
+        "info:output": match device {
+            Some(d) => format!("Output: System default ({d})"),
+            None => "Output: System default".to_string(),
+        },
+    });
+    for c in ["av1", "vp9", "h264"] {
+        titles[format!("set:codec={c}")] = json!(codec_title(c));
+    }
+    json!({
+        "loaded": status.is_some(),
+        "options": prefs.to_json(),
+        "titles": titles,
+        "stats": status.map(stats_lines),
+    })
+}
+
+/// The Stats lines: what status already knows, in words.
+fn stats_lines(s: &Value) -> Vec<String> {
+    let num = |p: &str| s.pointer(p).and_then(Value::as_f64);
+    let text = |p: &str| s.pointer(p).and_then(Value::as_str);
+    let mut l = vec![];
+    let state = text("/state").unwrap_or("idle");
+    match (num("/position_s"), num("/duration_s")) {
+        (Some(p), Some(d)) => l.push(format!("{state}: {} of {}", clock(p), clock(d))),
+        (Some(p), None) => l.push(format!("{state}: {}", clock(p))),
+        _ => l.push(state.to_string()),
+    }
+    if s.pointer("/options/audio_only").and_then(Value::as_bool) == Some(true) {
+        l.push("Video: off (audio only)".into());
+    } else if let (Some(w), Some(h)) = (num("/stream/width"), num("/stream/height")) {
+        let fps = num("/stream/fps").map(|f| format!(", {f:.0} fps")).unwrap_or_default();
+        l.push(format!("Video: {w:.0}×{h:.0}{fps}, {}", text("/stream/vcodec").unwrap_or("?")));
+    }
+    if let Some(d) = s.get("decoders").and_then(Value::as_array).filter(|d| !d.is_empty()) {
+        let names: Vec<&str> = d.iter().filter_map(Value::as_str).collect();
+        let kind = if s.get("hardware_decoder").and_then(Value::as_bool) == Some(true) {
+            "hardware"
+        } else {
+            "software"
+        };
+        l.push(format!("Decoder: {} ({kind})", names.join(", ")));
+    }
+    if let (Some(shown), Some(dropped)) = (num("/frames/displayed"), num("/frames/dropped")) {
+        l.push(format!("Frames: {shown:.0} shown, {dropped:.0} dropped"));
+    }
+    let app = num("/memory/footprint_mb");
+    let pl = num("/memory/player/footprint_mb");
+    if let Some(a) = app {
+        l.push(match pl {
+            Some(p) => format!("Memory: app {a:.1} MB, player {p:.1} MB"),
+            None => format!("Memory: app {a:.1} MB"),
+        });
+    }
+    let level = match (num("/audio/level_db"), text("/audio/silent")) {
+        (_, Some(why)) => format!("silent ({why})"),
+        (Some(db), None) => format!("{db:.1} dB"),
+        (None, None) => "no level yet".into(),
+    };
+    match text("/audio/device_name") {
+        Some(d) => l.push(format!("Sound: {level} on {d}")),
+        None => l.push(format!("Sound: {level}")),
+    }
+    let speed = num("/options/speed").unwrap_or(1.0);
+    l.push(format!("Speed {speed}×, buffer {}", text("/options/buffer").unwrap_or("normal")));
+    l
 }
 
 /// Whether a video starts muted: its play request's `mute` when given, else the app's mute.
@@ -745,7 +1069,8 @@ fn forward(method: &str, params: &Value) -> Result<Value, String> {
     Ok(status_of(&c))
 }
 
-fn quit() {
+fn quit(why: &str) {
+    log(&format!("quitting: {why}"));
     {
         let mut c = ctl().lock().unwrap();
         stop_locked(&mut c);
@@ -773,28 +1098,38 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "volume" => {
             let mut c = ctl().lock().unwrap();
             if let Some(v) = params.get("volume").and_then(Value::as_f64) {
-                c.volume = v.clamp(0.0, 1.0);
+                c.prefs.volume = v.clamp(0.0, 1.0);
             }
             if let Some(m) = params.get("mute").and_then(Value::as_bool) {
-                c.mute = m;
+                c.prefs.mute = m;
+            }
+            if let Err(e) = c.prefs.save(&crate::options::state_path()) {
+                log(&format!("could not save the playback options: {e}"));
             }
             if let Some(p) = &c.player {
                 player_call(p, "volume", params.clone()).map_err(fail)?;
             }
-            Ok(status_of(&c))
+            let v = status_of(&c);
+            drop(c);
+            std::thread::spawn(push_menu_state);
+            Ok(v)
         }
+        "options" => set_options(params).map_err(fail),
         "stop" => {
             let mut c = ctl().lock().unwrap();
             stop_locked(&mut c);
             c.error = None;
-            Ok(status_of(&c))
+            let v = status_of(&c);
+            drop(c);
+            std::thread::spawn(push_menu_state);
+            Ok(v)
         }
         "status" => Ok(status_of(&ctl().lock().unwrap())),
         "schema" => Ok(rpc::schema()),
         "quit" => {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(100)); // let the answer go out first
-                quit();
+                quit("asked to (quit)");
             });
             Ok(json!({"quitting": true}))
         }
@@ -817,7 +1152,7 @@ fn watch_player() {
             Some(0) => {}
             Some(player::EXIT_QUIT) => {
                 drop(c);
-                quit();
+                quit("Q in the player's window");
                 return;
             }
             _ => c.error = Some(format!("the player process ended unexpectedly ({status})")),
@@ -847,6 +1182,7 @@ fn clipboard_action() {
         None => {
             let c = ctl().lock().unwrap();
             match &c.player {
+                Some(p) if p.hosted.load(Relaxed) => ffi::video_front(),
                 Some(p) => {
                     ffi::yield_activation(p.child.id());
                     let _ = player_call(p, "show", json!({}));
@@ -869,8 +1205,22 @@ fn clipboard_action() {
 }
 
 extern "C" fn on_window_event(event: i32, value: f64) {
+    if event == ffi::EV_VIDEO_VIEW {
+        wake_view(); // frequent while resizing: no thread per event
+        return;
+    }
     std::thread::spawn(move || match event {
-        ffi::EV_QUIT => quit(),
+        ffi::EV_QUIT => quit("Quit in the menu or the Dock, or Q in the window"),
+        // The video window's own keys and close button (the menus send the same through menu_command).
+        ffi::EV_VIDEO_CLOSE => {
+            let _ = handle("stop", &json!({}));
+        }
+        ffi::EV_TOGGLE => {
+            let _ = handle("toggle", &json!({}));
+        }
+        ffi::EV_SEEK_BY => {
+            let _ = handle("seek", &json!({"delta_s": value}));
+        }
         ffi::EV_SEARCH => {
             if let Some(q) = ffi::library_query() {
                 let _ = handle("search", &json!({"query": q, "show": true}));
@@ -983,12 +1333,11 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let _ = LAUNCH.set((bundled, dock_launch));
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
     let extractor_settings = settings.extractor.clone();
-    let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
+    let prefs = Prefs::load(&crate::options::state_path(), Prefs::from_settings(&settings));
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
         error: None,
-        volume,
-        mute,
+        prefs,
         socket: sock.clone(),
         config_dir,
         resolved_cache: Vec::new(),
@@ -1002,6 +1351,8 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
+    ffi::set_command_handler(on_menu_command);
+    std::thread::spawn(view_sender);
     let es = extractor_settings.clone();
     // The socket thread finds the extractor first (off the main thread, and without a thread of its own); requests wait
     // in the socket's queue meanwhile.
@@ -1022,6 +1373,44 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_commands_become_control_methods() {
+        let cur = Prefs::from_settings(&Settings::default()).to_json();
+        let p = |c: &str| parse_command(c, &cur);
+        assert_eq!(p("toggle"), Some(("toggle".into(), json!({}))));
+        assert_eq!(p("seek:-10"), Some(("seek".into(), json!({"delta_s": -10.0}))));
+        assert_eq!(p("set:quality=720"), Some(("options".into(), json!({"quality": "720"}))));
+        assert_eq!(p("set:speed=1.5"), Some(("options".into(), json!({"speed": 1.5}))));
+        assert_eq!(p("set:audio_only=toggle"), Some(("options".into(), json!({"audio_only": true}))));
+        assert_eq!(p("set:hw_decode=toggle"), Some(("options".into(), json!({"hw_decode": false}))));
+        assert_eq!(p("info:output"), None);
+        assert_eq!(p("set:nothing=toggle"), None);
+    }
+
+    #[test]
+    fn menu_state_names_hardware_codecs_and_stats() {
+        let s = Settings::default();
+        let hw = vec![("av1".to_string(), false), ("vp9".to_string(), true), ("h264".to_string(), true)];
+        let st = json!({"state": "playing", "position_s": 61.0, "duration_s": 635.0,
+            "stream": {"width": 1920, "height": 1080, "fps": 60.0, "vcodec": "vp09.00.41.08"},
+            "decoders": ["vtdechw0"], "hardware_decoder": true, "frames": {"displayed": 3600, "dropped": 2},
+            "memory": {"footprint_mb": 12.8, "player": {"footprint_mb": 40.2}},
+            "audio": {"level_db": -12.04, "silent": null, "device_name": "Speakers"},
+            "options": {"speed": 1.0, "buffer": "normal", "audio_only": false}});
+        let m = menu_state(&Prefs::from_settings(&s), &s, Some(&st), &hw);
+        assert_eq!(m["titles"]["set:codec=vp9"], "VP9 (hardware, lightest)");
+        assert_eq!(m["titles"]["set:codec=av1"], "AV1 (software, more CPU)");
+        assert_eq!(m["titles"]["set:codec=auto"], "Auto (VP9 on this Mac)");
+        assert_eq!(m["titles"]["info:output"], "Output: System default (Speakers)");
+        let lines: Vec<String> = serde_json::from_value(m["stats"].clone()).unwrap();
+        assert_eq!(lines[0], "playing: 1:01 of 10:35");
+        assert!(lines.contains(&"Video: 1920×1080, 60 fps, vp09.00.41.08".to_string()));
+        assert!(lines.contains(&"Frames: 3600 shown, 2 dropped".to_string()));
+        assert!(lines.contains(&"Sound: -12.0 dB on Speakers".to_string()));
+        assert!(lines.contains(&"Memory: app 12.8 MB, player 40.2 MB".to_string()));
+        assert_eq!(menu_state(&Prefs::from_settings(&s), &s, None, &hw)["loaded"], false);
+    }
 
     #[test]
     fn a_muted_play_mutes_only_that_video() {

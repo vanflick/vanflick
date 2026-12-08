@@ -29,7 +29,16 @@ vanflick stop            # closes the window and gives back all the memory the v
 vanflick quit
 ```
 
-`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 12 MB.
+`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 14 MB.
+
+The menu bar's Playback menu, and the same menu on a right-click or Control-click on the video, set the quality and frame rate, the codec, audio only, mute, volume and speed, the buffer size and hardware decoding, and show Stats. Each change applies to the video that is playing (it restarts at the same position, with no new request to YouTube) and is remembered for the next ones. The command line sets the same options:
+
+```sh
+vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, --speed 1.5, --buffer small, --hw-decode off
+vanflick options --reset                     # back to the settings
+```
+
+See [docs/playback-options.md](docs/playback-options.md) for what each option costs. Sound always goes to the system's default output and follows it when it changes ([docs/sound.md](docs/sound.md)).
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.
 
@@ -87,7 +96,7 @@ Then `vanflick history` and `vanflick watch-later` list those videos (also `--sh
 
 ## How it works
 
-- **Two processes:** the app (the Dock icon, the control socket, about 12 MB) starts a player process for each video, which owns the window and the engine, and ends it when the video stops or its window closes. Ending the process is the only way to give back all the memory a video used: GStreamer keeps its plugins and caches for the life of a process.
+- **Two processes:** the app (the Dock icon, the menu bar, the windows and the control socket, about 14 MB) starts a player process for each video, which owns the engine, and ends it when the video stops or its window closes. Ending the process is the only way to give back all the memory a video used: GStreamer keeps its plugins and caches for the life of a process. The player draws into a Core Animation context that the app's video window shows, so the window and the menus are the app's ([docs/playback-options.md](docs/playback-options.md)).
 - **Engine:** GStreamer `playbin3` fetches and decodes with the Mac's hardware decoder (VideoToolbox, `vtdechw`).
 - **Picture:** our own presenter puts each decoded frame (an IOSurface-backed buffer straight from the decoder, never copied) on an `AVSampleBufferDisplayLayer` in a plain AppKit window. AppKit owns the main thread.
 - **Extractor:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (with [Deno](https://deno.com) for YouTube's challenges) runs as a separate process once per video to find the stream addresses, never during playback, behind an interface that lets it be replaced. VanFlick keeps its own copy of yt-dlp, the official standalone macOS build from yt-dlp's nightly channel, verified against the release's published checksums and updated by itself at most once a day (`extractor.update` chooses `stable` or turns this `off`; [docs/yt-dlp.md](docs/yt-dlp.md)). A yt-dlp you installed yourself is never changed.

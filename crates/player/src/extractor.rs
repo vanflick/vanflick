@@ -29,6 +29,124 @@ pub struct Resolved {
     /// Peak physical footprint of the extractor process, when it could be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extractor_peak_mb: Option<f64>,
+    /// Every plain-HTTPS stream the extractor listed (same lifetime as the chosen ones), so a change of quality, frame
+    /// rate, codec or audio only picks again here (`pick`) without asking YouTube again. Empty for direct media.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<Format>,
+}
+
+/// One stream from yt-dlp's `formats`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Format {
+    pub id: String,
+    pub url: String,
+    /// "none" for audio-only streams.
+    pub vcodec: String,
+    /// "none" for video-only streams.
+    pub acodec: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    /// Total bit rate in kb/s, when known.
+    pub tbr: Option<f64>,
+}
+
+impl Format {
+    fn has_video(&self) -> bool {
+        !self.vcodec.is_empty() && self.vcodec != "none"
+    }
+    fn has_audio(&self) -> bool {
+        !self.acodec.is_empty() && self.acodec != "none"
+    }
+}
+
+/// What to pick: codecs in preference order, the height and frame-rate caps, or sound only.
+pub struct Want<'a> {
+    pub codecs: &'a [String],
+    pub max_height: u32,
+    pub max_fps: Option<u32>,
+    pub audio_only: bool,
+}
+
+/// Whether a stream's vcodec is the named codec (the same prefixes as `codec_filter`).
+fn is_codec(vcodec: &str, codec: &str) -> bool {
+    match codec {
+        "vp9" => vcodec.starts_with("vp09") || vcodec.starts_with("vp9"),
+        "h264" => vcodec.starts_with("avc1"),
+        "av1" => vcodec.starts_with("av01"),
+        _ => false,
+    }
+}
+
+/// Pick streams from `formats` the way `format_selector` asks yt-dlp to: each codec in order as the best video within
+/// the caps plus Opus audio, then any video plus the best audio, then a single stream with both. Best is the highest
+/// resolution, then frame rate, then bit rate. Audio only: the best audio stream, Opus first. Returns (video or the
+/// single stream, separate audio).
+pub fn pick(formats: &[Format], w: &Want) -> Option<(Format, Option<Format>)> {
+    let key = |f: &Format| {
+        (
+            f.height.unwrap_or(0),
+            (f.fps.unwrap_or(0.0) * 1000.0) as u64,
+            (f.tbr.unwrap_or(0.0) * 1000.0) as u64,
+        )
+    };
+    let audio_key = |f: &Format| (f.acodec.starts_with("opus"), (f.tbr.unwrap_or(0.0) * 1000.0) as u64);
+    let audios = formats.iter().filter(|f| f.has_audio() && !f.has_video());
+    let opus = audios.clone().filter(|f| f.acodec.starts_with("opus")).max_by_key(|f| audio_key(f));
+    let best_audio = audios.max_by_key(|f| audio_key(f));
+    if w.audio_only {
+        return best_audio
+            .or_else(|| formats.iter().filter(|f| f.has_audio()).max_by_key(|f| audio_key(f)))
+            .map(|a| (a.clone(), None));
+    }
+    let fits = |f: &&Format| {
+        f.has_video() && f.height.is_some_and(|h| h <= w.max_height) && w.max_fps.is_none_or(|cap| f.fps.unwrap_or(0.0) <= cap as f64 + 0.5)
+    };
+    if let Some(a) = opus {
+        for c in w.codecs {
+            // Video-only streams: a single stream with its own sound would bring a second audio track.
+            if let Some(v) = formats
+                .iter()
+                .filter(fits)
+                .filter(|f| !f.has_audio() && is_codec(&f.vcodec, c))
+                .max_by_key(|f| key(f))
+            {
+                return Some((v.clone(), Some(a.clone())));
+            }
+        }
+    }
+    if let (Some(v), Some(a)) = (
+        formats.iter().filter(fits).filter(|f| !f.has_audio()).max_by_key(|f| key(f)),
+        best_audio,
+    ) {
+        return Some((v.clone(), Some(a.clone())));
+    }
+    formats
+        .iter()
+        .filter(fits)
+        .filter(|f| f.has_audio())
+        .max_by_key(|f| key(f))
+        .map(|v| (v.clone(), None))
+}
+
+impl Resolved {
+    /// Choose streams again from the listed formats (see `pick`). False, and nothing changes, when there is no list or
+    /// nothing in it fits.
+    pub fn repick(&mut self, w: &Want) -> bool {
+        let Some((v, a)) = pick(&self.formats, w) else { return false };
+        self.video_url = v.url.clone();
+        self.video_format = v.id.clone();
+        self.vcodec = v.vcodec.clone();
+        self.width = v.width;
+        self.height = v.height;
+        self.fps = v.fps;
+        self.audio_url = a.as_ref().map(|a| a.url.clone());
+        self.audio_format = a.map(|a| a.id);
+        if w.audio_only {
+            self.audio_format = Some(v.id);
+        }
+        true
+    }
 }
 
 impl Resolved {
@@ -48,6 +166,7 @@ impl Resolved {
             fps: None,
             extractor_ms: 0,
             extractor_peak_mb: None,
+            formats: Vec::new(),
         }
     }
 
@@ -63,6 +182,8 @@ pub struct Request<'a> {
     /// Codec names in preference order (vp9, h264, av1), already filtered to what this Mac decodes in hardware.
     pub codecs: &'a [String],
     pub max_height: u32,
+    /// Highest frame rate, when capped.
+    pub max_fps: Option<u32>,
     /// Sign-in cookies (cookies.txt text) when sign-in is on.
     pub cookies: Option<&'a str>,
 }
@@ -83,15 +204,17 @@ pub fn codec_filter(codec: &str) -> Option<&'static str> {
     }
 }
 
-/// The format selector: each preferred codec as separate video + Opus audio over plain HTTPS, then any video + audio.
-pub fn format_selector(codecs: &[String], max_height: u32) -> String {
+/// The format selector: each preferred codec as separate video + Opus audio over plain HTTPS, then any video + audio,
+/// within the height and (when set) frame-rate caps. `pick` follows the same order for later changes.
+pub fn format_selector(codecs: &[String], max_height: u32, max_fps: Option<u32>) -> String {
+    let fps = max_fps.map(|f| format!("[fps<=?{f}]")).unwrap_or_default();
     let mut alts: Vec<String> = codecs
         .iter()
         .filter_map(|c| codec_filter(c))
-        .map(|f| format!("bv*{f}[height<={max_height}][protocol=https]+ba[acodec=opus][protocol=https]"))
+        .map(|f| format!("bv*{f}[height<={max_height}]{fps}[protocol=https]+ba[acodec=opus][protocol=https]"))
         .collect();
-    alts.push(format!("bv*[height<={max_height}][protocol=https]+ba[protocol=https]"));
-    alts.push(format!("b[height<={max_height}][protocol=https]"));
+    alts.push(format!("bv*[height<={max_height}]{fps}[protocol=https]+ba[protocol=https]"));
+    alts.push(format!("b[height<={max_height}]{fps}[protocol=https]"));
     alts.join("/")
 }
 
@@ -307,7 +430,7 @@ pub fn parse_search(info: &Value) -> Vec<SearchResult> {
 impl Extractor for YtDlp<'_> {
     fn resolve(&self, req: &Request) -> Result<Resolved, String> {
         check_url(req.url)?;
-        let selector = format_selector(req.codecs, req.max_height);
+        let selector = format_selector(req.codecs, req.max_height, req.max_fps);
         let mut args = vec!["--no-warnings", "--no-playlist", "-J", "-f", &selector];
         if req.cookies.is_some() {
             args.push("--mark-watched"); // signed in: the view goes into the account's history
@@ -352,7 +475,36 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
         fps: video.get("fps").and_then(Value::as_f64),
         extractor_ms: 0,
         extractor_peak_mb: None,
+        formats: parse_formats(info),
     })
+}
+
+/// The plain-HTTPS streams in yt-dlp's `formats` (HLS, DASH manifests and storyboards are left out).
+fn parse_formats(info: &Value) -> Vec<Format> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let u = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).map(|n| n as u32);
+    info.get("formats")
+        .and_then(Value::as_array)
+        .map(|fs| {
+            fs.iter()
+                .filter(|f| f.get("protocol").and_then(Value::as_str) == Some("https"))
+                .filter_map(|f| {
+                    let url = f.get("url").and_then(Value::as_str)?.to_string();
+                    let x = Format {
+                        id: s(f, "format_id"),
+                        url,
+                        vcodec: s(f, "vcodec"),
+                        acodec: s(f, "acodec"),
+                        width: u(f, "width"),
+                        height: u(f, "height"),
+                        fps: f.get("fps").and_then(Value::as_f64),
+                        tbr: f.get("tbr").and_then(Value::as_f64),
+                    };
+                    (x.has_video() || x.has_audio()).then_some(x)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -361,7 +513,8 @@ mod tests {
 
     #[test]
     fn selector_follows_codec_order_and_falls_back() {
-        let sel = format_selector(&["vp9".into(), "h264".into()], 1080);
+        let sel = format_selector(&["vp9".into(), "h264".into()], 1080, None);
+        assert!(format_selector(&["vp9".into()], 720, Some(30)).contains("[height<=720][fps<=?30]"));
         let parts: Vec<&str> = sel.split('/').collect();
         assert!(parts[0].contains("vp0?9") && parts[0].contains("height<=1080"));
         assert!(parts[1].contains("avc1"));
@@ -382,6 +535,118 @@ mod tests {
             serde_json::json!({"id":"y","title":"S","format_id":"18","vcodec":"avc1","acodec":"mp4a","url":"https://v.example.com/s"});
         let r = parse(&single).unwrap();
         assert!(r.audio_url.is_none());
+    }
+
+    fn f(id: &str, vcodec: &str, acodec: &str, h: Option<u32>, fps: f64, tbr: f64) -> Format {
+        Format {
+            id: id.into(),
+            url: format!("https://v.example.com/{id}"),
+            vcodec: vcodec.into(),
+            acodec: acodec.into(),
+            width: h.map(|h| h * 16 / 9),
+            height: h,
+            fps: Some(fps),
+            tbr: Some(tbr),
+        }
+    }
+
+    fn sample() -> Vec<Format> {
+        vec![
+            f("251", "none", "opus", None, 0.0, 130.0),
+            f("140", "none", "mp4a.40.2", None, 0.0, 129.0),
+            f("303", "vp09.00.41.08", "none", Some(1080), 60.0, 4000.0),
+            f("248", "vp09.00.40.08", "none", Some(1080), 30.0, 2500.0),
+            f("247", "vp09.00.31.08", "none", Some(720), 30.0, 1500.0),
+            f("299", "avc1.64002a", "none", Some(1080), 60.0, 5000.0),
+            f("399", "av01.0.09M.08", "none", Some(1080), 60.0, 2000.0),
+            f("315", "vp09.00.51.08", "none", Some(2160), 60.0, 18000.0),
+            f("18", "avc1.42001E", "mp4a.40.2", Some(360), 30.0, 500.0),
+        ]
+    }
+
+    #[test]
+    fn picks_by_codec_order_and_caps() {
+        let fs = sample();
+        let pick_ids = |codecs: &[&str], h: u32, fps: Option<u32>, audio_only: bool| {
+            let codecs: Vec<String> = codecs.iter().map(|c| c.to_string()).collect();
+            let (v, a) = pick(
+                &fs,
+                &Want {
+                    codecs: &codecs,
+                    max_height: h,
+                    max_fps: fps,
+                    audio_only,
+                },
+            )
+            .unwrap();
+            (v.id, a.map(|a| a.id))
+        };
+        assert_eq!(pick_ids(&["vp9", "h264"], 1080, None, false), ("303".into(), Some("251".into())));
+        assert_eq!(pick_ids(&["vp9"], 2160, None, false), ("315".into(), Some("251".into())));
+        assert_eq!(pick_ids(&["vp9"], 1080, Some(30), false), ("248".into(), Some("251".into())));
+        assert_eq!(pick_ids(&["av1", "vp9"], 1080, None, false), ("399".into(), Some("251".into())));
+        assert_eq!(
+            pick_ids(&["h264"], 720, None, false),
+            ("247".into(), Some("251".into())),
+            "no H.264 at 720: any video"
+        );
+        assert_eq!(
+            pick_ids(&["vp9"], 360, None, false),
+            ("18".into(), None),
+            "only the single stream fits"
+        );
+        assert_eq!(pick_ids(&["vp9"], 1080, None, true), ("251".into(), None), "audio only: Opus");
+        assert!(
+            pick(
+                &fs,
+                &Want {
+                    codecs: &[],
+                    max_height: 144,
+                    max_fps: None,
+                    audio_only: false
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn repick_changes_streams_without_the_extractor() {
+        let j: Value = serde_json::json!({"id":"x","title":"T","requested_formats":[
+            {"format_id":"303","vcodec":"vp09.00.41.08","acodec":"none","url":"https://v.example.com/303","height":1080},
+            {"format_id":"251","vcodec":"none","acodec":"opus","url":"https://v.example.com/251"}],
+            "formats": [
+            {"format_id":"sb0","protocol":"mhtml","vcodec":"none","acodec":"none","url":"https://i.example.com/sb"},
+            {"format_id":"96","protocol":"m3u8_native","vcodec":"avc1","acodec":"mp4a","url":"https://m.example.com/96"},
+            {"format_id":"251","protocol":"https","vcodec":"none","acodec":"opus","url":"https://v.example.com/251","tbr":130.0},
+            {"format_id":"303","protocol":"https","vcodec":"vp09.00.41.08","acodec":"none","url":"https://v.example.com/303","height":1080,"fps":60.0},
+            {"format_id":"247","protocol":"https","vcodec":"vp09.00.31.08","acodec":"none","url":"https://v.example.com/247","height":720,"fps":30.0}]});
+        let mut r = parse(&j).unwrap();
+        assert_eq!(r.formats.len(), 3, "only plain HTTPS streams are kept");
+        let codecs = vec!["vp9".to_string()];
+        assert!(r.repick(&Want {
+            codecs: &codecs,
+            max_height: 720,
+            max_fps: None,
+            audio_only: false
+        }));
+        assert_eq!(
+            (r.video_format.as_str(), r.height, r.video_url.as_str()),
+            ("247", Some(720), "https://v.example.com/247")
+        );
+        assert!(r.repick(&Want {
+            codecs: &codecs,
+            max_height: 1080,
+            max_fps: None,
+            audio_only: true
+        }));
+        assert_eq!((r.video_url.as_str(), r.audio_url.as_deref()), ("https://v.example.com/251", None));
+        assert!(!Resolved::direct("file:///a.mp4", "a").repick(&Want {
+            codecs: &codecs,
+            max_height: 1080,
+            max_fps: None,
+            audio_only: false
+        }));
     }
 
     #[test]

@@ -106,7 +106,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -240,6 +240,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -859,7 +933,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -993,6 +1067,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -1198,7 +1346,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -1332,6 +1480,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -1537,7 +1759,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -1671,6 +1893,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -1897,7 +2193,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -2031,6 +2327,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -2246,7 +2616,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -2380,6 +2750,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -2576,6 +3020,85 @@
       "summary": "Set the volume (0 to 1) and/or mute."
     },
     {
+      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]",
+      "name": "options",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_only": {
+            "type": "boolean"
+          },
+          "buffer": {
+            "enum": [
+              "small",
+              "normal",
+              "large"
+            ]
+          },
+          "codec": {
+            "enum": [
+              "auto",
+              "av1",
+              "vp9",
+              "h264"
+            ]
+          },
+          "fps": {
+            "oneOf": [
+              {
+                "const": "auto"
+              },
+              {
+                "const": 30
+              }
+            ]
+          },
+          "hw_decode": {
+            "type": "boolean"
+          },
+          "mute": {
+            "type": "boolean"
+          },
+          "quality": {
+            "oneOf": [
+              {
+                "const": "auto"
+              },
+              {
+                "enum": [
+                  2160,
+                  1440,
+                  1080,
+                  720,
+                  480,
+                  360
+                ]
+              }
+            ]
+          },
+          "reset": {
+            "description": "Back to the defaults from the settings (applied like any other change).",
+            "type": "boolean"
+          },
+          "speed": {
+            "maximum": 4,
+            "minimum": 0.25,
+            "type": "number"
+          },
+          "volume": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."
+      },
+      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
+    },
+    {
       "cli": "stop",
       "name": "stop",
       "params": {
@@ -2585,7 +3108,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -2719,6 +3242,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",
@@ -2924,7 +3521,7 @@
       "result": {
         "properties": {
           "audio": {
-            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
             "type": [
               "object",
               "null"
@@ -3058,6 +3655,80 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
           },
           "pid": {
             "description": "The app process.",

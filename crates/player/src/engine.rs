@@ -57,6 +57,14 @@ struct Counters {
     meter: Mutex<audio::Meter>,  // the level of what the audio sink receives (audio.rs)
     played_ms: AtomicI64,        // time spent playing as expected, counted by the watchdog's ticks
     audio_judged: AtomicBool,    // silence was judged (once, after audio::JUDGE_AFTER_S of playback)
+    outputs: Mutex<Outputs>,     // the sound following the system's default output (reroute_audio)
+}
+
+/// Changes of the system's default output during this session, and the last one.
+#[derive(Default)]
+struct Outputs {
+    changes: u64,
+    last: Option<Value>,
 }
 
 const PULL_SAMPLE: u8 = 0; // waiting for a frame from the decoder (appsink empty)
@@ -90,6 +98,10 @@ pub struct Session {
     watch: Arc<Mutex<Watch>>,
     decoders: Arc<Mutex<Vec<String>>>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// The playback rate (speed); seeks keep it.
+    rate: f64,
+    /// The bin around the audio sink (vfaudio), when the sink is the app's own, so it can move to another device.
+    audio_bin: Option<gst::Bin>,
 }
 
 #[derive(Serialize)]
@@ -117,8 +129,16 @@ pub struct Snapshot {
 pub struct Audio {
     /// The audio sink element's factory (osxaudiosink on a Mac), once one is linked.
     pub sink: Option<String>,
-    /// The output device it opened (osxaudiosink: the Core Audio device id, the system's default output unless set).
+    /// The output device it opened (osxaudiosink: the Core Audio device id of the system's default output).
     pub device: Option<String>,
+    /// That device's name, as Sound settings shows it.
+    pub device_name: Option<String>,
+    /// Times the system's default output changed during this video (the sound moved to the new one each time), and the
+    /// last change: from, to, name, unix_s, how it moved (moved: the sink alone; restarted: the stream at its position),
+    /// open_ms (opening the new device, while the old one still played) and gap_ms (from the swap until the new device
+    /// took its first buffer; for a restart, the restart).
+    pub output_changes: u64,
+    pub last_output_change: Option<Value>,
     /// The sample format it receives.
     pub format: Option<String>,
     /// Buffers it took.
@@ -151,6 +171,90 @@ pub struct Options {
     pub start_s: f64,
     /// The freeze watchdog's threshold in seconds (0: off).
     pub stall_after_s: f64,
+    /// Sound only: no video sink, so nothing is decoded (options.rs).
+    pub audio_only: bool,
+    /// playbin3's network buffer: (buffer-duration ns, buffer-size bytes); None keeps GStreamer's defaults.
+    pub buffer: Option<(i64, i32)>,
+    /// False: software decoders only (playbin3's force-sw-decoders).
+    pub hw_decode: bool,
+    /// Playback rate; scaletempo keeps the pitch when it is not 1.
+    pub speed: f64,
+}
+
+/// Allow or bar VideoToolbox's decoders (vtdec_hw, vtdec) for the sessions started from now on, by their rank: a decoder
+/// with no rank is never picked. playbin3's force-sw-decoders flag does not bar them (measured: vtdechw was still used).
+/// applemedia registers vtdec_hw only when its plugin loads in this process, so the plugin is loaded first; the original
+/// ranks are kept to give them back.
+fn hardware_decoders(allow: bool) {
+    static ORIGINAL: Mutex<Vec<(String, gst::Rank)>> = Mutex::new(Vec::new());
+    let reg = gst::Registry::get();
+    if let Some(p) = reg.find_plugin("applemedia") {
+        let _ = p.load();
+    }
+    let mut original = ORIGINAL.lock().unwrap();
+    for name in ["vtdec_hw", "vtdec"] {
+        let Some(f) = reg.lookup_feature(name) else { continue };
+        let rank = match original.iter().find(|(n, _)| n == name) {
+            Some((_, r)) => *r,
+            None => {
+                original.push((name.to_string(), f.rank()));
+                f.rank()
+            }
+        };
+        f.set_rank(if allow { rank } else { gst::Rank::NONE });
+    }
+}
+
+/// Audio only: from a stream collection, select its audio streams alone, so no video is demuxed into a decoder.
+fn select_audio_only(p: &gst::Element, collection: &gst::StreamCollection) {
+    let ids: Vec<String> = collection
+        .iter()
+        .filter(|s| s.stream_type().contains(gst::StreamType::AUDIO))
+        .filter_map(|s| s.stream_id().map(|id| id.to_string()))
+        .collect();
+    if !ids.is_empty() {
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        p.send_event(gst::event::SelectStreams::new(refs));
+    }
+}
+
+/// playbin3's flags with these nicks set and cleared.
+fn set_flags(pipeline: &gst::Element, set: &[&str], unset: &[&str]) {
+    let v = pipeline.property_value("flags");
+    let Some(class) = gst::glib::FlagsClass::with_type(v.type_()) else {
+        return;
+    };
+    let Some(mut b) = class.builder_with_value(v) else { return };
+    for n in set {
+        b = b.set_by_nick(n);
+    }
+    for n in unset {
+        b = b.unset_by_nick(n);
+    }
+    if let Some(v) = b.build() {
+        pipeline.set_property_from_value("flags", &v);
+    }
+}
+
+/// The audio sink as a bin of the app's own around osxaudiosink (opened on the system's default output), so the sink
+/// can be swapped for one on another device while playing (`Session::reroute_audio`). None where osxaudiosink is missing
+/// (playbin then picks a sink itself).
+fn audio_sink_bin(device: Option<u32>) -> Option<gst::Bin> {
+    let sink = osx_sink(device)?;
+    let bin = gst::Bin::builder().name("vfaudio").build();
+    bin.add(&sink).ok()?;
+    let ghost = gst::GhostPad::with_target(&sink.static_pad("sink")?).ok()?;
+    ghost.set_active(true).ok()?;
+    bin.add_pad(&ghost).ok()?;
+    Some(bin)
+}
+
+fn osx_sink(device: Option<u32>) -> Option<gst::Element> {
+    let sink = gst::ElementFactory::make("osxaudiosink").build().ok()?;
+    if let Some(d) = device {
+        sink.set_property_from_str("device", &d.to_string());
+    }
+    Some(sink)
 }
 
 impl Session {
@@ -175,6 +279,24 @@ impl Session {
         pipeline.set_property("video-sink", &sink);
         pipeline.set_property("volume", o.volume.clamp(0.0, 1.0));
         pipeline.set_property("mute", o.mute);
+        if o.audio_only {
+            set_flags(&pipeline, &[], &["video", "text", "deinterlace", "soft-colorbalance"]);
+        }
+        hardware_decoders(o.hw_decode);
+        if let Some((duration, size)) = o.buffer {
+            pipeline.set_property("buffer-duration", duration);
+            pipeline.set_property("buffer-size", size);
+        }
+        let audio_bin = audio_sink_bin(ffi::default_output_device());
+        if let Some(b) = &audio_bin {
+            pipeline.set_property("audio-sink", b);
+        }
+        let rate = if o.speed > 0.0 { o.speed } else { 1.0 };
+        if rate != 1.0
+            && let Ok(st) = gst::ElementFactory::make("scaletempo").build()
+        {
+            pipeline.set_property("audio-filter", &st);
+        }
 
         let decoders = Arc::new(Mutex::new(Vec::new()));
         let counters = Arc::new(Counters::default());
@@ -216,7 +338,8 @@ impl Session {
         let flush = Arc::new(AtomicBool::new(false));
         let user_paused = Arc::new(AtomicBool::new(false));
         let buffering = Arc::new(AtomicBool::new(false));
-        let seeking = Arc::new(AtomicBool::new(o.start_s > 0.0));
+        let deferred = o.start_s > 0.0 || rate != 1.0;
+        let seeking = Arc::new(AtomicBool::new(deferred));
         let watch = Arc::new(Mutex::new(Watch::default()));
         let mut threads = vec![];
 
@@ -236,9 +359,15 @@ impl Session {
                 lose_clock_at: test_clock_lost(),
             };
             let start_s = o.start_s;
+            let audio_only = o.audio_only;
             let mut dog = Watchdog::new(o.stall_after_s);
             threads.push(std::thread::spawn(move || {
                 let mut started = false;
+                // A start position or speed: the pipeline prerolls paused (1), is sought there (2), then plays (0). A
+                // seek at the first PLAYING, as before, was not always taken by YouTube's streams.
+                let mut prep: u8 = if deferred { 1 } else { 0 };
+                // The start position, checked once playback runs (see below), and when it was asked for.
+                let mut start_check: Option<(f64, Instant)> = None;
                 // The first refusal of the stream before the first frame, and the retries since (start.rs).
                 let mut refused: Option<(Instant, u32)> = None;
                 let t0 = Instant::now();
@@ -249,6 +378,24 @@ impl Session {
                         next_watch = t0.elapsed() + Duration::from_millis(500);
                         if let Some(p) = pl.upgrade() {
                             w.tick(&p, &mut dog, t0.elapsed().as_secs_f64());
+                            // A start position asked for at the first PLAYING is sometimes not taken (YouTube's H.264
+                            // streams: the seek went nowhere and playback began at 0, while a seek a moment later
+                            // works). Once frames or sound flow, a position well short of it is sought again, once.
+                            if let Some((target, at)) = start_check
+                                && at.elapsed() > Duration::from_millis(1500)
+                                && (w.counters.enqueued.load(Relaxed) > 0 || w.counters.audio_buffers.load(Relaxed) > 0)
+                            {
+                                start_check = None;
+                                let pos = p.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9);
+                                if pos.is_some_and(|x| x + 5.0 < target) {
+                                    log(&format!(
+                                        "the start position {target:.1} s was not taken (at {:.1} s); seeking again",
+                                        pos.unwrap_or(0.0)
+                                    ));
+                                    w.seeking.store(true, Relaxed);
+                                    let _ = seek_at(&p, rate, target, true);
+                                }
+                            }
                         }
                     }
                     let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(100)) else {
@@ -262,13 +409,6 @@ impl Session {
                             playing.store(now == gst::State::Playing, Relaxed);
                             if now == gst::State::Playing && !started {
                                 started = true;
-                                if start_s > 0.0 {
-                                    w.seeking.store(true, Relaxed);
-                                    let _ = p.seek_simple(
-                                        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-                                        gst::ClockTime::from_nseconds((start_s * 1e9) as u64),
-                                    );
-                                }
                             }
                             let mut st = state.lock().unwrap();
                             if st.0 != State::Error && st.0 != State::Ended {
@@ -285,7 +425,27 @@ impl Session {
                             w.counters.buffering_pct.store(pct as i64, Relaxed);
                             if pct < 100 && !buffering.swap(true, Relaxed) {
                                 let _ = p.set_state(gst::State::Paused);
-                            } else if pct >= 100 && buffering.swap(false, Relaxed) && !user_paused.load(Relaxed) {
+                            } else if pct >= 100 && buffering.swap(false, Relaxed) && !user_paused.load(Relaxed) && prep == 0 {
+                                let _ = p.set_state(gst::State::Playing);
+                            }
+                        }
+                        M::AsyncDone(_) if prep == 1 && msg.src() == Some(p.upcast_ref()) => {
+                            prep = 2;
+                            w.seeking.store(true, Relaxed);
+                            if start_s > 0.0 {
+                                start_check = Some((start_s, Instant::now()));
+                            }
+                            if let Err(e) = seek_at(&p, rate, start_s, true) {
+                                log(&format!(
+                                    "the seek to the start position {start_s:.1} s was refused ({e}); playing first"
+                                ));
+                                prep = 0;
+                                let _ = p.set_state(gst::State::Playing);
+                            }
+                        }
+                        M::AsyncDone(_) if prep == 2 && msg.src() == Some(p.upcast_ref()) => {
+                            prep = 0;
+                            if !user_paused.load(Relaxed) && !buffering.load(Relaxed) {
                                 let _ = p.set_state(gst::State::Playing);
                             }
                         }
@@ -355,7 +515,7 @@ impl Session {
                                     }
                                     // Say it is loading, not a black window; the first frame clears it.
                                     if !w.counters.loading_shown.swap(true, Relaxed) {
-                                        ffi::window_message("Loading…");
+                                        crate::player::message("Loading…");
                                     }
                                     // Going to NULL also drops the failed attempt's other messages from the bus.
                                     let _ = p.set_state(gst::State::Null);
@@ -364,7 +524,10 @@ impl Session {
                                         std::thread::sleep(Duration::from_millis(20));
                                     }
                                     if !stopping.load(Relaxed) {
-                                        let _ = p.set_state(gst::State::Playing);
+                                        if deferred {
+                                            prep = 1;
+                                        }
+                                        let _ = p.set_state(if deferred { gst::State::Paused } else { gst::State::Playing });
                                     }
                                     continue;
                                 }
@@ -379,12 +542,13 @@ impl Session {
                                 ));
                                 *st = (State::Error, Some(err.to_string()));
                                 // The window would otherwise stay black with nothing said.
-                                ffi::window_message("This video could not be played.");
+                                crate::player::message("This video could not be played.");
                             }
                             drop(st);
                             playing.store(false, Relaxed);
                             ffi::presenter_set_rate(0.0);
                         }
+                        M::StreamCollection(sc) if audio_only => select_audio_only(&p, &sc.stream_collection()),
                         M::Eos(_) => {
                             state.lock().unwrap().0 = State::Ended;
                             playing.store(false, Relaxed);
@@ -438,11 +602,13 @@ impl Session {
             watch,
             decoders,
             threads,
+            rate,
+            audio_bin,
         };
         // On failure the session is dropped here, which releases the presenter and the pipeline again.
         session
             .pipeline
-            .set_state(gst::State::Playing)
+            .set_state(if deferred { gst::State::Paused } else { gst::State::Playing })
             .map_err(|e| format!("could not start playback: {e}"))?;
         Ok(session)
     }
@@ -486,12 +652,7 @@ impl Session {
         }
         self.flush.store(true, Relaxed);
         self.seeking.store(true, Relaxed);
-        self.pipeline
-            .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-                gst::ClockTime::from_nseconds((target * 1e9) as u64),
-            )
-            .map_err(|e| format!("seek failed: {e}"))?;
+        seek_at(&self.pipeline, self.rate, target, false).map_err(|e| format!("seek failed: {e}"))?;
         let mut st = self.state.lock().unwrap();
         if st.0 == State::Ended {
             st.0 = State::Paused;
@@ -560,6 +721,140 @@ impl Session {
         }
     }
 
+    /// Move the sound to `device` (the new system default output) while playing: the audio sink alone is swapped for
+    /// one on the new device, between two buffers, and the pipeline picks the new sink's clock (the ClockLost path).
+    /// Err when that cannot be done now (no sink of the app's own, paused, or the sink does not let go within a second):
+    /// the caller then restarts the stream at its position instead.
+    pub fn reroute_audio(&self, device: u32) -> Result<Value, String> {
+        let bin = self.audio_bin.clone().ok_or("the audio sink is not the app's own")?;
+        if !self.playing.load(Relaxed) || self.user_paused.load(Relaxed) || self.buffering.load(Relaxed) {
+            return Err("not playing".into());
+        }
+        let ghost = bin
+            .static_pad("sink")
+            .and_then(|p| p.downcast::<gst::GhostPad>().ok())
+            .ok_or("no sink pad")?;
+        let internal = ghost.internal().ok_or("no internal pad")?;
+        let from = self
+            .counters
+            .audio_sink
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .as_ref()
+            .and_then(device_of);
+        let t0 = Instant::now();
+        let before = self.counters.audio_buffers.load(Relaxed);
+        // The new sink opens its device before the swap, and the old one closes after it, so the gap is only the swap.
+        let new = osx_sink(Some(device)).ok_or("osxaudiosink is missing")?;
+        new.set_state(gst::State::Ready)
+            .map_err(|e| format!("the new output did not open: {e}"))?;
+        let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(gst::Element, Instant), String>>();
+        let probe = {
+            let (bin, ghost, new) = (bin.clone(), ghost.clone(), new.clone());
+            let tx = std::sync::Mutex::new(Some(tx));
+            internal.add_probe(gst::PadProbeType::IDLE, move |_, _| {
+                let res = (|| {
+                    let old = bin.iterate_sinks().into_iter().flatten().next().ok_or("no sink in the bin")?;
+                    let at = Instant::now();
+                    bin.remove(&old).map_err(|e| e.to_string())?;
+                    bin.add(&new).map_err(|e| e.to_string())?;
+                    ghost.set_target(new.static_pad("sink").as_ref()).map_err(|e| e.to_string())?;
+                    new.sync_state_with_parent().map_err(|e| e.to_string())?;
+                    Ok((old, at))
+                })();
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(res);
+                }
+                gst::PadProbeReturn::Remove
+            })
+        };
+        let res = match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(r) => r,
+            Err(_) => {
+                if let Some(id) = probe {
+                    internal.remove_probe(id);
+                }
+                Err("the audio sink did not let go within a second".into())
+            }
+        };
+        let (old, swapped) = match res {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = new.set_state(gst::State::Null);
+                return Err(e);
+            }
+        };
+        std::thread::spawn(move || {
+            let _ = old.set_state(gst::State::Null); // closes the old device, off the streaming path
+        });
+        let v = json!({
+            "from": from, "to": device.to_string(), "name": ffi::audio_device_name(device), "unix_s": unix_now(),
+            "how": "moved", "open_ms": (open_ms * 10.0).round() / 10.0, "gap_ms": null,
+        });
+        {
+            let mut o = self.counters.outputs.lock().unwrap();
+            o.changes += 1;
+            o.last = Some(v.clone());
+        }
+        // The gap: from the swap until the new device takes its first buffer (the old one played while the new opened).
+        let c = self.counters.clone();
+        std::thread::spawn(move || {
+            while swapped.elapsed() < Duration::from_secs(5) {
+                if c.audio_buffers.load(Relaxed) > before + 1 {
+                    let ms = (swapped.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
+                    let mut o = c.outputs.lock().unwrap();
+                    if let Some(l) = o.last.as_mut() {
+                        l["gap_ms"] = json!(ms);
+                        log(&format!("sound: moved to the new default output; {l}"));
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            log("sound: moved to the new default output, but it took no sound within 5 s");
+        });
+        Ok(v)
+    }
+
+    /// Record a change of output that was followed by restarting the stream (reroute_audio could not swap the sink).
+    pub fn note_output_restart(&self, from: Option<String>, device: u32, ms: f64) {
+        let v = json!({"from": from, "to": device.to_string(), "name": ffi::audio_device_name(device), "unix_s": unix_now(),
+            "how": "restarted", "open_ms": null, "gap_ms": (ms * 10.0).round() / 10.0});
+        log(&format!("sound: restarted the stream on the new default output; {v}"));
+        let mut o = self.counters.outputs.lock().unwrap();
+        o.changes += 1;
+        o.last = Some(v);
+    }
+
+    /// The device the audio sink has open now (Core Audio id), when it says.
+    pub fn audio_device(&self) -> Option<String> {
+        self.counters
+            .audio_sink
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .as_ref()
+            .and_then(device_of)
+    }
+
+    /// The output changes so far (count and last), to carry over to the session that replaces this one.
+    pub fn outputs(&self) -> (u64, Option<Value>) {
+        let o = self.counters.outputs.lock().unwrap();
+        (o.changes, o.last.clone())
+    }
+
+    pub fn add_outputs(&self, (changes, last): (u64, Option<Value>)) {
+        let mut o = self.counters.outputs.lock().unwrap();
+        o.changes += changes;
+        if o.last.is_none() {
+            o.last = last;
+        }
+    }
+
     /// What the audio sink receives and why nothing would be heard (audio.rs).
     fn audio(&self) -> Audio {
         let c = &self.counters;
@@ -568,9 +863,17 @@ impl Session {
         let m = c.meter.lock().unwrap();
         let buffers = c.audio_buffers.load(Relaxed);
         let readable = m.format.as_deref().is_some_and(|f| audio::peak(f, &[]).is_some());
+        let device = sink.as_ref().and_then(device_of);
+        let outputs = c.outputs.lock().unwrap();
         Audio {
             sink: sink.as_ref().and_then(|s| s.factory()).map(|f| f.name().to_string()),
-            device: sink.as_ref().and_then(device_of),
+            device_name: device
+                .as_deref()
+                .and_then(|d| d.parse::<u32>().ok())
+                .and_then(ffi::audio_device_name),
+            device,
+            output_changes: outputs.changes,
+            last_output_change: outputs.last.clone(),
             format: m.format.clone(),
             buffers,
             level_db: m.last_peak.and_then(audio::db),
@@ -633,6 +936,24 @@ impl Drop for Session {
         }
         ffi::presenter_release();
     }
+}
+
+/// A flushing seek to `pos_s` at `rate`: keyframe-aligned (fast; seeks from the keys and the CLI), or accurate (the
+/// start position, so a restart for a new option goes on where it was instead of at the keyframe before).
+fn seek_at(p: &gst::Element, rate: f64, pos_s: f64, accurate: bool) -> Result<(), gst::glib::BoolError> {
+    p.seek(
+        rate,
+        gst::SeekFlags::FLUSH
+            | if accurate {
+                gst::SeekFlags::ACCURATE
+            } else {
+                gst::SeekFlags::KEY_UNIT
+            },
+        gst::SeekType::Set,
+        gst::ClockTime::from_nseconds((pos_s.max(0.0) * 1e9) as u64),
+        gst::SeekType::None,
+        gst::ClockTime::NONE,
+    )
 }
 
 fn running_now(p: &gst::Element) -> Option<i64> {
@@ -946,7 +1267,7 @@ impl Pull {
             }
             if ffi::presenter_enqueue(pb.ptr(), rt) {
                 if first && counters.loading_shown.swap(false, Relaxed) {
-                    ffi::window_message("");
+                    crate::player::message("");
                 }
                 counters.enqueued.fetch_add(1, Relaxed);
                 counters.last_enqueued_rt.store(rt, Relaxed);

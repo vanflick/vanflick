@@ -38,6 +38,7 @@ export const ALLOW: string[] = [
   "crates/*/macos/AppIcon.icns",
   "packages/*/CLAUDE.md",
   "packages/*/src/**/*.ts",
+  "packages/*/src/**/*.swift",
   "packages/*/test/**/*.ts",
   "schemas/**/*.json",
   "scripts/*.sh",

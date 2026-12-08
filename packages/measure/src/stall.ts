@@ -25,6 +25,7 @@
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { isolateState } from "./proc.ts";
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d?: string): string => {
@@ -64,6 +65,7 @@ type Seen = { t: number; s: Status }[];
 /** Play the fixture with these test variables for `length` seconds; returns every status read. */
 async function play(name: string, vars: Record<string, string>, length: number): Promise<Seen> {
   const scratch = mkdtempSync(join(tmpdir(), "stall-"));
+  isolateState(scratch);
   const sock = join(scratch, "control.sock");
   const cfg = join(scratch, "settings");
   mkdirSync(cfg);

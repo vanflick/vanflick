@@ -17,6 +17,12 @@ pub const EV_HISTORY: c_int = 10;
 pub const EV_WATCH_LATER: c_int = 11;
 /// The list was scrolled near its end while another page can be loaded (presenter.m).
 pub const EV_MORE: c_int = 20;
+/// The app's video window was closed (stops the video).
+pub const EV_VIDEO_CLOSE: c_int = 12;
+/// The app's video view changed size, scale or visibility (read it with `video_view`).
+pub const EV_VIDEO_VIEW: c_int = 13;
+pub type CommandFn = extern "C" fn(cmd: *const c_char);
+pub type OutputFn = extern "C" fn(device: u32);
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
@@ -55,6 +61,19 @@ unsafe extern "C" {
     fn vf_presenter_watch(on_screen: *mut c_int, metrics_age_ms: *mut i64);
     fn vf_pixelbuffer_from_nv12(w: c_int, h: c_int, y: *const u8, ys: usize, uv: *const u8, uvs: usize) -> PixelBuffer;
     fn vf_pixelbuffer_has_iosurface(pb: PixelBuffer) -> c_int;
+    fn vf_remote_context_id() -> u32;
+    fn vf_remote_set_view(w: f64, h: f64, scale: f64, on_screen: c_int);
+    fn vf_video_show(ctx: u32, title: *const c_char);
+    fn vf_video_front();
+    fn vf_video_hide();
+    fn vf_video_message(text: *const c_char);
+    fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
+    fn vf_video_window_number() -> c_long;
+    fn vf_set_command_handler(f: CommandFn);
+    fn vf_menu_state(json: *const c_char);
+    fn vf_default_output_device() -> u32;
+    fn vf_audio_device_name(dev: u32) -> *mut c_char;
+    fn vf_watch_default_output(f: OutputFn);
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -225,6 +244,69 @@ pub fn presenter_watch() -> (bool, i64) {
     let (mut on, mut age): (c_int, i64) = (0, -1);
     unsafe { vf_presenter_watch(&mut on, &mut age) };
     (on != 0, age)
+}
+
+/// Player: the id of the Core Animation context the app hosts, or None when the player shows its own window.
+pub fn remote_context_id() -> Option<u32> {
+    let id = unsafe { vf_remote_context_id() };
+    (id != 0).then_some(id)
+}
+/// Player: the app's view changed; the display layer follows its size and scale, and the freeze watchdog its visibility.
+pub fn remote_set_view(w: f64, h: f64, scale: f64, on_screen: bool) {
+    unsafe { vf_remote_set_view(w, h, scale, on_screen as c_int) }
+}
+/// App: show the video window hosting the player's context (0 keeps the current one) and bring the app forward.
+pub fn video_show(ctx: u32, title: &str) {
+    let t = cstr(title);
+    unsafe { vf_video_show(ctx, t.as_ptr()) }
+}
+pub fn video_front() {
+    unsafe { vf_video_front() }
+}
+pub fn video_hide() {
+    unsafe { vf_video_hide() }
+}
+pub fn video_message(text: &str) {
+    let t = cstr(text);
+    unsafe { vf_video_message(t.as_ptr()) }
+}
+/// App: the video view's (width, height) in points, backing scale, and whether any of it is on screen. Any thread.
+pub fn video_view() -> (f64, f64, f64, bool) {
+    let (mut w, mut h, mut s, mut on) = (0.0, 0.0, 0.0, 0);
+    unsafe { vf_video_view(&mut w, &mut h, &mut s, &mut on) };
+    (w, h, s, on != 0)
+}
+pub fn video_window_id() -> Option<i64> {
+    let n = unsafe { vf_video_window_number() } as i64;
+    (n > 0).then_some(n)
+}
+/// App: where the menus send their commands ("toggle", "seek:-10", "set:quality=720", "menu:open", "menu:close").
+pub fn set_command_handler(f: CommandFn) {
+    unsafe { vf_set_command_handler(f) }
+}
+/// App: the menus' state as JSON (options, titles, Stats lines); applied on the main thread.
+pub fn menu_state(json: &str) {
+    let t = cstr(json);
+    unsafe { vf_menu_state(t.as_ptr()) }
+}
+/// The system's default output device (Core Audio id), when there is one.
+pub fn default_output_device() -> Option<u32> {
+    let d = unsafe { vf_default_output_device() };
+    (d != 0).then_some(d)
+}
+/// A Core Audio device's name, as Sound settings shows it.
+pub fn audio_device_name(dev: u32) -> Option<String> {
+    let p = unsafe { vf_audio_device_name(dev) };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { vf_free(p) };
+    Some(s)
+}
+/// Call `f` (on a background thread) whenever the system's default output device changes.
+pub fn watch_default_output(f: OutputFn) {
+    unsafe { vf_watch_default_output(f) }
 }
 
 /// An owned CVPixelBuffer reference.

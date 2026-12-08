@@ -19,7 +19,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allPids, cpuSeconds, mem, tree } from "./proc.ts";
+import { allPids, cpuSeconds, isolateState, mem, tree } from "./proc.ts";
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d?: string): string => {
@@ -40,6 +40,7 @@ const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const out = opt("out", join("measurements", `${stamp}_soak`));
 mkdirSync(out, { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "soak-"));
+isolateState(scratch);
 const sock = join(scratch, "control.sock");
 const cfg = argv.includes("--settings") ? opt("settings") : join(scratch, "settings");
 mkdirSync(cfg, { recursive: true });
@@ -56,7 +57,11 @@ const log = (e: Record<string, unknown>) => {
 };
 
 async function cli(...a: string[]): Promise<Record<string, unknown>> {
-  const p = Bun.spawn([bin, ...a, "--socket", sock, "--config-dir", cfg], { stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([bin, ...a, "--socket", sock, "--config-dir", cfg], {
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [o] = await Promise.all([new Response(p.stdout).text(), p.exited]);
   try {
     return JSON.parse(o) as Record<string, unknown>;
@@ -159,7 +164,11 @@ function trend(pick: (s: Sample) => number, from: number, to: number) {
 }
 
 // 1. Start the app and play, muted at the source.
-const app = Bun.spawn([bin, "app", "--socket", sock, "--config-dir", cfg], { stdout: "ignore", stderr: "ignore" });
+const app = Bun.spawn([bin, "app", "--socket", sock, "--config-dir", cfg], {
+  env: process.env,
+  stdout: "ignore",
+  stderr: "ignore",
+});
 appPid = app.pid;
 for (let i = 0; i < 100; i++) {
   await sleep(0.1);
