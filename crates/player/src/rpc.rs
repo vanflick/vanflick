@@ -21,7 +21,7 @@ pub fn socket_path(override_path: Option<&Path>) -> PathBuf {
 }
 
 fn status_schema() -> Value {
-    json!({
+    let mut v = json!({
         "type": "object",
         "required": ["state", "pid"],
         "properties": {
@@ -53,9 +53,9 @@ fn status_schema() -> Value {
                     "kind": {"enum": ["layer_flush", "layer_replace", "clock", "clock_lost", "start_refused"]}, "trigger": {"enum": ["pull_thread", "watchdog", "pipeline"]},
                     "unix_s": {"type": "integer"}, "position_s": {"type": ["number", "null"]}, "gap_s": {"type": ["number", "null"]}}},
             "memory": {"type": "object", "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded."},
-            "located": {"type": "object", "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "located": {"type": "object", "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
                 "properties": {
-                    "extractor": {"type": ["string", "null"]}, "extractor_found_by": {"enum": ["setting", "PATH", "install folder", "login shell", null]},
+                    "extractor": {"type": ["string", "null"]}, "extractor_found_by": {"enum": ["setting", "own copy", "PATH", "install folder", "login shell", null]},
                     "extractor_error": {"type": ["string", "null"], "description": "Where it looked and the setting to set, when the extractor was not found."},
                     "deno": {"type": ["string", "null"]}, "deno_found_by": {"enum": ["PATH", "install folder", "login shell", null]}}},
             "pid": {"type": "integer", "description": "The app process."},
@@ -63,7 +63,21 @@ fn status_schema() -> Value {
             "window_on_screen": {"type": "boolean", "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen)."},
             "window_id": {"type": ["integer", "null"], "description": "The window's number while it is on screen (screencapture -l <id> captures only this window)."}
         }
-    })
+    });
+    v["properties"]["yt_dlp"] = yt_dlp_schema();
+    v
+}
+
+/// `status.yt_dlp` (its own value: one more level inside `status_schema` would pass the json! macro's recursion limit).
+fn yt_dlp_schema() -> Value {
+    json!({"type": "object", "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+                "properties": {
+                    "path": {"type": ["string", "null"]}, "found_by": {"enum": ["setting", "own copy", "PATH", "install folder", "login shell", null]},
+                    "version": {"type": ["string", "null"]}, "channel": {"enum": ["nightly", "stable", null]},
+                    "update": {"enum": ["nightly", "stable", "off"]}, "self_update": {"type": "boolean"},
+                    "own_copy": {"type": "object"}, "last_check_unix": {"type": ["integer", "null"]},
+                    "last_check": {"type": ["string", "null"]}, "last_check_reason": {"type": ["string", "null"]},
+                    "updating": {"type": "boolean"}}})
 }
 
 /// Every method: name, summary, params (JSON Schema), result (JSON Schema), and the CLI form.
@@ -155,6 +169,7 @@ pub fn schema() -> Value {
             {"name": "config", "summary": "The settings folder and the effective settings with where each value came from; show adds located, the extractor and Deno as found from this command's environment (status shows what the running app found).", "cli": "config path | config show [--origin]"},
             {"name": "add", "summary": "Add one entry to the settings folder as a new file.", "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit] | add channel --url <channel address, @handle or channel id> [--title <t>] [--note <n>] [--no-commit]"},
             {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark | list channel"},
+            {"name": "yt-dlp", "summary": "The app's own copy of yt-dlp (official standalone macOS build, nightly channel unless extractor.update says stable or off). status: the yt-dlp this command would use, its version and channel, the own copy and the last update check (read from disk; the app need not run; the same object as status.yt_dlp). update: check the channel now and install a newer build, verified against the release's SHA2-256SUMS and swapped in while no extractor runs, keeping the build before it (--force installs the latest even when it is installed). The app checks by itself at most once a day, and after a failure that looks like a YouTube change at most once an hour.", "cli": "yt-dlp status | yt-dlp update [--force]"},
             {"name": "signin", "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket.", "cli": "signin set | signin status | signin remove"},
             {"name": "mcp", "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host).", "cli": "mcp"},
             {"name": "version", "summary": "Version and build facts.", "cli": "version"}

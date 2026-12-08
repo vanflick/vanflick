@@ -304,6 +304,10 @@ impl Session {
                                 let since = first.elapsed().as_secs_f64();
                                 if let Some(pause) = start::pause_before(attempt, since) {
                                     refused = Some((first, attempt + 1));
+                                    if attempt == 0 {
+                                        // Often a change on YouTube's side that a newer yt-dlp handles (ytdlp.rs).
+                                        crate::ytdlp::note_failure("start_refused");
+                                    }
                                     let v = json!({
                                         "kind": "start_refused",
                                         "trigger": "pipeline",

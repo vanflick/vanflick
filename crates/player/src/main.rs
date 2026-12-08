@@ -17,6 +17,7 @@ mod signin;
 mod start;
 mod timing;
 mod watchdog;
+mod ytdlp;
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -332,6 +333,54 @@ fn signin_cmd(g: &Global, args: Vec<String>) -> ExitCode {
     }
 }
 
+/// yt-dlp status (what the app would use and the last update check, read here; no app needed) | yt-dlp update
+/// [--force] (check the channel now and install a newer build; the app runs this itself, at most daily).
+fn ytdlp_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let force = take_flag(&mut args, "--force");
+    let reason = take_opt(&mut args, "--reason").unwrap_or_else(|| "manual".into());
+    let l = match load_settings(g) {
+        Ok(l) => l,
+        Err(e) => return fail(1, e),
+    };
+    let s = &l.settings.extractor;
+    match args.first().map(String::as_str).unwrap_or("status") {
+        "status" => {
+            let tools = locate::tools(s);
+            if let Ok(f) = &tools.extractor
+                && f.via != locate::OWN_COPY
+            {
+                ytdlp::remember_other_version(&f.path);
+            }
+            out(&ytdlp::status(s, &tools));
+            ExitCode::SUCCESS
+        }
+        "update" => {
+            let Some(want) = ytdlp::wanted(s) else {
+                return fail(
+                    1,
+                    if s.update == "off" {
+                        "self-update is off (extractor.update = \"off\")".to_string()
+                    } else {
+                        format!(
+                            "extractor.command is {:?}; the own copy is used only when it is {:?}",
+                            s.command,
+                            ytdlp::DEFAULT_COMMAND
+                        )
+                    },
+                );
+            };
+            match ytdlp::update(want, &reason, force) {
+                Ok(v) => {
+                    out(&v);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(1, e),
+            }
+        }
+        _ => usage(),
+    }
+}
+
 fn seek(g: &Global, args: Vec<String>) -> ExitCode {
     let [a] = args.as_slice() else { return usage() };
     let params = if a.starts_with('+') || a.starts_with('-') {
@@ -411,6 +460,7 @@ fn main() -> ExitCode {
         "feed" => feed(&g, args),
         "history" | "watch-later" => account_list(&g, &cmd, args),
         "signin" => signin_cmd(&g, args),
+        "yt-dlp" => ytdlp_cmd(&g, args),
         "volume" => volume(&g, args),
         "schema" => {
             out(&rpc::schema());
@@ -459,7 +509,9 @@ fn main() -> ExitCode {
                 "show" => match load_settings(&g) {
                     Ok(l) => {
                         let mut v = json!({"folder": g.config_dir, "files": l.files, "settings": serde_json::to_value(&l.settings).unwrap_or_default()});
-                        v["located"] = locate::tools(&l.settings.extractor.command).to_json();
+                        let tools = locate::tools(&l.settings.extractor);
+                        v["located"] = tools.to_json();
+                        v["yt_dlp"] = ytdlp::status(&l.settings.extractor, &tools);
                         if args.iter().any(|a| a == "--origin") {
                             v["origin"] = json!(l.origin);
                         }

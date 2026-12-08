@@ -51,9 +51,13 @@ pub struct Window {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Extractor {
-    /// The extractor program (yt-dlp). A path is used as given; a bare name is looked up in PATH, the usual install
-    /// folders, then the login shell's PATH (locate.rs).
+    /// The extractor program (yt-dlp). A path is used as given. The default, `yt-dlp`, is the app's own copy
+    /// (ytdlp.rs) when `update` is not off and one is installed; otherwise a bare name is looked up in PATH, the usual
+    /// install folders, then the login shell's PATH (locate.rs).
     pub command: String,
+    /// The app's own copy of yt-dlp: which official channel it follows and keeps up to date ("nightly" or "stable"),
+    /// or "off" to use neither the own copy nor its updates.
+    pub update: String,
     /// Extra arguments passed before the URL.
     pub args: Vec<String>,
     pub timeout_secs: u64,
@@ -96,7 +100,8 @@ impl Default for Window {
 impl Default for Extractor {
     fn default() -> Self {
         Self {
-            command: "yt-dlp".into(),
+            command: crate::ytdlp::DEFAULT_COMMAND.into(),
+            update: "nightly".into(),
             args: vec![],
             timeout_secs: 90,
         }
@@ -115,6 +120,15 @@ pub fn folder(override_dir: Option<&Path>) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"));
     base.join(brand::CONFIG_DIR)
+}
+
+/// The app's own data (its copy of yt-dlp): `$<PREFIX>_DATA_DIR`, else `~/Library/Application Support/<bundle id>`.
+/// The settings folder stays the user's; the app writes only here and to its logs.
+pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os(brand::env_var("DATA_DIR")).filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    home().join("Library/Application Support").join(brand::BUNDLE_ID)
 }
 
 /// Where the app and the player write their logs.
@@ -191,6 +205,7 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     let settings: Settings = Value::Table(merged)
         .try_into()
         .map_err(|e: toml::de::Error| format!("settings: {e}"))?;
+    crate::ytdlp::channel(&settings.extractor.update).map_err(|e| format!("settings: {e}"))?;
     Ok(Loaded { settings, origin, files })
 }
 
@@ -347,6 +362,16 @@ mod tests {
         assert_eq!(l.settings.window.width, 862);
         assert!(l.origin["player.max_height"].ends_with("settings.local.toml"));
         assert_eq!(l.origin["window.width"], "built-in");
+    }
+
+    #[test]
+    fn update_channel_is_checked() {
+        let d = tmpdir("update");
+        assert_eq!(load(&d).unwrap().settings.extractor.update, "nightly");
+        std::fs::write(d.join("settings.toml"), "[extractor]\nupdate = \"stable\"\n").unwrap();
+        assert_eq!(load(&d).unwrap().settings.extractor.update, "stable");
+        std::fs::write(d.join("settings.toml"), "[extractor]\nupdate = \"weekly\"\n").unwrap();
+        assert!(load(&d).err().is_some_and(|e| e.contains("extractor.update")));
     }
 
     #[test]

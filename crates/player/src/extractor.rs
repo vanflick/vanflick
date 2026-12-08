@@ -118,8 +118,18 @@ impl YtDlp<'_> {
     /// there when it exits is read and dropped.
     pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>, cookies: Option<&str>) -> Result<Run, String> {
         let t0 = Instant::now();
-        let tools = crate::locate::tools(&self.0.command);
-        let exe = &tools.extractor.as_ref().map_err(String::clone)?.path;
+        let tools = crate::locate::tools(self.0);
+        let found = tools.extractor.as_ref().map_err(|e| match crate::ytdlp::updating() {
+            true => format!("yt-dlp is still being downloaded (first start); try again in a minute. {e}"),
+            false => e.clone(),
+        })?;
+        // The own copy: no update swaps it while this runs, and it runs from its real folder (versions/...), so a swap
+        // right after it starts does not change the files under it (ytdlp.rs).
+        let _guard = (found.via == crate::locate::OWN_COPY).then(crate::ytdlp::run_guard);
+        let real = (found.via == crate::locate::OWN_COPY)
+            .then(|| std::fs::canonicalize(&found.path).ok())
+            .flatten();
+        let exe = real.as_ref().unwrap_or(&found.path);
         let mut cmd = Command::new(exe);
         cmd.env("PATH", &tools.child_path); // so yt-dlp finds Deno (locate.rs)
         let pair = match cookies {

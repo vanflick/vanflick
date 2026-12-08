@@ -41,6 +41,11 @@
       "summary": "List entries of a kind from the settings folder."
     },
     {
+      "cli": "yt-dlp status | yt-dlp update [--force]",
+      "name": "yt-dlp",
+      "summary": "The app's own copy of yt-dlp (official standalone macOS build, nightly channel unless extractor.update says stable or off). status: the yt-dlp this command would use, its version and channel, the own copy and the last update check (read from disk; the app need not run; the same object as status.yt_dlp). update: check the channel now and install a newer build, verified against the release's SHA2-256SUMS and swapped in while no extractor runs, keeping the build before it (--force installs the latest even when it is installed). The app checks by itself at most once a day, and after a failure that looks like a YouTube change at most once an hour."
+    },
+    {
       "cli": "signin set | signin status | signin remove",
       "name": "signin",
       "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket."
@@ -179,7 +184,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -211,6 +216,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -342,6 +348,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -811,7 +886,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -843,6 +918,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -974,6 +1050,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -1073,7 +1218,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -1105,6 +1250,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -1236,6 +1382,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -1335,7 +1550,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -1367,6 +1582,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -1498,6 +1714,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -1618,7 +1903,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -1650,6 +1935,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -1781,6 +2067,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -1890,7 +2245,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -1922,6 +2277,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -2053,6 +2409,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -2152,7 +2577,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -2184,6 +2609,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -2315,6 +2741,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [
@@ -2414,7 +2909,7 @@
             ]
           },
           "located": {
-            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
             "properties": {
               "deno": {
                 "type": [
@@ -2446,6 +2941,7 @@
               "extractor_found_by": {
                 "enum": [
                   "setting",
+                  "own copy",
                   "PATH",
                   "install folder",
                   "login shell",
@@ -2577,6 +3073,75 @@
           "window_on_screen": {
             "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
             "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "required": [

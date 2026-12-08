@@ -16,8 +16,12 @@ width = 862
 height = 485
 
 [extractor]
-# The extractor program. yt-dlp finds Deno on PATH by itself for YouTube's challenges.
+# The extractor program. yt-dlp finds Deno on PATH by itself for YouTube's challenges. The default, "yt-dlp", means the
+# app's own copy once it has one (see update), else yt-dlp found on PATH; a full path is used as given.
 command = "yt-dlp"
+# The app's own copy of yt-dlp (the official standalone macOS build): "nightly" (default) or "stable" picks the channel
+# it follows and updates from, at most once a day; "off" uses neither the copy nor its updates (docs/yt-dlp.md).
+update = "nightly"
 args = []
 timeout_secs = 90
 
