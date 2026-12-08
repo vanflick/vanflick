@@ -91,3 +91,35 @@ The negative slopes of runs 1 and 3 come from the stalls: a frozen video stops d
 The local fixture also restarts at every loop and did not freeze in 40 minutes, and neither freeze happened in the first loop of a run. The fixture's dropped frames came in one stretch: 0.6 % in loops 1, 2 and 4, about 40 % for 8 minutes of loop 3, with frames still flowing (no stall), on a machine that also runs other services.
 
 Both are now recovered from (see "Recovery" above); the second soak, below, ran the build with the recoveries.
+
+## Soak 2, 2026-12-08 (M1): with the recoveries
+
+The same soak on the same Apple M1 Mac mini with the merged build of the recoveries (#13), started the same way (an `Interactive` launchd job in the desktop session, signed out, muted at the source, the window on screen at every status read): three 40-minute runs of Big Buck Bunny's YouTube stream (VP9 1080p60, format 303, with Opus 251) and a 40-minute control on the local VP9 fixture, the video looped from the start when it ended. The extractor ran through `scripts/extractor-once.sh`: **one YouTube lookup for the whole soak** (the first soak's wrapper made three), reused by every run; no bot check. Per-run numbers, and every recovery with its facts: [watchdog-soak-2026-12-08.json](watchdog-soak-2026-12-08.json).
+
+| run | loops completed | stalls | recoveries | frames dropped by the layer | tree CPU % median | tree footprint MB median · p95 · max | footprint slope MB/h |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| YouTube 1 | 3 | 0 | 0 | 589 of 143,200 (0.41 %) | 17.3 | 155.3 · 156.7 · 158.3 | +5.7 ± 0.2 |
+| YouTube 2 | 3 | 0 | 1 (layer flushed, picture still 0.43 s) | 348 of 142,700 (0.24 %) | 17.1 | 153.3 · 155.9 · 160.6 | −1.1 ± 0.2 |
+| YouTube 3 | 3 | 0 | 0 | 6,817 of 143,500 (4.75 %) | 17.4 | 151.6 · 153.5 · 156.0 | −1.6 ± 0.2 |
+| local fixture | 3 | 0 | 0 | 286 of 143,700 (0.20 %) | 15.9 | 131.1 · 133.7 · 134.9 | +1.0 ± 0.1 |
+
+Every status read said `playing` (or `ended` at a loop's end); every loop played to its end and restarted. Frames shown, as the layer counts them: 142,598, 142,363, 136,703 and 143,376.
+
+**The first freeze happened again and was recovered from.** In YouTube 2, second loop, at position 36.07 s (minute 11 of the run): the display layer stopped taking frames (`readyForMoreMediaData` false, not failed, not waiting for a flush, no error) while its clock was 0.42 s past the last frame it had been given, as in the first soak. The pull thread flushed it 0.5 s after it started refusing; the next frame was taken 8 ms after the flush. The picture stood still 0.43 s, no stall was reported, and the video played on to the end of the run. In the first soak the same freeze lasted from minute 27 to the end of the run.
+
+**The second freeze did not recur.** No pipeline clock stood still and no clock was lost in 12 loop restarts (9 on YouTube); the first soak had one such freeze in 7 YouTube restarts, so its absence here says little on its own, and the recovery for it is the one exercised by `measure:stall`.
+
+Dropped frames: in YouTube 3 nearly all came in one stretch, 6,496 in the third loop (17 % of its frames for about 8 minutes) with frames still reaching the layer on time (none late) and the machine's load average between 1.6 and 3.6. The first soak's control had the same kind of stretch. Elsewhere 0.2 to 0.6 % per loop at most. Footprint does not grow in any run (slopes within ±6 MB/h, the per-10-minute medians flat after the first 10 minutes); 12 to 12.2 MB after `stop`.
+
+Against the first soak (2026-12-07):
+
+| | first soak | second soak |
+| --- | --- | --- |
+| YouTube lookups | 3 | 1 |
+| YouTube loops completed | 7 | 9 |
+| permanent freezes (stalls without end) | 2 (from minute 27 and from minute 21 to the end of their runs) | 0 |
+| recoveries | none (the build had none) | 1 layer flush, picture still 0.43 s |
+| frames dropped, YouTube runs | 0.04 %, 0.51 %, 0.64 % | 0.41 %, 0.24 %, 4.75 % |
+| tree CPU % median, YouTube runs | 16.0, 17.0, 10.4 (lower while frozen) | 17.3, 17.1, 17.4 |
+| tree footprint MB median, YouTube runs | 154.6, 159.8, 158.7 | 155.3, 153.3, 151.6 |
+| fixture control: drops, footprint median | 5.6 %, 138.4 MB | 0.20 %, 131.1 MB |
