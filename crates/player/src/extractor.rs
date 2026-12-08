@@ -139,8 +139,12 @@ impl YtDlp<'_> {
                 });
             }
         }
-        cmd.args(args)
+        // The settings' extra arguments go before the `--` that ends the options (after it they would be taken for
+        // links), and after ours, so they can override them.
+        let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+        cmd.args(&args[..end])
             .args(&self.0.args)
+            .args(&args[end..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

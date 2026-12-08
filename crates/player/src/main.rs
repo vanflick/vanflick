@@ -14,6 +14,7 @@ mod recovery;
 mod rpc;
 mod settings;
 mod signin;
+mod start;
 mod timing;
 mod watchdog;
 
