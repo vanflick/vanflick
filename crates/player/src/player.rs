@@ -173,6 +173,7 @@ fn play(params: &Value) -> Result<Value, String> {
         c.resolving = false;
         match res {
             Err(e) => {
+                crate::settings::log_line("player.log", "player", &format!("could not resolve {url}: {e}"));
                 if SHOW_ERRORS.get().is_some_and(|s| *s) || ffi::window_visible() {
                     ffi::window_message("This video could not be played.");
                     ffi::window_show(brand::DISPLAY_NAME);

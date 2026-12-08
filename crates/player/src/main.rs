@@ -7,6 +7,7 @@ mod extractor;
 mod feeds;
 mod ffi;
 mod link;
+mod locate;
 mod mcp;
 mod player;
 mod recovery;
@@ -457,6 +458,7 @@ fn main() -> ExitCode {
                 "show" => match load_settings(&g) {
                     Ok(l) => {
                         let mut v = json!({"folder": g.config_dir, "files": l.files, "settings": serde_json::to_value(&l.settings).unwrap_or_default()});
+                        v["located"] = locate::tools(&l.settings.extractor.command).to_json();
                         if args.iter().any(|a| a == "--origin") {
                             v["origin"] = json!(l.origin);
                         }

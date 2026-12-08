@@ -51,7 +51,8 @@ pub struct Window {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Extractor {
-    /// The extractor program (yt-dlp), found on PATH unless a path is given.
+    /// The extractor program (yt-dlp). A path is used as given; a bare name is looked up in PATH, the usual install
+    /// folders, then the login shell's PATH (locate.rs).
     pub command: String,
     /// Extra arguments passed before the URL.
     pub args: Vec<String>,
@@ -119,6 +120,19 @@ pub fn folder(override_dir: Option<&Path>) -> PathBuf {
 /// Where the app and the player write their logs.
 pub fn log_dir() -> PathBuf {
     home().join("Library/Logs").join(brand::BUNDLE_ID)
+}
+
+/// Append one line to a log in `log_dir()` (`app.log`, `player.log`). An app started by macOS has no terminal and its
+/// standard error goes nowhere, so failures are written here.
+pub fn log_line(file: &str, who: &str, line: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = std::fs::create_dir_all(log_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_dir().join(file)) {
+        let _ = f.write_all(format!("{now} {who}[{}]: {line}\n", std::process::id()).as_bytes());
+    }
 }
 
 pub fn home() -> PathBuf {

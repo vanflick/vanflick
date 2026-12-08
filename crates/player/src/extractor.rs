@@ -118,7 +118,10 @@ impl YtDlp<'_> {
     /// there when it exits is read and dropped.
     pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>, cookies: Option<&str>) -> Result<Run, String> {
         let t0 = Instant::now();
-        let mut cmd = Command::new(&self.0.command);
+        let tools = crate::locate::tools(&self.0.command);
+        let exe = &tools.extractor.as_ref().map_err(String::clone)?.path;
+        let mut cmd = Command::new(exe);
+        cmd.env("PATH", &tools.child_path); // so yt-dlp finds Deno (locate.rs)
         let pair = match cookies {
             Some(_) => Some(UnixStream::pair().map_err(|e| format!("socket pair: {e}"))?),
             None => None,
@@ -143,7 +146,7 @@ impl YtDlp<'_> {
             .stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("could not start the extractor ({}): {e}", self.0.command))?;
+            .map_err(|e| format!("could not start the extractor ({}): {e}", exe.display()))?;
         let pid = child.id() as i32;
         let cookie_t = match (pair, cookies) {
             (Some((mut ours, theirs)), Some(text)) => {

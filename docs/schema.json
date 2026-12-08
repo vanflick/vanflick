@@ -28,7 +28,7 @@
     {
       "cli": "config path | config show [--origin]",
       "name": "config",
-      "summary": "The settings folder and the effective settings with where each value came from."
+      "summary": "The settings folder and the effective settings with where each value came from; show adds located, the extractor and Deno as found from this command's environment (status shows what the running app found)."
     },
     {
       "cli": "add bookmark --title <t> --url <u> [--note <n>] [--no-commit] | add channel --url <channel address, @handle or channel id> [--title <t>] [--note <n>] [--no-commit]",
@@ -176,6 +176,48 @@
               "object",
               "null"
             ]
+          },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
           },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
@@ -766,6 +808,48 @@
               "null"
             ]
           },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -985,6 +1069,48 @@
               "null"
             ]
           },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1203,6 +1329,48 @@
               "object",
               "null"
             ]
+          },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
           },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
@@ -1444,6 +1612,48 @@
               "null"
             ]
           },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1673,6 +1883,48 @@
               "null"
             ]
           },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -1892,6 +2144,48 @@
               "null"
             ]
           },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
             "type": "object"
@@ -2110,6 +2404,48 @@
               "object",
               "null"
             ]
+          },
+          "located": {
+            "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
           },
           "memory": {
             "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
