@@ -1,10 +1,16 @@
-//! The player process: the video window and one playback session, started by the app (app.rs) for a video and ended
-//! when the video stops, so everything playback held (GStreamer's plugins and caches, the decoder service, the layer,
-//! malloc's fragmented pages) goes back to the system with it. AppKit runs on the main thread; the app talks to this
-//! process over a private control socket with the same methods as the public one.
+//! The player process: one playback session, started by the app (app.rs) for a video and ended when the video stops,
+//! so everything playback held (GStreamer's plugins and caches, the decoder service, the layer, malloc's fragmented
+//! pages) goes back to the system with it. AppKit runs on the main thread; the app talks to this process over a private
+//! control socket with the same methods as the public one, plus `view` and `options`.
+//!
+//! The picture: the display layer sits in a Core Animation context that the app shows in its own video window
+//! (presenter.m), so the window, the menu bar and the context menu are the app's. The player tells the app what to show
+//! as JSON lines on its standard output: {"event": "show", "context": <id>, "title": ...} and {"event": "message",
+//! "text": ...}. Where the system offers no such context, the player shows a window of its own, as before.
 use crate::engine::{Options, Session, State};
-use crate::extractor::{Extractor, Request, Resolved, YtDlp};
+use crate::extractor::{Extractor, Request, Resolved, Want, YtDlp};
 use crate::link::{self, Source};
+use crate::options::Prefs;
 use crate::settings::Settings;
 use crate::{brand, ffi, rpc};
 use serde_json::{Value, json};
@@ -12,6 +18,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 struct Ctl {
@@ -25,6 +32,10 @@ struct Ctl {
     volume: f64,
     mute: bool,
     socket: PathBuf,
+    /// The playback options the app sent (options.rs); restarts use them too.
+    prefs: Prefs,
+    /// A codec asked for by this video's play request (play --codec), until an options change replaces it.
+    play_codec: Option<String>,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -36,8 +47,82 @@ fn ctl() -> &'static Arc<Mutex<Ctl>> {
     CTL.get().expect("controller initialised")
 }
 
+/// Set once the app was told to show the video (hosted), so later messages go there too.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// One event line for the app on standard output.
+fn emit(v: Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+/// Show the video: in the app's window (hosted), or in the player's own window (fallback). An empty title keeps it.
+pub fn show(title: &str) {
+    match ffi::remote_context_id() {
+        Some(id) => {
+            SHOWN.store(true, Relaxed);
+            emit(json!({"event": "show", "context": id, "title": title}));
+        }
+        None => ffi::window_show(title),
+    }
+}
+
+/// A short line over the picture ("" hides it), wherever the video is shown.
+pub fn message(text: &str) {
+    match ffi::remote_context_id() {
+        Some(_) => emit(json!({"event": "message", "text": text})),
+        None => ffi::window_message(text),
+    }
+}
+
+/// Whether the video is showing (in the app's window or the player's own).
+fn shown() -> bool {
+    match ffi::remote_context_id() {
+        Some(_) => SHOWN.load(Relaxed),
+        None => ffi::window_visible(),
+    }
+}
+
+/// What to pick for this video: the play request's codec, else the chosen codec, else the settings order (auto).
+fn want_codecs(settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) -> Vec<String> {
+    codec_order(settings, play_codec.or(Some(prefs.codec.as_str())))
+}
+
+/// The session options from the settings and the chosen playback options.
+fn session_options(settings: &Settings, prefs: &Prefs, volume: f64, mute: bool, start_s: f64) -> Options {
+    Options {
+        volume,
+        mute,
+        lookahead_ms: settings.player.lookahead_ms,
+        start_s,
+        // No picture to watch with sound only.
+        stall_after_s: if prefs.audio_only { 0.0 } else { settings.player.stall_after_s },
+        audio_only: prefs.audio_only,
+        buffer: crate::options::buffer_limits(&prefs.buffer),
+        hw_decode: prefs.hw_decode,
+        speed: prefs.speed,
+    }
+}
+
+/// Choose this video's streams again from the formats the extractor listed, for the current options (no new request).
+fn repick(r: &mut Resolved, settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) {
+    let codecs = want_codecs(settings, prefs, play_codec);
+    r.repick(&Want {
+        codecs: &codecs,
+        max_height: prefs.max_height(settings),
+        max_fps: prefs.fps,
+        audio_only: prefs.audio_only,
+    });
+}
+
 /// Codecs to ask for: the requested one, or (auto) the settings order filtered to what this Mac decodes in hardware.
 pub fn codec_order(settings: &Settings, requested: Option<&str>) -> Vec<String> {
+    codec_order_with(settings, requested, &hw_supported)
+}
+
+/// `codec_order` with the hardware answer given (tests, and the app's cached answer).
+pub fn codec_order_with(settings: &Settings, requested: Option<&str>, hw_supported: &dyn Fn(&str) -> bool) -> Vec<String> {
     match requested {
         Some(c) if c != "auto" => vec![c.to_string()],
         _ => {
@@ -73,6 +158,7 @@ fn status_of(c: &Ctl) -> Value {
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
         "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null,
         "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
+        "hosted": ffi::remote_context_id().is_some(), "options": c.prefs.to_json(),
     });
     if let Some(r) = &c.resolved {
         v["title"] = json!(r.title);
@@ -139,9 +225,13 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     let start_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
     let gen_now;
-    let (settings, mute) = {
+    let (settings, mute, prefs) = {
         let mut c = ctl().lock().unwrap();
         stop_locked(&mut c);
+        if let Some(o) = params.get("options") {
+            c.prefs.apply(o)?;
+        }
+        c.play_codec = codec.clone().filter(|c| c != "auto");
         if let Some(m) = params.get("mute").and_then(Value::as_bool) {
             c.mute = m;
         }
@@ -150,10 +240,11 @@ fn play(params: &Value) -> Result<Value, String> {
         c.resolved = None;
         c.url = Some(url.clone());
         gen_now = c.generation;
-        (c.settings.clone(), c.mute)
+        (c.settings.clone(), c.mute, c.prefs.clone())
     };
     std::thread::spawn(move || {
-        let codecs = codec_order(&settings, codec.as_deref());
+        let play_codec = codec.filter(|c| c != "auto");
+        let codecs = want_codecs(&settings, &prefs, play_codec.as_deref());
         let res = match (cached, &source) {
             (Some(r), _) => Ok(r),
             (None, Source::Direct { uri, title }) => Ok(Resolved::direct(uri, title)),
@@ -162,7 +253,8 @@ fn play(params: &Value) -> Result<Value, String> {
                 YtDlp(&settings.extractor).resolve(&Request {
                     url: u,
                     codecs: &codecs,
-                    max_height: settings.player.max_height,
+                    max_height: prefs.max_height(&settings),
+                    max_fps: prefs.fps,
                     cookies: cookie.as_ref().map(|c| c.as_str()),
                 })
             }
@@ -178,24 +270,19 @@ fn play(params: &Value) -> Result<Value, String> {
                 if crate::ytdlp::looks_like_youtube_change(&e) {
                     crate::ytdlp::note_failure("resolve");
                 }
-                if SHOW_ERRORS.get().is_some_and(|s| *s) || ffi::window_visible() {
-                    ffi::window_message("This video could not be played.");
-                    ffi::window_show(brand::DISPLAY_NAME);
+                if SHOW_ERRORS.get().is_some_and(|s| *s) || shown() {
+                    message("This video could not be played.");
+                    show(brand::DISPLAY_NAME);
                 }
                 c.error = Some(e)
             }
-            Ok(r) => {
-                let o = Options {
-                    volume: c.volume,
-                    mute,
-                    lookahead_ms: settings.player.lookahead_ms,
-                    start_s,
-                    stall_after_s: settings.player.stall_after_s,
-                };
+            Ok(mut r) => {
+                repick(&mut r, &settings, &prefs, play_codec.as_deref());
+                let o = session_options(&settings, &prefs, c.volume, mute, start_s);
                 match Session::start(&r, &o) {
                     Ok(s) => {
-                        ffi::window_message("");
-                        ffi::window_show(&format!("{} — {}", r.title, brand::DISPLAY_NAME));
+                        show(&format!("{} — {}", r.title, brand::DISPLAY_NAME));
+                        message(if prefs.audio_only { "Audio only" } else { "" });
                         c.session = Some(s);
                     }
                     Err(e) => c.error = Some(e),
@@ -211,19 +298,109 @@ fn play(params: &Value) -> Result<Value, String> {
 /// not run again). Used after the end: resume, toggle and seek all land here then.
 fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
     let r = c.resolved.clone().ok_or("nothing to restart")?;
+    crate::settings::log_line(
+        "player.log",
+        "player",
+        &format!("restarting the stream at {start_s:.1} s ({})", r.video_format),
+    );
     let (volume, mute) = c.session.as_ref().map(|s| s.volume()).unwrap_or((c.volume, c.mute));
+    let carried = c.session.as_ref().map(|s| s.outputs());
     if let Some(s) = c.session.take() {
         drop(s); // stops the pipeline and releases the presenter first
     }
-    let o = Options {
-        volume,
-        mute,
-        lookahead_ms: c.settings.player.lookahead_ms,
-        start_s,
-        stall_after_s: c.settings.player.stall_after_s,
-    };
-    c.session = Some(Session::start(&r, &o)?);
+    let o = session_options(&c.settings, &c.prefs, volume, mute, start_s);
+    let s = Session::start(&r, &o)?;
+    if let Some(o) = carried {
+        s.add_outputs(o);
+    }
+    c.session = Some(s);
+    message(if c.prefs.audio_only { "Audio only" } else { "" });
     Ok(())
+}
+
+/// Apply changed playback options to the loaded video: volume and mute in place; the others pick the streams again
+/// from the listed formats and restart at the current position (paused stays paused). Returns how each was applied.
+fn apply_options(params: &Value) -> Result<Value, String> {
+    let mut c = ctl().lock().unwrap();
+    let changed = c.prefs.apply(params.get("options").unwrap_or(&json!({})))?;
+    if changed.contains(&"codec") {
+        c.play_codec = None; // the menu's codec replaces the one this video was asked with
+    }
+    let mut applied = serde_json::Map::new();
+    let restart: Vec<&str> = changed.iter().copied().filter(|k| !crate::options::IN_PLACE.contains(k)).collect();
+    if changed.contains(&"volume") || changed.contains(&"mute") {
+        // Only what changed: a new volume leaves a video muted by its play request muted.
+        let vol = changed.contains(&"volume").then_some(c.prefs.volume);
+        let mute = changed.contains(&"mute").then_some(c.prefs.mute);
+        c.volume = vol.unwrap_or(c.volume);
+        c.mute = mute.unwrap_or(c.mute);
+        if let Some(s) = &c.session {
+            s.set_volume(vol, mute);
+        }
+        for k in changed.iter().filter(|k| crate::options::IN_PLACE.contains(k)) {
+            applied.insert(k.to_string(), json!(if c.session.is_some() { "now" } else { "next video" }));
+        }
+    }
+    if !restart.is_empty() {
+        let live = c.session.is_some() && c.resolved.is_some();
+        if live {
+            let (settings, prefs, pc) = (c.settings.clone(), c.prefs.clone(), c.play_codec.clone());
+            if let Some(r) = c.resolved.as_mut() {
+                repick(r, &settings, &prefs, pc.as_deref());
+            }
+            let s = c.session.as_ref().expect("checked");
+            let paused = s.state() == State::Paused;
+            let at = if s.state() == State::Ended {
+                0.0
+            } else {
+                s.position().unwrap_or(0.0)
+            };
+            restart_locked(&mut c, at)?;
+            if paused && let Some(s) = &c.session {
+                s.pause()?;
+            }
+        }
+        for k in restart {
+            applied.insert(k.to_string(), json!(if live { "now" } else { "next video" }));
+        }
+    }
+    let mut v = status_of(&c);
+    v["applied"] = Value::Object(applied);
+    Ok(v)
+}
+
+/// The system's default output changed: move the sound there, keeping the position. The audio sink alone is swapped
+/// when it can be (a gap of tens of milliseconds); otherwise the stream restarts at its position.
+extern "C" fn on_output_changed(device: u32) {
+    std::thread::spawn(move || {
+        let mut c = ctl().lock().unwrap();
+        let Some(s) = &c.session else { return };
+        if s.audio_device().as_deref() == Some(device.to_string().as_str()) {
+            return; // already there
+        }
+        let name = ffi::audio_device_name(device).unwrap_or_default();
+        match s.reroute_audio(device) {
+            Ok(_) => {}
+            Err(why) => {
+                let from = s.audio_device();
+                let t0 = std::time::Instant::now();
+                let (paused, at) = (s.state() == State::Paused, s.position().unwrap_or(0.0));
+                crate::settings::log_line(
+                    "player.log",
+                    "player",
+                    &format!("sound: the default output is now {name} ({device}); restarting the stream there ({why})"),
+                );
+                if restart_locked(&mut c, at).is_ok()
+                    && let Some(s) = &c.session
+                {
+                    if paused {
+                        let _ = s.pause();
+                    }
+                    s.note_output_restart(from, device, t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+    });
 }
 
 /// Whether the loaded video has played to its end.
@@ -309,9 +486,18 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(json!({"quitting": true}))
         }
         "show" => {
-            ffi::window_show("");
+            show("");
             Ok(status_of(&ctl().lock().unwrap()))
         }
+        // Private (the app's video window): its size in points, backing scale and whether it is on screen.
+        "view" => {
+            let n = |k: &str| params.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let on = params.get("on_screen").and_then(Value::as_bool).unwrap_or(false);
+            ffi::remote_set_view(n("width"), n("height"), n("scale"), on);
+            Ok(json!({"ok": true}))
+        }
+        // Private: the app's playback options changed (options.rs); applied to the loaded video.
+        "options" => apply_options(params).map_err(fail),
         "status" => Ok(status_of(&ctl().lock().unwrap())),
         // Private (the app's cache): the loaded link and its resolved streams, addresses included.
         "resolved" => {
@@ -389,6 +575,7 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
     gstreamer::init().map_err(|e| format!("GStreamer: {e}"))?;
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
+    let settings_copy = settings.clone();
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         settings,
         session: None,
@@ -400,8 +587,15 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
         volume,
         mute,
         socket: sock.clone(),
+        prefs: Prefs {
+            volume,
+            mute,
+            ..Prefs::from_settings(&settings_copy)
+        },
+        play_codec: None,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, true);
+    ffi::watch_default_output(on_output_changed);
     ffi::window_set_size(w, h);
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {

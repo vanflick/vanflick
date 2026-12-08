@@ -39,7 +39,7 @@ fn status_schema() -> Value {
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
             "frames": {"type": ["object", "null"], "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy."},
-            "audio": {"type": ["object", "null"], "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\"."},
+            "audio": {"type": ["object", "null"], "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\"."},
             "stall": {"type": ["object", "null"], "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
                 "properties": {
                     "for_s": {"type": "number"}, "position_s": {"type": ["number", "null"]},
@@ -66,7 +66,23 @@ fn status_schema() -> Value {
         }
     });
     v["properties"]["yt_dlp"] = yt_dlp_schema();
+    v["properties"]["options"] = options_schema();
     v
+}
+
+/// The playback options (options.rs): `status.options`, and the params of `options`.
+fn options_schema() -> Value {
+    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+        "properties": {
+            "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}], "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\"."},
+            "fps": {"oneOf": [{"const": "auto"}, {"const": 30}], "description": "Highest frame rate; auto: whatever the video has (up to 60)."},
+            "codec": {"enum": ["auto", "av1", "vp9", "h264"], "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md)."},
+            "audio_only": {"type": "boolean", "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode."},
+            "buffer": {"enum": ["small", "normal", "large"], "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks)."},
+            "hw_decode": {"type": "boolean", "description": "false: software decoders only (more CPU)."},
+            "speed": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "Playback rate; the pitch is kept (scaletempo)."},
+            "volume": {"type": "number", "minimum": 0, "maximum": 1},
+            "mute": {"type": "boolean"}}})
 }
 
 /// `status.yt_dlp` (its own value: one more level inside `status_schema` would pass the json! macro's recursion limit).
@@ -79,6 +95,20 @@ fn yt_dlp_schema() -> Value {
                     "own_copy": {"type": "object"}, "last_check_unix": {"type": ["integer", "null"]},
                     "last_check": {"type": ["string", "null"]}, "last_check_reason": {"type": ["string", "null"]},
                     "updating": {"type": "boolean"}}})
+}
+
+/// The `options` method (its own value: inside `schema` it would pass the json! macro's recursion limit).
+fn options_method() -> Value {
+    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
+             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]",
+             "params": {"type": "object", "additionalProperties": false, "properties": {
+                "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}]},
+                "fps": {"oneOf": [{"const": "auto"}, {"const": 30}]},
+                "codec": {"enum": ["auto", "av1", "vp9", "h264"]},
+                "audio_only": {"type": "boolean"}, "buffer": {"enum": ["small", "normal", "large"]}, "hw_decode": {"type": "boolean"},
+                "speed": {"type": "number", "minimum": 0.25, "maximum": 4}, "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"},
+                "reset": {"type": "boolean", "description": "Back to the defaults from the settings (applied like any other change)."}}},
+             "result": {"description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."}})
 }
 
 /// Every method: name, summary, params (JSON Schema), result (JSON Schema), and the CLI form.
@@ -165,6 +195,7 @@ pub fn schema() -> Value {
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"}}},
              "result": status.clone()},
+            options_method(),
             {"name": "stop", "summary": "Stop: the player process exits and its window closes, which gives back everything the video held.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
             {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},

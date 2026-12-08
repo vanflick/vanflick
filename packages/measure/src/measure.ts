@@ -3,14 +3,15 @@
 // physical footprint of the whole process tree every second (every 100 ms until the first frame), a 30 s warm-up after
 // the first frame, then a 300 s window; median and p95 per phase; the lifetime peak; `footprint` once mid-window.
 //   bun packages/measure/src/measure.ts --bin target/release/<command> --url <youtube url> [--codec vp9] [--warmup 30]
-//     [--window 300] [--idle 60] [--out measurements/<stamp>]
+//     [--window 300] [--idle 60] [--options "<options flags>"] [--out measurements/<stamp>]
+// --options sets playback options before the video, e.g. --options "--audio-only on" or "--hw-decode off --buffer small".
 // The app runs on its own socket and an empty settings folder (built-in defaults apply), muted at the source.
 // # PROCESS-STORM-OK: the sampling loops read kernel counters; the only processes spawned are one app, one play
 // command, and one status command every 10 s, each awaited before the next.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { allPids, mem, tree } from "./proc.ts";
+import { allPids, isolateState, mem, tree } from "./proc.ts";
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d?: string): string => {
@@ -25,10 +26,12 @@ const codec = opt("codec", "auto");
 const warmupSecs = Number(opt("warmup", "30"));
 const windowSecs = Number(opt("window", "300"));
 const idleSecs = Number(opt("idle", "60"));
+const options = opt("options", "").split(" ").filter(Boolean);
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const out = opt("out", join("measurements", `${stamp}_${codec}`));
 mkdirSync(out, { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "measure-"));
+isolateState(scratch);
 const sock = join(scratch, "control.sock");
 const cfg = join(scratch, "settings");
 mkdirSync(cfg);
@@ -45,7 +48,11 @@ const log = (e: Record<string, unknown>) => {
 };
 
 async function cli(...a: string[]): Promise<Record<string, unknown>> {
-  const p = Bun.spawn([bin, ...a, "--socket", sock, "--config-dir", cfg], { stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([bin, ...a, "--socket", sock, "--config-dir", cfg], {
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [o] = await Promise.all([new Response(p.stdout).text(), p.exited]);
   try {
     return JSON.parse(o) as Record<string, unknown>;
@@ -98,19 +105,25 @@ const stats = (v: number[]) => ({
 });
 
 // 1. Start the app (its window stays hidden until a video plays) and measure idle.
-const app = Bun.spawn([bin, "app", "--socket", sock, "--config-dir", cfg], { stdout: "ignore", stderr: "ignore" });
+const app = Bun.spawn([bin, "app", "--socket", sock, "--config-dir", cfg], {
+  env: process.env,
+  stdout: "ignore",
+  stderr: "ignore",
+});
 appPid = app.pid;
 for (let i = 0; i < 100; i++) {
   await sleep(0.1);
   if ((await cli("status")).state) break;
 }
 log({ ev: "app-started", pid: appPid });
+if (options.length) log({ ev: "options", status: (await cli("options", ...options)).options });
 await sleep(5);
 const idleBefore = await phase("idle", idleSecs);
 
 // 2. Play (muted at the source), sampling every 100 ms until the first frame is on the layer.
 const playT = now();
 const play = Bun.spawn([bin, "play", url, "--codec", codec, "--mute", "--socket", sock, "--config-dir", cfg], {
+  env: process.env,
   stdout: "pipe",
 });
 const playOut = new Response(play.stdout).text();
@@ -176,6 +189,7 @@ const result = {
   covered_probes: covered,
   url,
   codec,
+  options,
   warmup_s: warmupSecs,
   window_s: windowSecs,
   stream: first.stream,

@@ -40,6 +40,7 @@ fn main() {
             "QuartzCore",
             "VideoToolbox",
             "IOKit",
+            "CoreAudio",
             "Security",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");

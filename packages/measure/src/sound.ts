@@ -12,6 +12,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { isolateState } from "./proc.ts";
 
 const argv = process.argv.slice(2);
 const opt = (n: string, d?: string): string => {
@@ -27,6 +28,8 @@ const command = /^command\s*=\s*"([^"]+)"/m.exec(readFileSync(brandToml, "utf8")
 const bin = resolve(opt("bin", join(import.meta.dir, "../../../target/release", command)));
 
 const dir = mkdtempSync(join(tmpdir(), "sound-test-"));
+
+isolateState(dir);
 const socket = join(dir, "app.sock");
 const common = ["--socket", socket, "--config-dir", dir];
 
@@ -41,7 +44,7 @@ type Audio = {
 type Status = { state?: string; muted?: boolean; audio?: Audio | null };
 
 async function cli(args: string[]): Promise<Status> {
-  const p = Bun.spawn([bin, ...args, ...common], { stdout: "pipe", stderr: "ignore" });
+  const p = Bun.spawn([bin, ...args, ...common], { env: process.env, stdout: "pipe", stderr: "ignore" });
   const text = await new Response(p.stdout).text();
   await p.exited;
   return JSON.parse(text) as Status;
@@ -66,7 +69,7 @@ const check = (run: string, ok: boolean, what: string, s: Status) => {
   if (!ok) failures.push(line);
 };
 
-const app = Bun.spawn([bin, "app", ...common], { stdout: "ignore", stderr: "ignore" });
+const app = Bun.spawn([bin, "app", ...common], { env: process.env, stdout: "ignore", stderr: "ignore" });
 try {
   await Bun.sleep(1500);
   await cli(["play", file, "--mute", "--start", start, "--no-wait"]);

@@ -1,6 +1,17 @@
 // Per-process memory counters from the macOS kernel (libproc) through Bun FFI: the same counters `footprint` and
 // Activity Monitor report. The method is in docs/memory.md.
 import { dlopen, FFIType, ptr } from "bun:ffi";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Keep the app's playback options (its state file) in `dir` for the commands this script starts, so a test never
+ * changes the options of the app the user runs (crates/player/src/options.rs). Bun.spawn sees it only when given
+ * `env: process.env`. */
+export function isolateState(dir: string): void {
+  const brand = readFileSync(join(import.meta.dir, "../../../brand.toml"), "utf8");
+  const prefix = (/^config_dir\s*=\s*"([^"]+)"/m.exec(brand)?.[1] ?? "").toUpperCase().replaceAll("-", "_");
+  process.env[`${prefix}_STATE_FILE`] = join(dir, "state.json");
+}
 
 const lib = dlopen("/usr/lib/libSystem.B.dylib", {
   proc_listallpids: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },

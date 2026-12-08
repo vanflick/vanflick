@@ -8,10 +8,18 @@
 #import <CoreVideo/CoreVideo.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <CoreAudio/CoreAudio.h>
+#include <dlfcn.h>
+#include <malloc/malloc.h>
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11, VF_EV_MORE = 20 };
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11,
+       VF_EV_VIDEO_CLOSE = 12, VF_EV_VIDEO_VIEW = 13, VF_EV_MORE = 20 };
+// Menu commands (the Playback menu and the video's context menu) go to the app as text, e.g. "set:quality=720".
+typedef void (*vf_command_fn)(const char *cmd);
+static vf_command_fn on_command;
+void vf_set_command_handler(vf_command_fn f) { on_command = f; }
 
 static NSWindow *win;
 static AVSampleBufferDisplayLayer *avlayer;
@@ -29,6 +37,46 @@ static atomic_int m_on_screen;     // the window's on-screen state, read on the 
 static atomic_long m_base_total, m_base_dropped, m_base_optimized;
 static atomic_int p_released;  // releases so far: a replacement asked for before a release is dropped
 static atomic_int p_replaced;  // replacements done (or dropped) so far, for the thread that asked
+static BOOL quitting;          // vf_app_quit was called: terminate without asking the controller again
+
+// ---- The video window lives in the app process; the player process only renders.
+// macOS gives the menu bar to the active app only when it is a regular app (Dock icon, menu bar). The player is an
+// accessory process (it must not get a second Dock icon), so a window of its own left the menu bar to whichever app was
+// active before (Finder). Instead the player puts its display layer into a Core Animation context of its own, and the
+// app shows that context in its window with a CALayerHost: the window, its clicks and keys, the menu bar and the context
+// menu all belong to the app, while decoding (and the memory it takes) stays in the player. CAContext and CALayerHost
+// are not public API; Chrome and WebKit show out-of-process video the same way. When either is missing, the player
+// falls back to a window of its own.
+@protocol VFRemoteContext <NSObject>
++ (id)contextWithCGSConnection:(uint32_t)cid options:(NSDictionary *)options;
+- (uint32_t)contextId;
+- (void)setLayer:(CALayer *)layer;
+@end
+@protocol VFLayerHost <NSObject>
+- (void)setContextId:(uint32_t)cid;
+@end
+static id<VFRemoteContext> remote_ctx;  // player: the context the app hosts
+static CALayer *remote_root;  // player: its root layer; the display layer goes inside
+
+// Player, main thread: make the context. Leaves remote_root nil when the system does not offer it.
+static void remote_init(int w, int h) {
+  Class cls = NSClassFromString(@"CAContext");
+  uint32_t (*conn)(void) = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+  if (!cls || !conn || !NSClassFromString(@"CALayerHost") || ![cls respondsToSelector:@selector(contextWithCGSConnection:options:)]) return;
+  NSString *__unsafe_unretained *filter = (NSString *__unsafe_unretained *)dlsym(RTLD_DEFAULT, "kCAContextCIFilterBehavior");
+  NSDictionary *opts = filter && *filter ? @{*filter : @"ignore"} : @{};
+  id<VFRemoteContext> ctx = [(Class<VFRemoteContext>)cls contextWithCGSConnection:conn() options:opts];
+  if (!ctx || ![ctx respondsToSelector:@selector(contextId)] || ![ctx respondsToSelector:@selector(setLayer:)] || ![ctx contextId]) return;
+  CALayer *root = [CALayer layer];
+  root.frame = CGRectMake(0, 0, w, h);
+  root.backgroundColor = NSColor.blackColor.CGColor;
+  [ctx setLayer:root];
+  remote_ctx = ctx;
+  remote_root = root;
+}
+
+// The context id the app hosts, or 0 when the player shows its own window.
+uint32_t vf_remote_context_id(void) { return remote_ctx ? [remote_ctx contextId] : 0; }
 
 @interface VFView : NSView
 @end
@@ -55,6 +103,12 @@ static atomic_int p_replaced;  // replacements done (or dropped) so far, for the
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a {
   return NO;  // closing the window stops playback; the controller decides when to quit
+}
+// Quit from the menu (or the Dock): the controller stops the video first, then quits (vf_app_quit).
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
+  if (quitting || !on_event || NSApp.activationPolicy != NSApplicationActivationPolicyRegular) return NSTerminateNow;
+  on_event(VF_EV_QUIT, 0);
+  return NSTerminateCancel;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
   if (on_event) on_event(VF_EV_LAUNCHED, 0);
@@ -97,7 +151,8 @@ static BOOL display_is_on(void) {
 }
 
 static void poll_metrics(void) {  // main thread, every 2 s: the layer's own frame counters (none between videos)
-  atomic_store(&m_on_screen, win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0);
+  // Hosted by the app: the app says whether its window is on screen (vf_remote_set_view).
+  if (!remote_root) atomic_store(&m_on_screen, win.visible && (win.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0);
   AVSampleBufferVideoRenderer *asked = renderer;
   if (!asked) return;
   [asked loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *pm) {
@@ -109,7 +164,399 @@ static void poll_metrics(void) {  // main thread, every 2 s: the layer's own fra
   }];
 }
 
-// accessory: the player process, which shows the video window but has no Dock icon or menu bar of its own.
+// ---- The app's video window: hosts the player's context (above). App process only.
+static NSSize v_size;               // the window's starting size (settings)
+static NSWindow *vwin;
+static NSView *vview;
+static NSTextField *vmessage;
+static CALayer *vhost;
+static uint32_t vhost_ctx;
+static BOOL v_shown_once;
+// What the app tells the player about the view, read from any thread (vf_video_view).
+static _Atomic double v_width, v_height, v_scale;
+static atomic_int v_on_screen;
+static atomic_long v_number = -1;
+
+static void activate_app(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+}
+
+static void video_view_changed(void) {  // main thread
+  if (!vwin) return;
+  NSSize s = vview.bounds.size;
+  atomic_store(&v_width, s.width);
+  atomic_store(&v_height, s.height);
+  atomic_store(&v_scale, vwin.backingScaleFactor);
+  BOOL on = vwin.visible && (vwin.occlusionState & NSWindowOcclusionStateVisible);
+  atomic_store(&v_on_screen, on ? 1 : 0);
+  atomic_store(&v_number, vwin.visible ? (long)vwin.windowNumber : -1);
+  if (on_event) on_event(VF_EV_VIDEO_VIEW, 0);
+}
+
+@interface VFVideoDelegate : NSObject <NSWindowDelegate>
+@end
+@implementation VFVideoDelegate
+- (void)windowWillClose:(NSNotification *)n {
+  if (on_event) on_event(VF_EV_VIDEO_CLOSE, 0);
+}
+- (void)windowDidResize:(NSNotification *)n {
+  video_view_changed();
+}
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+  video_view_changed();
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+  video_view_changed();
+}
+@end
+static VFVideoDelegate *vdelegate;
+static NSMenu *ctx_menu;  // the video's context menu (right-click or control-click)
+
+static void make_video_window(void) {  // main thread
+  vwin = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, v_size.width, v_size.height)
+                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                                               NSWindowStyleMaskResizable
+                                       backing:NSBackingStoreBuffered
+                                         defer:YES];
+  vwin.releasedWhenClosed = NO;
+  vwin.backgroundColor = NSColor.blackColor;
+  vdelegate = [VFVideoDelegate new];
+  vwin.delegate = vdelegate;
+  VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, v_size.width, v_size.height)];
+  view.wantsLayer = YES;
+  view.layer.backgroundColor = NSColor.blackColor.CGColor;
+  view.menu = ctx_menu;
+  vmessage = [NSTextField labelWithString:@""];
+  vmessage.textColor = [NSColor colorWithWhite:0.85 alpha:1];
+  vmessage.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
+  vmessage.alignment = NSTextAlignmentCenter;
+  vmessage.translatesAutoresizingMaskIntoConstraints = NO;
+  vmessage.hidden = YES;
+  [view addSubview:vmessage];
+  [NSLayoutConstraint activateConstraints:@[
+    [vmessage.centerXAnchor constraintEqualToAnchor:view.centerXAnchor], [vmessage.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
+    [vmessage.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40]
+  ]];
+  vwin.contentView = view;
+  vview = view;
+  [vwin makeFirstResponder:view];
+}
+
+// Show the video window with the player's context `ctx` (0 keeps what it shows) and bring the app to the front.
+void vf_video_show(uint32_t ctx, const char *title) {
+  NSString *t = title && *title ? [NSString stringWithUTF8String:title] : nil;
+  on_main(^{
+    if (!vwin) make_video_window();
+    if (ctx && ctx != vhost_ctx) {
+      [vhost removeFromSuperlayer];
+      vhost = nil;
+      vhost_ctx = 0;
+      Class hc = NSClassFromString(@"CALayerHost");
+      if (hc) {
+        CALayer *h = [hc new];
+        [(id<VFLayerHost>)h setContextId:ctx];
+        h.frame = vview.layer.bounds;
+        h.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        [vview.layer insertSublayer:h atIndex:0];
+        vhost = h;
+        vhost_ctx = ctx;
+      }
+    }
+    if (t) vwin.title = t;
+    if (!vwin.visible && !v_shown_once) [vwin center];
+    v_shown_once = YES;
+    [vwin makeKeyAndOrderFront:nil];
+    activate_app();
+    video_view_changed();
+  });
+}
+
+// Bring the video window forward (a Dock click while a video is loaded).
+void vf_video_front(void) {
+  on_main(^{
+    if (!vwin || !vhost) return;
+    [vwin makeKeyAndOrderFront:nil];
+    activate_app();
+  });
+}
+
+// Hide the video window and let go of the player's context (the player has stopped or is about to).
+void vf_video_hide(void) {
+  on_main(^{
+    [vhost removeFromSuperlayer];
+    vhost = nil;
+    vhost_ctx = 0;
+    vmessage.stringValue = @"";
+    vmessage.hidden = YES;
+    if (vwin.visible) [vwin orderOut:nil];
+    video_view_changed();
+    // Give back the pages the window's drawing left free while the video played (malloc keeps them otherwise).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      malloc_zone_pressure_relief(NULL, 0);
+    });
+  });
+}
+
+// A short line of text over the video (NULL or "" hides it).
+void vf_video_message(const char *text) {
+  NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
+  on_main(^{
+    if (!vwin) make_video_window();
+    vmessage.stringValue = t ?: @"";
+    vmessage.hidden = (t == nil);
+  });
+}
+
+// The video view as the player needs it: size in points, backing scale, and whether any of it is on screen.
+void vf_video_view(double *w, double *h, double *scale, int *on_screen) {
+  *w = atomic_load(&v_width);
+  *h = atomic_load(&v_height);
+  *scale = atomic_load(&v_scale);
+  *on_screen = atomic_load(&v_on_screen);
+}
+long vf_video_window_number(void) { return atomic_load(&v_number); }
+
+// Player: the app's view changed size, scale or visibility; the display layer follows it.
+void vf_remote_set_view(double w, double h, double scale, int on_screen) {
+  atomic_store(&m_on_screen, on_screen ? 1 : 0);
+  on_main(^{
+    if (!remote_root || w < 1 || h < 1) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    remote_root.frame = CGRectMake(0, 0, w, h);
+    remote_root.contentsScale = scale > 0 ? scale : 2;
+    avlayer.frame = remote_root.bounds;
+    avlayer.contentsScale = remote_root.contentsScale;
+    [CATransaction commit];
+  });
+}
+
+// ---- Menus (app process): the menu bar and the video's context menu share one builder and one state.
+// Items carry their command as representedObject: "toggle", "seek:-10", "set:quality=720", "set:mute=toggle". The app
+// pushes its state as JSON (vf_menu_state): the options, titles that depend on this Mac, and the Stats lines.
+static NSDictionary *mstate;
+static NSMenu *bar_playback;
+static int menus_open;
+
+@interface VFMenus : NSObject <NSMenuDelegate>
+@end
+static VFMenus *menus;
+
+static NSMenuItem *mitem(NSString *title, NSString *cmd) {
+  NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:title action:@selector(run:) keyEquivalent:@""];
+  i.target = menus;
+  i.representedObject = cmd;
+  return i;
+}
+
+static NSMenu *msub(NSMenu *parent, NSString *title, NSString *tag) {
+  NSMenu *m = [[NSMenu alloc] initWithTitle:title];
+  m.delegate = menus;
+  NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+  i.representedObject = tag;
+  i.submenu = m;
+  [parent addItem:i];
+  return m;
+}
+
+static void mchoices(NSMenu *m, NSString *key, NSArray<NSArray<NSString *> *> *choices) {
+  for (NSArray<NSString *> *c in choices) [m addItem:mitem(c[1], [NSString stringWithFormat:@"set:%@=%@", key, c[0]])];
+}
+
+static NSMenu *build_playback(void) {
+  NSMenu *m = [[NSMenu alloc] initWithTitle:@"Playback"];
+  m.delegate = menus;
+  NSMenuItem *pp = mitem(@"Play/Pause", @"toggle");
+  pp.keyEquivalent = @" ";
+  pp.keyEquivalentModifierMask = 0;
+  [m addItem:pp];
+  NSMenuItem *back = mitem(@"Back 10 Seconds", @"seek:-10");
+  back.keyEquivalent = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
+  back.keyEquivalentModifierMask = 0;
+  [m addItem:back];
+  NSMenuItem *fwd = mitem(@"Forward 10 Seconds", @"seek:10");
+  fwd.keyEquivalent = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
+  fwd.keyEquivalentModifierMask = 0;
+  [m addItem:fwd];
+  [m addItem:NSMenuItem.separatorItem];
+  mchoices(msub(m, @"Quality", @"menu:quality"), @"quality",
+           @[ @[ @"auto", @"Auto" ], @[ @"2160", @"2160p (4K)" ], @[ @"1440", @"1440p" ], @[ @"1080", @"1080p" ], @[ @"720", @"720p" ],
+              @[ @"480", @"480p" ], @[ @"360", @"360p" ] ]);
+  mchoices(msub(m, @"Frame Rate", @"menu:fps"), @"fps", @[ @[ @"auto", @"Auto" ], @[ @"30", @"Up to 30 fps" ] ]);
+  mchoices(msub(m, @"Codec", @"menu:codec"), @"codec", @[ @[ @"auto", @"Auto" ], @[ @"av1", @"AV1" ], @[ @"vp9", @"VP9" ], @[ @"h264", @"H.264" ] ]);
+  [m addItem:mitem(@"Audio Only", @"set:audio_only=toggle")];
+  [m addItem:NSMenuItem.separatorItem];
+  [m addItem:mitem(@"Mute", @"set:mute=toggle")];
+  mchoices(msub(m, @"Volume", @"menu:volume"), @"volume",
+           @[ @[ @"1", @"100%" ], @[ @"0.75", @"75%" ], @[ @"0.5", @"50%" ], @[ @"0.25", @"25%" ], @[ @"0.1", @"10%" ] ]);
+  mchoices(msub(m, @"Speed", @"menu:speed"), @"speed",
+           @[ @[ @"0.5", @"0.5×" ], @[ @"0.75", @"0.75×" ], @[ @"1", @"Normal" ], @[ @"1.25", @"1.25×" ], @[ @"1.5", @"1.5×" ], @[ @"2", @"2×" ] ]);
+  [m addItem:NSMenuItem.separatorItem];
+  mchoices(msub(m, @"Buffer", @"menu:buffer"), @"buffer",
+           @[ @[ @"small", @"Small (least memory)" ], @[ @"normal", @"Normal" ], @[ @"large", @"Large (for slow networks)" ] ]);
+  [m addItem:mitem(@"Hardware Decoding", @"set:hw_decode=toggle")];
+  [m addItem:NSMenuItem.separatorItem];
+  [m addItem:mitem(@"Output: System default", @"info:output")];
+  msub(m, @"Stats", @"stats");
+  return m;
+}
+
+static void fill_stats(NSMenu *m) {
+  [m removeAllItems];
+  NSArray *lines = [mstate[@"stats"] isKindOfClass:NSArray.class] ? mstate[@"stats"] : @[ @"Nothing is playing" ];
+  NSFont *font = [NSFont monospacedDigitSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightRegular];
+  for (id line in lines) {
+    NSMenuItem *i = mitem([line description], @"info:stat");
+    i.attributedTitle = [[NSAttributedString alloc] initWithString:[line description] attributes:@{NSFontAttributeName : font}];
+    [m addItem:i];
+  }
+}
+
+static void apply_state(NSMenu *m) {  // main thread
+  NSDictionary *opts = [mstate[@"options"] isKindOfClass:NSDictionary.class] ? mstate[@"options"] : @{};
+  NSDictionary *titles = [mstate[@"titles"] isKindOfClass:NSDictionary.class] ? mstate[@"titles"] : @{};
+  for (NSMenuItem *i in m.itemArray) {
+    NSString *cmd = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : nil;
+    if (!cmd) continue;
+    if (i.submenu) {
+      if ([cmd isEqualToString:@"stats"]) fill_stats(i.submenu);
+      else apply_state(i.submenu);
+    }
+    NSString *title = titles[cmd];
+    if ([title isKindOfClass:NSString.class] && ![i.title isEqualToString:title]) i.title = title;
+    if (![cmd hasPrefix:@"set:"]) continue;
+    NSRange eq = [cmd rangeOfString:@"="];
+    if (eq.location == NSNotFound) continue;
+    NSString *key = [cmd substringWithRange:NSMakeRange(4, eq.location - 4)], *val = [cmd substringFromIndex:eq.location + 1];
+    id cur = opts[key];
+    BOOL on;
+    if ([val isEqualToString:@"toggle"]) on = [cur respondsToSelector:@selector(boolValue)] && [cur boolValue];
+    else if ([cur isKindOfClass:NSNumber.class]) on = fabs([cur doubleValue] - val.doubleValue) < 1e-6;
+    else on = [[cur description] isEqualToString:val];
+    i.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+}
+
+@implementation VFMenus
+- (void)run:(NSMenuItem *)i {
+  if (on_command && [i.representedObject isKindOfClass:NSString.class]) on_command([i.representedObject UTF8String]);
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+  NSString *c = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : @"";
+  if ([c hasPrefix:@"info:"]) return NO;
+  if ([c isEqualToString:@"toggle"] || [c hasPrefix:@"seek:"]) {
+    // Space and the arrows are plain keys: as shortcuts they act only while the video window has the keyboard, so they
+    // still type into the search field.
+    if (NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;
+    return [mstate[@"loaded"] boolValue];
+  }
+  return YES;
+}
+- (void)menuNeedsUpdate:(NSMenu *)m {
+  apply_state(m);
+}
+- (void)menuWillOpen:(NSMenu *)m {
+  if (menus_open++ == 0 && on_command) on_command("menu:open");  // the app refreshes Stats while a menu is open
+}
+- (void)menuDidClose:(NSMenu *)m {
+  if (menus_open > 0 && --menus_open == 0 && on_command) on_command("menu:close");
+}
+@end
+
+// The app's state for the menus, as JSON: {"loaded": bool, "options": {...}, "titles": {cmd: title}, "stats": [lines]}.
+void vf_menu_state(const char *json) {
+  NSData *d = json ? [NSData dataWithBytes:json length:strlen(json)] : nil;
+  NSDictionary *st = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+  if (![st isKindOfClass:NSDictionary.class]) return;
+  on_main(^{
+    mstate = st;
+    if (bar_playback) apply_state(bar_playback);
+    if (ctx_menu) apply_state(ctx_menu);
+  });
+}
+
+static void add_menu(NSMenu *bar, NSMenu *m) {
+  NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:m.title action:nil keyEquivalent:@""];
+  i.submenu = m;
+  [bar addItem:i];
+}
+
+// The app's menu bar: the app menu (About, the library items once the window has them, Hide, Quit), Edit (for the
+// search field), Playback, and Window.
+static void build_main_menu(NSString *name) {
+  menus = [VFMenus new];
+  NSMenu *bar = [NSMenu new];
+  NSMenu *app = [[NSMenu alloc] initWithTitle:name];
+  [app addItemWithTitle:[@"About " stringByAppendingString:name] action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+  [app addItem:NSMenuItem.separatorItem];
+  [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
+  NSMenuItem *others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+  others.keyEquivalentModifierMask = NSEventModifierFlagOption | NSEventModifierFlagCommand;
+  [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+  [app addItem:NSMenuItem.separatorItem];
+  [app addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+  add_menu(bar, app);
+
+  NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+  [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+  [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+  [edit addItem:NSMenuItem.separatorItem];
+  [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+  [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+  [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+  [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+  add_menu(bar, edit);
+
+  bar_playback = build_playback();
+  add_menu(bar, bar_playback);
+  ctx_menu = build_playback();
+
+  NSMenu *window = [[NSMenu alloc] initWithTitle:@"Window"];
+  [window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+  [window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+  [window addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+  [window addItem:NSMenuItem.separatorItem];
+  [window addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
+  add_menu(bar, window);
+  NSApp.windowsMenu = window;
+  NSApp.mainMenu = bar;
+}
+
+// ---- Sound output (player process): the system's default output device, its name, and a watch for changes.
+static AudioObjectPropertyAddress default_output_addr = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+                                                         kAudioObjectPropertyElementMain};
+
+uint32_t vf_default_output_device(void) {
+  AudioDeviceID d = kAudioObjectUnknown;
+  UInt32 size = sizeof d;
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_output_addr, 0, NULL, &size, &d) != noErr) return 0;
+  return d;
+}
+
+// The device's name (as Sound settings shows it), or NULL. The caller frees it with vf_free.
+char *vf_audio_device_name(uint32_t dev) {
+  AudioObjectPropertyAddress a = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  CFStringRef name = NULL;
+  UInt32 size = sizeof name;
+  if (!dev || AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &name) != noErr || !name) return NULL;
+  NSString *s = (__bridge_transfer NSString *)name;
+  return strdup(s.UTF8String ?: "");
+}
+
+typedef void (*vf_output_fn)(uint32_t dev);
+// Call `f` with the new device whenever the system's default output changes (on a background queue).
+void vf_watch_default_output(vf_output_fn f) {
+  AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &default_output_addr, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                                      ^(UInt32 n, const AudioObjectPropertyAddress *addrs) {
+                                        f(vf_default_output_device());
+                                      });
+}
+
+// accessory: the player process: no Dock icon or menu bar; it renders into a context the app hosts (or, as a fallback,
+// into a window of its own).
 void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int accessory) {
   on_event = handler;
   [NSApplication sharedApplication];
@@ -117,52 +564,49 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
   delegate = [VFDelegate new];
   NSApp.delegate = delegate;
   NSString *name = [NSString stringWithUTF8String:app_name];
+  v_size = NSMakeSize(w, h);
+  if (accessory) remote_init(w, h);
+  else build_main_menu(name);
 
-  NSMenu *bar = [NSMenu new], *appMenu = [NSMenu new];
-  NSMenuItem *appItem = [NSMenuItem new];
-  [appMenu addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
-  appItem.submenu = appMenu;
-  [bar addItem:appItem];
-  NSApp.mainMenu = bar;
+  // The window: the app's own (search and the list), or the player's fallback. A hosted player has none (it costs
+  // memory: AppKit's window, layout and title bar machinery).
+  if (!remote_root) {
+    win = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, w, h)
+                                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                                                NSWindowStyleMaskResizable
+                                        backing:NSBackingStoreBuffered
+                                          defer:YES];
+    win.releasedWhenClosed = NO;
+    win.title = name;
+    win.delegate = delegate;
+    win.backgroundColor = NSColor.blackColor;
+    VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = NSColor.blackColor.CGColor;
+    // The display layer is created for each video and released on stop (vf_presenter_prepare / vf_presenter_release).
+    message = [NSTextField labelWithString:@""];
+    message.textColor = [NSColor colorWithWhite:0.85 alpha:1];
+    message.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
+    message.alignment = NSTextAlignmentCenter;
+    message.translatesAutoresizingMaskIntoConstraints = NO;
+    message.hidden = YES;
+    [view addSubview:message];
+    [NSLayoutConstraint activateConstraints:@[
+      [message.centerXAnchor constraintEqualToAnchor:view.centerXAnchor], [message.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
+      [message.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40]
+    ]];
+    win.contentView = view;
+    content = view;
+    [win makeFirstResponder:view];
+  }
 
-  win = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, w, h)
-                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
-                                              NSWindowStyleMaskResizable
-                                      backing:NSBackingStoreBuffered
-                                        defer:YES];
-  win.releasedWhenClosed = NO;
-  win.title = name;
-  win.delegate = delegate;
-  win.backgroundColor = NSColor.blackColor;
-  VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
-  view.wantsLayer = YES;
-  view.layer.backgroundColor = NSColor.blackColor.CGColor;
-  // The display layer is created for each video and released on stop (vf_presenter_prepare / vf_presenter_release).
-  message = [NSTextField labelWithString:@""];
-  message.textColor = [NSColor colorWithWhite:0.85 alpha:1];
-  message.font = [NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
-  message.alignment = NSTextAlignmentCenter;
-  message.translatesAutoresizingMaskIntoConstraints = NO;
-  message.hidden = YES;
-  [view addSubview:message];
-  [NSLayoutConstraint activateConstraints:@[
-    [message.centerXAnchor constraintEqualToAnchor:view.centerXAnchor], [message.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
-    [message.widthAnchor constraintLessThanOrEqualToAnchor:view.widthAnchor constant:-40]
-  ]];
-  win.contentView = view;
-  content = view;
-  [win makeFirstResponder:view];
-
-  // The player's window after the display wakes: macOS brings the active app's windows back in front, and the player
-  // (an accessory process) is never the active app for long, so a video that was showing ended up behind another
-  // window in the display-sleep test. Put it back in front, without taking focus.
   // The player's window after the display wakes: in the display-sleep test it came back behind the window of the app
   // that was active before (the player, an accessory process, is not the app macOS reactivates), so the video went on
   // playing unseen. On waking, a visible player window is brought back to the front.
   __block BOOL display_on = YES;
   NSTimer *t = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) {
     poll_metrics();  // the freeze watchdog (engine.rs) reads these too
-    if (!accessory) return;
+    if (!accessory || remote_root) return;  // only the player's own window (the fallback) needs this
     BOOL on = display_is_on();
     if (on && !display_on && win.visible) {
       [win orderFrontRegardless];
@@ -177,6 +621,7 @@ void vf_app_run(void) { [NSApp run]; }
 
 void vf_app_quit(void) {
   on_main(^{
+    quitting = YES;
     [NSApp terminate:nil];
   });
 }
@@ -259,12 +704,12 @@ static void on_main_sync(dispatch_block_t b) {
 // Runs on the main thread and returns once the layer is in the window, so frames can be enqueued from any thread.
 static void make_layer(void) {  // main thread
   if (avlayer) return;
-  CALayer *root = content.layer;
+  CALayer *root = remote_root ?: content.layer;
   avlayer = [AVSampleBufferDisplayLayer layer];
   avlayer.frame = root.bounds;
   avlayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
   avlayer.videoGravity = AVLayerVideoGravityResizeAspect;
-  avlayer.contentsScale = win.backingScaleFactor;
+  avlayer.contentsScale = remote_root ? remote_root.contentsScale : win.backingScaleFactor;
   CMTimebaseCreateWithSourceClock(NULL, CMClockGetHostTimeClock(), &timebase);
   CMTimebaseSetRate(timebase, 0.0);
   avlayer.controlTimebase = timebase;
@@ -531,17 +976,17 @@ void vf_library_enable(void) {
     NSMenu *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
     NSMenuItem *find = [[NSMenuItem alloc] initWithTitle:@"Search…" action:@selector(showSearch:) keyEquivalent:@"f"];
     find.target = list;
-    [appMenu insertItem:find atIndex:0];
+    [appMenu insertItem:find atIndex:2];  // after About and its separator
     NSMenuItem *fresh = [[NSMenuItem alloc] initWithTitle:@"New Videos" action:@selector(showFeed:) keyEquivalent:@"n"];
     fresh.target = list;
-    [appMenu insertItem:fresh atIndex:1];
+    [appMenu insertItem:fresh atIndex:3];
     NSMenuItem *hist = [[NSMenuItem alloc] initWithTitle:@"History (signed in)" action:@selector(showHistory:) keyEquivalent:@"y"];
     hist.target = list;
-    [appMenu insertItem:hist atIndex:2];
+    [appMenu insertItem:hist atIndex:4];
     NSMenuItem *later = [[NSMenuItem alloc] initWithTitle:@"Watch Later (signed in)" action:@selector(showWatchLater:) keyEquivalent:@"l"];
     later.target = list;
-    [appMenu insertItem:later atIndex:3];
-    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:4];
+    [appMenu insertItem:later atIndex:5];
+    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:6];
   });
 }
 

@@ -17,3 +17,9 @@ tasks:
     # and the next one reaches the audio sink with a signal. Needs a desktop session.
     script: "bun src/sound.ts --file ../../fixtures/bbb-1080p60-h264.mp4"
     options: { cache: false, runInCI: false }
+  output:
+    # End-to-end test of the sound following the system's default output on the local fixture: switches the default
+    # output (to a silent virtual device such as BlackHole when there is one) and back, and restores it. Needs a desktop
+    # session and a second output device.
+    script: "bun src/output.ts --file ../../fixtures/bbb-1080p60-h264.mp4"
+    options: { cache: false, runInCI: false }

@@ -107,3 +107,23 @@ The app finds yt-dlp and Deno once at start-up (locate.rs), on the socket thread
 
 - One machine, one video, one window size. Other apps were running (the window was covered during one H.264 run, which was repeated). Re-measure on another chip before generalising.
 - Frames on Apple's direct compositing path varied between runs (all or none of them) with no difference in memory; it seems to depend on whether the window is in front, and it is not investigated yet.
+
+## The menu bar, the hosted video window and the playback options, 2026-12-08
+
+The video window moved from the player process to the app (docs/playback-options.md), so the app now pays for a window while a video plays. Measured with `measure.ts` on the local H.264 1080p60 fixture (Big Buck Bunny, `scripts/fixtures.sh`), one MacBook Pro with an Apple M3 Max on macOS 26.7.3, other apps running; 20 to 30 s idle, 15 s warm-up, 60 s window, one run each. Values are physical footprint in MB, medians of the one-second samples.
+
+|                                     | Before (main) | After  | Audio only | Hardware decoding off | Buffer small |
+| ----------------------------------- | ------------- | ------ | ---------- | --------------------- | ------------ |
+| Idle, app started, no video         | 12.8          | 13.1   | 14.0       | 13.9                  | 13.8         |
+| Playing, whole tree                 | 167.3         | 171.8  | **48.4**   | 253.7                 | 170.4        |
+| of which the app process            | 12.9          | 23.7   | 23.6       | 22.8                  | 22.0         |
+| of which the player process         | 32.8          | 26.0   | 24.7       | **230.8**             | 25.9         |
+| of which the decoder service        | 121.8         | 122.2  | none       | none                  | 122.2        |
+| Idle after `stop`                   | 13.0          | 22.7   | 23.9       | 23.8                  | 25.1         |
+| Dropped frames (of about 4,540)     | 9             | 11     | (no video) | 21                    | 7            |
+
+- **The menu bar costs about 10 MB in the app once a video has played.** macOS 26 builds the same machinery for any window (title bar, layout, its drawing): showing the search window alone takes the app from 14 to 26 MB. The player saves 7 MB (it no longer builds a window), so the whole tree grows by 4.5 MB while playing. After `stop` the app stays near 23 MB instead of 13, mostly freed memory malloc keeps (60 % of the default zone is free space in partly used pages); the window and its title bar cost the same in any app that shows one.
+- **Idle before the first video is unchanged** (13 MB): the menus are built at start, but nothing else runs until a menu opens or a video plays. Closed menus cost nothing.
+- **Audio only is the lightest mode:** 48 MB for the whole tree instead of 172, because no video is decoded and Apple's decoder service does not run.
+- **Software decoding costs 82 MB more for the tree** (231 MB in the player instead of the decoder service's 122), and it stays in the player until it exits, which is why turning hardware decoding back on starts a new player process.
+- **The buffer setting does not change a local file** (no network buffer); it bounds playbin3's network queue for streams.
