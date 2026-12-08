@@ -36,6 +36,8 @@ unsafe extern "C" {
     fn vf_free(p: *mut c_char);
     fn vf_presenter_ready() -> c_int;
     fn vf_presenter_status() -> c_int;
+    fn vf_presenter_requires_flush() -> c_int;
+    fn vf_presenter_error() -> *mut c_char;
     fn vf_presenter_enqueue(pb: PixelBuffer, pts_ns: i64) -> c_int;
     fn vf_presenter_set_time(ns: i64, rate: f64);
     fn vf_presenter_set_rate(rate: f64);
@@ -148,6 +150,19 @@ pub fn presenter_ready() -> bool {
 }
 pub fn presenter_failed() -> bool {
     unsafe { vf_presenter_status() == 2 }
+}
+pub fn presenter_requires_flush() -> bool {
+    unsafe { vf_presenter_requires_flush() != 0 }
+}
+/// The renderer's error description when it failed.
+pub fn presenter_error() -> Option<String> {
+    let p = unsafe { vf_presenter_error() };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { vf_free(p) };
+    Some(s)
 }
 pub fn presenter_enqueue(pb: PixelBuffer, pts_ns: i64) -> bool {
     unsafe { vf_presenter_enqueue(pb, pts_ns) == 0 }

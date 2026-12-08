@@ -297,6 +297,18 @@ int vf_presenter_ready(void) { return renderer.readyForMoreMediaData ? 1 : 0; }
 // Status of the renderer: 0 unknown, 1 rendering, 2 failed.
 int vf_presenter_status(void) { return (int)renderer.status; }
 
+// Whether the renderer waits for a flush before it decodes again (macOS 14 and later; set when decoder use is not permitted).
+int vf_presenter_requires_flush(void) {
+  if (@available(macOS 14, *)) return renderer.requiresFlushToResumeDecoding ? 1 : 0;
+  return 0;
+}
+
+// The renderer's error when it failed, or NULL. The caller frees it with vf_free.
+char *vf_presenter_error(void) {
+  NSError *e = renderer.error;
+  return e ? strdup(e.description.UTF8String ?: "") : NULL;
+}
+
 // Enqueue one frame. The caller keeps its own reference to pb.
 int vf_presenter_enqueue(CVPixelBufferRef pb, int64_t pts_ns) {
   if (!fmt || !CMVideoFormatDescriptionMatchesImageBuffer(fmt, pb)) {
