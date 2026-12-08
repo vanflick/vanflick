@@ -174,6 +174,9 @@ fn play(params: &Value) -> Result<Value, String> {
         match res {
             Err(e) => {
                 crate::settings::log_line("player.log", "player", &format!("could not resolve {url}: {e}"));
+                if crate::ytdlp::looks_like_youtube_change(&e) {
+                    crate::ytdlp::note_failure("resolve");
+                }
                 if SHOW_ERRORS.get().is_some_and(|s| *s) || ffi::window_visible() {
                     ffi::window_message("This video could not be played.");
                     ffi::window_show(brand::DISPLAY_NAME);

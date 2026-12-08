@@ -1,4 +1,6 @@
-//! Finding the extractor (yt-dlp) and its JavaScript runtime (Deno). An app started by macOS (Dock, Finder, Spotlight,
+//! Finding the extractor (yt-dlp) and its JavaScript runtime (Deno). The extractor, in this order: an absolute
+//! `extractor.command`, as given; the app's own copy (ytdlp.rs), when the command is the default and self-update is
+//! not off; then the bare name, looked up as below. An app started by macOS (Dock, Finder, Spotlight,
 //! login) gets only `/usr/bin:/bin:/usr/sbin:/sbin` as its PATH, where neither is installed, so a bare name is looked
 //! up in this order: the process PATH, the usual install folders, then the user's login-shell PATH (read once, with a
 //! short time limit, the way editors fix a GUI app's PATH). An absolute `extractor.command` is used as given.
@@ -30,11 +32,14 @@ const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// How long reading the login shell's PATH may take.
 const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(3);
 
+/// How the app's own copy of yt-dlp is named in `Found::via`.
+pub const OWN_COPY: &str = "own copy";
+
 /// A program found, and how.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub path: PathBuf,
-    /// "setting" (an absolute extractor.command), "PATH", "install folder" or "login shell".
+    /// "setting" (an absolute extractor.command), "own copy", "PATH", "install folder" or "login shell".
     pub via: &'static str,
 }
 
@@ -146,8 +151,16 @@ pub fn find_extractor(command: &str, env: &Env) -> Result<Found, String> {
     find_bare(command, env).map_err(|where_| format!("could not find the extractor ({command}): {where_}; {fix}"))
 }
 
-pub fn locate(command: &str, env: &Env) -> Tools {
-    let extractor = find_extractor(command, env);
+/// `own`: the app's own copy of yt-dlp, passed only when the settings use it (the default command), so an absolute
+/// `extractor.command` still wins and the PATH search is the fallback.
+pub fn locate(command: &str, own: Option<&Path>, env: &Env) -> Tools {
+    let extractor = match own {
+        Some(p) => Ok(Found {
+            path: p.to_path_buf(),
+            via: OWN_COPY,
+        }),
+        None => find_extractor(command, env),
+    };
     let deno = find_bare("deno", env).ok();
     let base = env.path.clone().unwrap_or_else(|| BASE_PATH.into());
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&base).collect();
@@ -169,15 +182,20 @@ pub fn locate(command: &str, env: &Env) -> Tools {
 static TOOLS: Mutex<Option<Arc<Tools>>> = Mutex::new(None);
 
 /// The extractor and Deno for this process, found on the first call and kept once both are found (the settings do not
-/// change while a process runs). While one is missing, each call looks again, so installing it needs no restart.
-pub fn tools(command: &str) -> Arc<Tools> {
+/// change while a process runs). While one is missing, each call looks again, so installing it needs no restart. The
+/// own copy is checked on every call (one file check): the first start uses the fallback while the copy downloads,
+/// and switches to the copy once it is there.
+pub fn tools(s: &crate::settings::Extractor) -> Arc<Tools> {
+    let own = crate::ytdlp::own_exe(s);
     let mut kept = TOOLS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = kept.as_ref() {
+    if let Some(t) = kept.as_ref()
+        && t.extractor.as_ref().is_ok_and(|f| f.via == OWN_COPY) == own.is_some()
+    {
         return t.clone();
     }
     let read = login_shell_path;
     let env = Env::new(std::env::var_os("PATH"), crate::settings::home(), &read);
-    let t = Arc::new(locate(command, &env));
+    let t = Arc::new(locate(&s.command, own.as_deref(), &env));
     if t.extractor.is_ok() && t.deno.is_some() {
         *kept = Some(t.clone());
     }
@@ -358,7 +376,7 @@ mod tests {
         let none = || None;
         let x = program(&home.join(".local/bin"), NAME);
         let env = Env::new(None, home.clone(), &none);
-        let t = locate(NAME, &env);
+        let t = locate(NAME, None, &env);
         assert_eq!(t.extractor.unwrap().path, x);
         let dirs: Vec<PathBuf> = std::env::split_paths(&t.child_path).collect();
         assert_eq!(dirs[0], PathBuf::from("/usr/bin"), "an unset PATH starts from the system folders");
@@ -367,6 +385,35 @@ mod tests {
             assert!(dirs.contains(&d.path.parent().unwrap().to_path_buf()));
         }
         assert_eq!(dirs.iter().filter(|d| **d == home.join(".local/bin")).count(), 1, "no folder twice");
+    }
+
+    #[test]
+    fn setting_path_wins_then_own_copy_then_path_search() {
+        let home = tmpdir("order-own");
+        let none = || None;
+        let own = program(&home.join("data/current"), "yt-dlp_macos");
+        let other = program(&home.join(".local/bin"), NAME);
+        let env = Env::new(Some(MINIMAL.into()), home.clone(), &none);
+        let t = locate(NAME, Some(&own), &env);
+        assert_eq!(
+            t.extractor.unwrap(),
+            Found {
+                path: own.clone(),
+                via: OWN_COPY
+            }
+        );
+        let t = locate(NAME, None, &env);
+        assert_eq!(
+            t.extractor.unwrap(),
+            Found {
+                path: other,
+                via: "install folder"
+            }
+        );
+        let custom = program(&home.join("custom"), "yt-dlp");
+        // The caller passes no own copy for an absolute extractor.command (ytdlp::wanted), so the setting is used.
+        let t = locate(&custom.display().to_string(), None, &env);
+        assert_eq!(t.extractor.unwrap().via, "setting");
     }
 
     #[test]

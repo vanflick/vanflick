@@ -81,7 +81,9 @@ fn status_of(c: &Ctl) -> Value {
         memory["player"] = v.get("memory").cloned().unwrap_or(Value::Null);
     }
     v["memory"] = memory;
-    v["located"] = locate::tools(&c.settings.extractor.command).to_json();
+    let tools = locate::tools(&c.settings.extractor);
+    v["located"] = tools.to_json();
+    v["yt_dlp"] = crate::ytdlp::status(&c.settings.extractor, &tools);
     v["pid"] = json!(std::process::id());
     v
 }
@@ -140,7 +142,7 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
     let _ = std::fs::remove_file(&socket);
     let mut cmd = Command::new(exe);
     // The player runs the extractor too: with the PATH that has its folder and Deno's, it finds both at once.
-    cmd.env("PATH", &locate::tools(&c.settings.extractor.command).child_path);
+    cmd.env("PATH", &locate::tools(&c.settings.extractor).child_path);
     cmd.arg("player")
         .arg("--socket")
         .arg(&socket)
@@ -298,6 +300,9 @@ fn search(params: &Value) -> Result<Value, String> {
         Ok(r) => r,
         Err(e) => {
             log(&format!("search failed: {e}"));
+            if crate::ytdlp::looks_like_youtube_change(&e) {
+                crate::ytdlp::note_failure("search");
+            }
             if show {
                 ffi::window_message(&format!("The search failed: {e}"));
             }
@@ -413,6 +418,9 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
     end_extractor_job(&cancel);
     let (results, run) = res.inspect_err(|e| {
         log(&format!("{title} failed: {e}"));
+        if crate::ytdlp::looks_like_youtube_change(e) {
+            crate::ytdlp::note_failure("account list");
+        }
         if show {
             ffi::window_message(&format!("{title} could not be loaded: {e}"));
         }
@@ -589,8 +597,8 @@ extern "C" fn on_window_event(event: i32, value: f64) {
 }
 
 /// Find the extractor and Deno once at start-up, so the first search does not wait for it, and say what was found.
-fn locate_at_start(command: &str) {
-    let t = locate::tools(command);
+fn locate_at_start(s: &crate::settings::Extractor) {
+    let t = locate::tools(s);
     match (&t.extractor, &t.deno) {
         (Ok(e), Some(d)) => log(&format!(
             "extractor {} (found by {}), deno {} (found by {})",
@@ -608,6 +616,65 @@ fn locate_at_start(command: &str) {
     }
 }
 
+/// Keeps the app's own copy of yt-dlp up to date (ytdlp.rs): every 15 s it reads the update state and the failure note
+/// (two small files) and, when a check is due, runs `<command> yt-dlp update` as a child process at background priority
+/// (low CPU, disk and network priority, so it never slows a search or a video) and waits for it. The download, the
+/// checksum and the unpacking happen in that child, so none of it stays in the app's memory. With self-update off or an
+/// extractor.command of the user's own, it only reads that program's version once, for status.
+fn ytdlp_scheduler(s: crate::settings::Extractor, config_dir: PathBuf) {
+    use std::os::unix::process::CommandExt;
+    std::thread::sleep(Duration::from_secs(2)); // after start-up and the first request
+    let Some(want) = crate::ytdlp::wanted(&s) else {
+        if let Ok(f) = &locate::tools(&s).extractor {
+            crate::ytdlp::remember_other_version(&f.path);
+        }
+        return;
+    };
+    let d = crate::ytdlp::dir();
+    loop {
+        let have = crate::ytdlp::own_exe(&s).is_some();
+        if !have && let Ok(f) = &locate::tools(&s).extractor {
+            crate::ytdlp::remember_other_version(&f.path); // the fallback in use until the copy is there
+        }
+        let st = crate::ytdlp::load_state(&d);
+        if let Some(reason) = crate::ytdlp::due(now_unix(), &st, want, have, crate::ytdlp::failure_unix(&d)) {
+            log(&format!("checking for a newer yt-dlp ({} channel, {reason})", want.name()));
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(brand::COMMAND));
+            let mut cmd = Command::new(exe);
+            cmd.args(["yt-dlp", "update", "--reason", reason, "--config-dir"])
+                .arg(&config_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            // SAFETY: setpriority is async-signal-safe. Darwin's background band lowers CPU, disk and network priority.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
+                    Ok(())
+                });
+            }
+            match cmd.output() {
+                Ok(o) => {
+                    let text = String::from_utf8_lossy(&o.stdout);
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    let said = v
+                        .get("result")
+                        .or_else(|| v.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("no answer");
+                    log(&format!("yt-dlp update: {said}"));
+                }
+                Err(e) => log(&format!("could not run the yt-dlp update: {e}")),
+            }
+        }
+        std::thread::sleep(Duration::from_secs(15));
+    }
+}
+
+/// setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG) from <sys/resource.h>.
+const PRIO_DARWIN_PROCESS: i32 = 4;
+const PRIO_DARWIN_BG: i32 = 0x1000;
+
 /// Run the app in this process (main thread). Returns only on a startup error.
 ///
 /// `bundled`: the binary runs from inside an app bundle, so a click on its Dock icon plays the copied link.
@@ -616,7 +683,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let listener = player::bind(&sock)?;
     let _ = LAUNCH.set((bundled, dock_launch));
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
-    let settings_command = settings.extractor.command.clone();
+    let extractor_settings = settings.extractor.clone();
     let (volume, mute) = (settings.player.volume.clamp(0.0, 1.0), settings.player.mute);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
@@ -633,16 +700,18 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
-    let command = settings_command;
+    let es = extractor_settings.clone();
     // The socket thread finds the extractor first (off the main thread, and without a thread of its own); requests wait
     // in the socket's queue meanwhile.
     std::thread::spawn(move || {
-        locate_at_start(&command);
+        locate_at_start(&es);
         for s in listener.incoming().flatten() {
             std::thread::spawn(move || player::serve_conn(s, handle));
         }
     });
     std::thread::spawn(watch_player);
+    let dir = ctl().lock().unwrap().config_dir.clone();
+    std::thread::spawn(move || ytdlp_scheduler(extractor_settings, dir));
     ffi::app_run();
     let _ = std::fs::remove_file(&sock);
     Ok(())
