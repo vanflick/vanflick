@@ -3,7 +3,7 @@
 //! up in this order: the process PATH, the usual install folders, then the user's login-shell PATH (read once, with a
 //! short time limit, the way editors fix a GUI app's PATH). An absolute `extractor.command` is used as given.
 //!
-//! The result is found once per process and kept. The extractor runs with a PATH that adds the folders of both, because
+//! The result is kept for the life of the process once both are found. The extractor runs with a PATH that adds the folders of both, because
 //! yt-dlp finds Deno through PATH: on macOS its `_find_exe` returns the bare name `deno` (yt_dlp/utils/_jsruntime.py).
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where yt-dlp and Deno are usually installed on a Mac (Homebrew on Apple silicon and Intel, user installs, MacPorts,
@@ -166,16 +166,22 @@ pub fn locate(command: &str, env: &Env) -> Tools {
     }
 }
 
-static TOOLS: OnceLock<Tools> = OnceLock::new();
+static TOOLS: Mutex<Option<Arc<Tools>>> = Mutex::new(None);
 
-/// The extractor and Deno for this process, found on the first call and kept (the settings do not change while a
-/// process runs).
-pub fn tools(command: &str) -> &'static Tools {
-    TOOLS.get_or_init(|| {
-        let read = login_shell_path;
-        let env = Env::new(std::env::var_os("PATH"), crate::settings::home(), &read);
-        locate(command, &env)
-    })
+/// The extractor and Deno for this process, found on the first call and kept once both are found (the settings do not
+/// change while a process runs). While one is missing, each call looks again, so installing it needs no restart.
+pub fn tools(command: &str) -> Arc<Tools> {
+    let mut kept = TOOLS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = kept.as_ref() {
+        return t.clone();
+    }
+    let read = login_shell_path;
+    let env = Env::new(std::env::var_os("PATH"), crate::settings::home(), &read);
+    let t = Arc::new(locate(command, &env));
+    if t.extractor.is_ok() && t.deno.is_some() {
+        *kept = Some(t.clone());
+    }
+    t
 }
 
 /// The user's login shell: $SHELL, else the account's shell, else zsh (the macOS default).

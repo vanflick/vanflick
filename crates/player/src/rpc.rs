@@ -53,7 +53,7 @@ fn status_schema() -> Value {
                     "kind": {"enum": ["layer_flush", "layer_replace", "clock", "clock_lost"]}, "trigger": {"enum": ["pull_thread", "watchdog", "pipeline"]},
                     "unix_s": {"type": "integer"}, "position_s": {"type": ["number", "null"]}, "gap_s": {"type": ["number", "null"]}}},
             "memory": {"type": "object", "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded."},
-            "located": {"type": "object", "description": "The extractor and Deno as the app found them at start-up: an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "located": {"type": "object", "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
                 "properties": {
                     "extractor": {"type": ["string", "null"]}, "extractor_found_by": {"enum": ["setting", "PATH", "install folder", "login shell", null]},
                     "extractor_error": {"type": ["string", "null"], "description": "Where it looked and the setting to set, when the extractor was not found."},
