@@ -425,7 +425,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -1420,7 +1436,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -1860,7 +1892,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -2300,7 +2348,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -2761,7 +2825,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -3211,7 +3291,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -4371,7 +4467,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"
@@ -4811,7 +4923,23 @@
             ]
           },
           "stream": {
-            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory.",
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
             "type": [
               "object",
               "null"

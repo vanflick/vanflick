@@ -166,6 +166,7 @@ fn status_of(c: &Ctl) -> Value {
         v["duration_s"] = json!(r.duration_s);
         v["stream"] = json!({
             "vcodec": r.vcodec, "video_format": r.video_format, "audio_format": r.audio_format,
+            "audio_language": r.audio_language(), "audio_original": r.audio_original(),
             "width": r.width, "height": r.height, "fps": r.fps,
             "extractor_ms": r.extractor_ms, "extractor_peak_mb": r.extractor_peak_mb.map(|m| (m * 10.0).round() / 10.0),
         });

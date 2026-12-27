@@ -34,7 +34,10 @@ fn status_schema() -> Value {
             "duration_s": {"type": ["number", "null"]},
             "volume": {"type": "number"},
             "muted": {"type": "boolean"},
-            "stream": {"type": ["object", "null"], "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory."},
+            "stream": {"type": ["object", "null"], "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+                "properties": {
+                    "audio_language": {"type": ["string", "null"], "description": "Language of the playing sound track (en-US), when YouTube says it."},
+                    "audio_original": {"type": ["boolean", "null"], "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track)."}}},
             "buffering": {"type": "boolean", "description": "Paused by itself while the network queue refills."},
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
