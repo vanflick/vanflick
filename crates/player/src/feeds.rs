@@ -39,6 +39,11 @@ pub fn fetch(url: &str, timeout_s: u64) -> Result<String, String> {
     if !url.starts_with("https://www.youtube.com/") {
         return Err(format!("not a YouTube address: {url}"));
     }
+    // Debug builds only: every channel's feed from <PREFIX>_FEED_REPLAY/feed.xml, never a real request (as ytsearch.rs).
+    #[cfg(debug_assertions)]
+    if let Some(d) = std::env::var_os(crate::brand::env_var("FEED_REPLAY")) {
+        return std::fs::read_to_string(std::path::Path::new(&d).join("feed.xml")).map_err(|e| format!("no saved feed: {e}"));
+    }
     let (route, proxy_args) = crate::net::curl_args(url);
     let out = crate::net::other_program(&mut Command::new("/usr/bin/curl"))
         .args(&proxy_args)

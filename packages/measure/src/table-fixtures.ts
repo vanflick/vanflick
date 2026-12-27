@@ -8,7 +8,8 @@
 // --varied writes one details answer per video instead (dates, likes, lengths and views that differ, titles YouTube
 // translated, Chinese, Japanese and Korean text), so sorting and filtering have something to do: every ninth video hides
 // its likes, video 7 is private, and with --refuse <n> the answer for video n is a bot check.
-// Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search and <PREFIX>_ENRICH_REPLAY=<dir>/enrich.
+// Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search, <PREFIX>_ENRICH_REPLAY=<dir>/enrich and
+// <PREFIX>_FEED_REPLAY=<dir>/feed (one channel's feed with 12 videos).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -208,5 +209,14 @@ writeFileSync(
       playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "en" }, { languageCode: "ja", kind: "asr" }] },
     },
   }),
+);
+// A channel's feed with 12 new videos, for <PREFIX>_FEED_REPLAY=<dir>/feed.
+const entry = (i: number) =>
+  `<entry><yt:videoId>f${String(i).padStart(4, "0")}aaaaaa</yt:videoId><yt:channelId>UC${"f".repeat(22)}</yt:channelId>` +
+  `<title>New video ${i}: ${text(i, 40)}</title><published>${new Date(Date.now() - (i + 1) * 5 * 3600_000).toISOString()}</published></entry>`;
+mkdirSync(join(out, "feed"), { recursive: true });
+writeFileSync(
+  join(out, "feed", "feed.xml"),
+  `<feed><title>Some Channel</title>${Array.from({ length: 12 }, (_, i) => entry(i)).join("\n")}</feed>`,
 );
 console.log(JSON.stringify({ search, enrich, rows, pages: page }));

@@ -29,7 +29,7 @@ static NSTextField *small_label(void) {
   NSButton *views, *limits;               // beside the filter bar
   NSTextField *info;                      // under it: a filter error at its place, or what a search or a button said
   NSTextField *footer;                    // under the table
-  NSButton *resort, *more20, *more100, *again;
+  NSButton *resort, *more20, *more100, *again;  // each made when first needed (0.3 MB while hidden)
   NSMutableDictionary *status;            // app.rs `window_status`
   BOOL plain, arranged, asked;            // asked: the next page was asked for and no status has answered yet
   NSString *applied;                      // the filter in use, as the table has it
@@ -44,6 +44,13 @@ static NSTextField *small_label(void) {
   b.font = [NSFont systemFontOfSize:[NSFont systemFontSizeForControlSize:NSControlSizeSmall]];
   b.toolTip = tip;
   [self addSubview:b];
+  return b;
+}
+
+- (NSButton *)button:(NSButton *)b show:(BOOL)show title:(NSString *)title action:(SEL)action tip:(NSString *)tip {
+  if (show && !b) b = [self button:title action:action tip:tip];
+  b.hidden = !show;
+  if (show && ![b.title isEqualToString:title]) b.title = title;
   return b;
 }
 
@@ -81,11 +88,7 @@ static NSTextField *small_label(void) {
 
   footer = small_label();
   [self addSubview:footer];
-  resort = [self button:@"Re-sort" action:@selector(resortNow:) tip:@"Put the rows in order again: rows never move by themselves"];
-  again = [self button:@"Fetch Details Again" action:@selector(startDetails:) tip:@"The fetching of details stopped; start it again"];
-  more20 = [self button:@"Load 20 More" action:@selector(loadMore:) tip:@"New rows go at the end; Re-sort puts them in their place"];
-  more100 = [self button:@"Load up to 100 More" action:@selector(loadMore:) tip:@"Up to five more pages of YouTube's results"];
-  for (NSView *v in @[ views, limits, resort, again, more20, more100 ]) v.hidden = YES;
+  views.hidden = limits.hidden = YES;
   search.nextKeyView = filter;
   filter.nextKeyView = grid.table;
   grid.table.nextKeyView = search;
@@ -114,7 +117,11 @@ static NSTextField *small_label(void) {
     y += 16;
   }
   CGFloat bottom = 0;
-  NSArray<NSButton *> *right = @[ more100, more20, again, resort ];
+  NSMutableArray<NSButton *> *right = [NSMutableArray new];
+  if (more100) [right addObject:more100];
+  if (more20) [right addObject:more20];
+  if (again) [right addObject:again];
+  if (resort) [right addObject:resort];
   BOOL any = footer.stringValue.length > 0;
   for (NSButton *b in right) any = any || !b.hidden;
   footer.hidden = !any;
@@ -183,12 +190,16 @@ static NSTextField *small_label(void) {
   }
   footer.stringValue = footer.toolTip = [parts componentsJoinedByString:@" \u00b7 "];
   NSInteger n = [status[@"out_of_order"] integerValue];
-  resort.hidden = n == 0;
-  if (n) resort.title = [NSString stringWithFormat:@"%ld %@ out of order \u00b7 Re-sort", (long)n, n == 1 ? @"row" : @"rows"];
-  again.hidden = ![status[@"details_stopped"] boolValue];
+  resort = [self button:resort show:n > 0 title:[NSString stringWithFormat:@"%ld %@ out of order \u00b7 Re-sort", (long)n, n == 1 ? @"row" : @"rows"]
+                 action:@selector(resortNow:)
+                    tip:@"Put the rows in order again: rows never move by themselves"];
+  again = [self button:again show:[status[@"details_stopped"] boolValue] title:@"Fetch Details Again" action:@selector(startDetails:)
+                   tip:@"The fetching of details stopped; start it again"];
   // In YouTube's order scrolling loads the next page; otherwise, or after a page that failed, these do.
   BOOL loading = asked || [status[@"loading"] boolValue];
-  more20.hidden = more100.hidden = plain || ![status[@"more"] boolValue] || [self loadsByScrolling];
+  BOOL offer = !plain && [status[@"more"] boolValue] && ![self loadsByScrolling];
+  more20 = [self button:more20 show:offer title:@"Load 20 More" action:@selector(load20:) tip:@"New rows go at the end; Re-sort puts them in their place"];
+  more100 = [self button:more100 show:offer title:@"Load up to 100 More" action:@selector(load100:) tip:@"Up to five more pages of YouTube's results"];
   more20.enabled = more100.enabled = !loading;
   self.needsLayout = YES;
 }
@@ -282,13 +293,13 @@ static NSTextField *small_label(void) {
   note = nil;
   vf_send_command(@"limits");
 }
-- (void)loadMore:(NSButton *)b {
+- (void)load:(NSString *)command {
   asked = YES;
   [self showStatus];
-  vf_send_command(b == more20 ? @"more:20" : @"more:100");
+  vf_send_command(command);
 }
-- (void)load20:(id)sender { [self loadMore:more20]; }
-- (void)load100:(id)sender { [self loadMore:more100]; }
+- (void)load20:(id)sender { [self load:@"more:20"]; }
+- (void)load100:(id)sender { [self load:@"more:100"]; }
 - (void)resortNow:(id)sender { [self took:[grid act:@{@"do" : @"resort"}]]; }
 - (void)startDetails:(id)sender { vf_send_command(@"details:start"); }
 
@@ -358,7 +369,7 @@ static NSTextField *small_label(void) {
 }
 - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)i {
   SEL a = i.action;
-  if (a == @selector(resortNow:)) return !resort.hidden;
+  if (a == @selector(resortNow:)) return resort && !resort.hidden;
   if (a == @selector(load20:) || a == @selector(load100:)) return !plain && [status[@"more"] boolValue] && !asked && ![status[@"loading"] boolValue];
   if (a == @selector(focusFilter:) || a == @selector(searchWithLimits:) || a == @selector(saveView:) || a == @selector(loadView:) || a == @selector(toggleColumn:) || a == @selector(defaultColumns:)) return !plain;
   return YES;

@@ -46,11 +46,14 @@ export async function start(bin: string, fixtures: string) {
     join(cfg, "settings.toml"),
     `[player]\nmute = true\n[extractor]\nupdate = "off"\ncommand = "${fake}"\n`,
   );
+  mkdirSync(join(cfg, "channels.d"));
+  writeFileSync(join(cfg, "channels.d", "one.toml"), `title = "Some Channel"\nchannel_id = "UC${"f".repeat(22)}"\n`);
   const env = {
     ...process.env,
     [`${prefix}_DATA_DIR`]: join(scratch, "data"),
     [`${prefix}_SEARCH_REPLAY`]: join(fixtures, "search"),
     [`${prefix}_ENRICH_REPLAY`]: join(fixtures, "enrich"),
+    [`${prefix}_FEED_REPLAY`]: join(fixtures, "feed"),
   };
   const where = ["--socket", sock, "--config-dir", cfg];
   const drive = join(scratch, "d.sock");
