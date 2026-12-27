@@ -155,7 +155,7 @@ The window and these methods work on the same table, so a change from either sho
 
 ## The view
 
-`crates/player/src/grid.m` is the table control and `library.m` the window's content around it. The control is AppKit's view-based `NSTableView` with no cell views: each `NSTableRowView` draws its row's cells with Core Text. That was the lightest of six designs measured with 20 to 5,000 rows (docs/memory.md), and it keeps AppKit's header, column moves, selection, keyboard and scrolling.
+`crates/player/src/grid.m` is the table control and `library.m` the window's content around it. The control is AppKit's view-based `NSTableView` with no cell views: each `NSTableRowView` draws its row's cells with Core Text. That was the lightest of the designs measured (docs/memory.md), and it keeps AppKit's header, column moves, selection, keyboard and scrolling.
 
 - **It holds no rows.** It keeps the shown order as row indexes (4 bytes each) and asks for a cell's text when it draws that cell (`crates/player/src/tableview.rs`). An index names the same video for as long as the list is the same, so opening, copying and selecting go by video id even when the order changed a moment ago.
 - **When a value arrives, only its cell is redrawn** (`Table::update_cells` says which cells look different). A sort or a filter gives the row views on screen their new rows instead of reloading the table.

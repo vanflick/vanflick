@@ -1,0 +1,129 @@
+{
+  "machine": "M1 Mac mini, 16 GB, macOS 26.7.2, one 1920x1080 display at 1x, 60 Hz",
+  "date": "2026-12-27",
+  "builds": "optimised builds with debug assertions, answering from synthetic replay files; before: main at 3925875 (one line of text per row), after: 4aa3a68 (the table view)",
+  "memory": {
+    "script": "packages/measure/src/table.ts",
+    "before": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12.0,
+        "player_mb": null,
+        "peak_mb": 12.1
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 19.3,
+        "player_mb": null,
+        "peak_mb": 19.5
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 19.8,
+        "player_mb": null,
+        "peak_mb": 21.1
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 20.6,
+        "player_mb": null,
+        "peak_mb": 21.2
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 22.0,
+        "player_mb": 22.8,
+        "peak_mb": 22.4
+      }
+    ],
+    "after": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 11.9,
+        "player_mb": null,
+        "peak_mb": 12.0
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 23.0,
+        "player_mb": null,
+        "peak_mb": 27.5
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.6,
+        "player_mb": null,
+        "peak_mb": 27.5
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24.6,
+        "player_mb": null,
+        "peak_mb": 27.5
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 25.6,
+        "player_mb": 23.5,
+        "peak_mb": 27.5
+      }
+    ]
+  },
+  "scroll": {
+    "script": "packages/measure/src/table-scroll.ts, 1000x640 window, 500 filled rows, default columns, 3 runs of 10 s",
+    "before": {
+      "filled_mb": 21.9,
+      "idle_cpu_percent": 0.02,
+      "threads": 7,
+      "runs": [
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 5.0,
+          "footprint_mb": 22.6
+        },
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 4.87,
+          "footprint_mb": 22.5
+        },
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 4.96,
+          "footprint_mb": 21.8
+        }
+      ],
+      "after_mb": 21.5,
+      "peak_mb": 22.9
+    },
+    "after": {
+      "filled_mb": 26.0,
+      "idle_cpu_percent": 0.02,
+      "threads": 7,
+      "runs": [
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 6.53,
+          "footprint_mb": 27.7
+        },
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 6.31,
+          "footprint_mb": 27.3
+        },
+        {
+          "frames": 601,
+          "missed": 0,
+          "cpu_ms_per_frame": 6.51,
+          "footprint_mb": 27.3
+        }
+      ],
+      "after_mb": 25.4,
+      "peak_mb": 28.7
+    }
+  }
+}
