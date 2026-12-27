@@ -1,0 +1,531 @@
+{
+ "before": "main at 03e9fd1",
+ "after": "the video in its own window",
+ "video": "Big Buck Bunny 1080p60 VP9, local file",
+ "runs": {
+  "before": [
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 12.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.41
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.9,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 24.9,
+     "player_mb": 17.3,
+     "decoder_mb": 96,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1940,
+      "dropped": 27,
+      "enqueued": 2008,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 25,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 24.9,
+     "player_mb": 17.3,
+     "decoder_mb": 95.6,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1968,
+      "dropped": 0,
+      "enqueued": 2007,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 24.9,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    }
+   ],
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 12.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.77
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.6,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24.5,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 25.3,
+     "player_mb": 17.1,
+     "decoder_mb": 95.6,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1079,
+      "dropped": 9,
+      "enqueued": 1175,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 25.5,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 25.4,
+     "player_mb": 17.2,
+     "decoder_mb": 95.4,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1052,
+      "dropped": 21,
+      "enqueued": 1160,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 25.5,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.04
+    }
+   ],
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 12,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.83
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.7,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24.2,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 25.3,
+     "player_mb": 17,
+     "decoder_mb": 95.3,
+     "app_cpu_pct": 0.01,
+     "frames": {
+      "copied": 0,
+      "displayed": 1096,
+      "dropped": 0,
+      "enqueued": 1182,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 25.3,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.04
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 25.3,
+     "player_mb": 17.1,
+     "decoder_mb": 95.5,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1064,
+      "dropped": 18,
+      "enqueued": 1168,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 25.4,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    }
+   ],
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 12.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.79
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.8,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 24.7,
+     "player_mb": 17.1,
+     "decoder_mb": 95.6,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1113,
+      "dropped": 12,
+      "enqueued": 1218,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 24.8,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.04
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 24.8,
+     "player_mb": 17.1,
+     "decoder_mb": 95.6,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1113,
+      "dropped": 4,
+      "enqueued": 1202,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 24.8,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    }
+   ]
+  ],
+  "after": [
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 12,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.75
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.8,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 24.8,
+     "player_mb": 17.2,
+     "decoder_mb": 95.5,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1086,
+      "dropped": 9,
+      "enqueued": 1183,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 25,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 25.5,
+     "player_mb": 17.2,
+     "decoder_mb": 95.3,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1082,
+      "dropped": 0,
+      "enqueued": 1170,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 25.5,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    }
+   ],
+   [
+    {
+     "phase": "idle, no window",
+     "app_mb": 11.9,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.75
+    },
+    {
+     "phase": "20 results",
+     "app_mb": 22.7,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "500 results",
+     "app_mb": 24.1,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.02
+    },
+    {
+     "phase": "playing, round 1",
+     "app_mb": 24.9,
+     "player_mb": 17.2,
+     "decoder_mb": 95.5,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 1126,
+      "dropped": 0,
+      "enqueued": 1220,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 1",
+     "app_mb": 25,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    },
+    {
+     "phase": "playing, round 2",
+     "app_mb": 25.4,
+     "player_mb": 17.3,
+     "decoder_mb": 95.5,
+     "app_cpu_pct": 0.02,
+     "frames": {
+      "copied": 0,
+      "displayed": 750,
+      "dropped": 371,
+      "enqueued": 1220,
+      "late": 0,
+      "optimized": 0,
+      "zero_copy": true
+     },
+     "on_screen": true,
+     "decoder": [
+      "vtdechw0"
+     ]
+    },
+    {
+     "phase": "stopped, round 2",
+     "app_mb": 25.4,
+     "player_mb": 0,
+     "decoder_mb": 0,
+     "app_cpu_pct": 0.03
+    }
+   ]
+  ]
+ },
+ "frames_12s_plays": {
+  "before": [
+   [
+    0,
+    712
+   ],
+   [
+    4,
+    712
+   ],
+   [
+    10,
+    710
+   ],
+   [
+    16,
+    711
+   ],
+   [
+    0,
+    712
+   ],
+   [
+    4,
+    712
+   ]
+  ],
+  "after": [
+   [
+    3,
+    713
+   ],
+   [
+    0,
+    713
+   ],
+   [
+    6,
+    712
+   ],
+   [
+    2,
+    712
+   ],
+   [
+    7,
+    712
+   ],
+   [
+    0,
+    709
+   ]
+  ],
+  "columns": [
+   "dropped",
+   "enqueued"
+  ]
+ }
+}

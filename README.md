@@ -1,6 +1,6 @@
 # VanFlick
 
-A light desktop player for YouTube videos, built to use far less memory than a web browser. It plays a video in a plain native window, and you (or an AI agent) control it from the command line.
+A light desktop player for YouTube videos, built to use far less memory than a web browser. It lists what you search for in one window and plays the video in another, and you (or an AI agent) control it from the command line.
 
 Early work in progress: macOS on Apple silicon only, built from source, no installer yet.
 
@@ -25,11 +25,11 @@ vanflick pause
 vanflick seek 120        # to 2:00; or seek +10 / seek -10
 vanflick resume
 vanflick status          # JSON: state, position, stream, decoder, frames, memory
-vanflick stop            # closes the window and gives back all the memory the video used
+vanflick stop            # closes the video's window and gives back all the memory the video used
 vanflick quit
 ```
 
-`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 23 MB (13 MB before the first video and before its window is shown; the difference is what macOS 26 builds for any window, measured in [docs/memory.md](docs/memory.md)).
+`play` starts the app when it is not running and waits until the first frame is on screen. The video plays in a window of its own, beside the search results, which stay as they are; another video takes the same window. There, Space pauses and resumes, the arrow keys seek by 10 seconds, M mutes and Q quits. Closing it stops playback, like `stop`, and closing the results leaves the video playing ([docs/windows.md](docs/windows.md)); between videos the app uses about 23 MB (13 MB before the first video and before its window is shown; the difference is what macOS 26 builds for any window, measured in [docs/memory.md](docs/memory.md)).
 
 The menu bar's Playback menu, and the same menu on a right-click or Control-click on the video, set the quality and frame rate, the codec, audio only, mute, volume and speed, the buffer size and hardware decoding, and show Stats. Each change applies to the video that is playing (it restarts at the same position, with no new request to YouTube) and is remembered for the next ones. The command line sets the same options:
 
@@ -49,7 +49,7 @@ A freeze watchdog watches the picture while a video plays: when no frame reaches
 ```sh
 vanflick search big buck bunny            # JSON: one page (about 20 videos) with title, channel, length, views, a watch link, and "next"
 vanflick search --cursor '<next>'         # the page after it
-vanflick search big buck bunny --show     # also list them in the window; double-click or Return plays one
+vanflick search big buck bunny --show     # also list them in the window; double-click or Return plays one beside it
 vanflick search --more                    # the next page of the window's search, added to its list
 ```
 
@@ -76,7 +76,7 @@ vanflick feed                    # JSON: videos from the last 7 days, newest fir
 vanflick feed --show             # also list them in the window
 ```
 
-`add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them under the search field.
+`add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them when no search is listed.
 
 ## Signing in (history and Watch Later)
 
@@ -95,7 +95,7 @@ Then `vanflick history` and `vanflick watch-later` list those videos (also `--sh
 `moon run player:install` builds `VanFlick.app` (the same binary, in a normal app bundle with an icon), copies it to `~/Applications`, links `vanflick` into `~/.local/bin` so the command line and the app are one program, and adds the app to the end of your Dock once.
 
 - Copy a YouTube link (a video, a youtu.be link, a Short, a live stream, or a video inside a playlist), then click VanFlick in the Dock. It plays that video, replacing what was playing.
-- Click it with no YouTube link copied and it shows "Copy a YouTube link, then click VanFlick" and waits, using about 26 MB once its window is shown.
+- Click it with no YouTube link copied and it brings the results back, also while a video plays; with nothing listed it shows "Copy a YouTube link, then click VanFlick" and waits, using about 26 MB once its window is shown.
 - VanFlick reads the clipboard only when you click it. It keeps only the video's ID, rebuilds a plain `youtube.com/watch` link from it, and hands that link to yt-dlp. Nothing else from your clipboard is kept or sent anywhere.
 - macOS may ask once whether VanFlick may paste from other apps; allow it so clicks work without asking again.
 

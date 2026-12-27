@@ -127,6 +127,7 @@ fn table_state_schema() -> Value {
         "filter": {"type": "string"},
         "on_demand": {"type": "array", "items": {"enum": ["social", "streams"]}, "description": "Sources fetched only while used that a shown column, the filter or the sort uses now."},
         "selected": {"type": "array", "items": {"type": "string"}, "description": "The video ids of the rows selected in the window, in the shown order."},
+        "playing": {"type": ["string", "null"], "description": "The id of the video in the video window, whose row is marked in whichever list has it; null when none is loaded, it could not be played, or it is not a YouTube video."},
         "summary": summary_schema(),
         "window": {"type": "object", "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only)."},
         "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description."}}})
@@ -220,7 +221,7 @@ pub fn schema() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "app": {"display_name": crate::brand::DISPLAY_NAME, "command": crate::brand::COMMAND, "bundle_id": crate::brand::BUNDLE_ID},
         "methods": [
-            {"name": "play", "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing).",
+            {"name": "play", "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file. It plays in a window of its own, which opens beside the results or keeps its place when a video is playing already (the new one replaces it); the results window stays as it is.",
              "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
              "params": {"type": "object", "required": ["url"], "additionalProperties": false, "properties": {
                 "url": {"type": "string", "description": "A YouTube link (https://www.youtube.com/watch?v=...), a plain http(s) media address, or an absolute path or file:// URI of a local file."},
@@ -293,7 +294,7 @@ pub fn schema() -> Value {
             enrich_method(),
             cache_method(),
             view_method(),
-            {"name": "stop", "summary": "Stop: the player process exits and its window closes, which gives back everything the video held.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
+            {"name": "stop", "summary": "Stop: the player process exits and the video's window closes, which gives back everything the video held. The results window stays as it is.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
             {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},
             {"name": "schema", "summary": "This description.", "cli": "schema", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}}

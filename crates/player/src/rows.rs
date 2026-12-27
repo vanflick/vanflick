@@ -313,7 +313,7 @@ pub const FIELDS: &[Field] = &[
         source: Source::Search,
         description: "A Short (listed in a Shorts shelf, or marked as one in its details).",
         shown: false,
-        get: |r, _| Val::Bool(r.short || r.details.as_ref().is_some_and(|d| d.short)),
+        get: |r, _| Val::Bool(r.is_short()),
     },
     Field {
         name: "live_start",
@@ -685,6 +685,9 @@ impl Row {
         format!("https://www.youtube.com/watch?v={}", self.id)
     }
     /// The original title once known, else the listed one.
+    pub fn is_short(&self) -> bool {
+        self.short || self.details.as_ref().is_some_and(|d| d.short)
+    }
     pub fn title(&self) -> &str {
         self.details.as_ref().map_or(&self.title, |d| &d.title)
     }

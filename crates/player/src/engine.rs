@@ -565,7 +565,7 @@ impl Session {
                                     .map_or_else(|| err.to_string(), |m| format!("the stream could not be fetched: {m}"));
                                 *st = (State::Error, Some(text));
                                 // The window would otherwise stay black with nothing said.
-                                crate::player::message("This video could not be played.");
+                                crate::player::failed();
                             }
                             drop(st);
                             playing.store(false, Relaxed);

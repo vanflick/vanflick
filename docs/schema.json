@@ -555,7 +555,7 @@
         ],
         "type": "object"
       },
-      "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing)."
+      "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file. It plays in a window of its own, which opens beside the results or keeps its place when a video is playing already (the new one replaces it); the results window stays as it is."
     },
     {
       "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--youtube-filter] [--show]",
@@ -3633,6 +3633,13 @@
             },
             "type": "array"
           },
+          "playing": {
+            "description": "The id of the video in the video window, whose row is marked in whichever list has it; null when none is loaded, it could not be played, or it is not a YouTube video.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "selected": {
             "description": "The video ids of the rows selected in the window, in the shown order.",
             "items": {
@@ -4601,7 +4608,7 @@
         ],
         "type": "object"
       },
-      "summary": "Stop: the player process exits and its window closes, which gives back everything the video held."
+      "summary": "Stop: the player process exits and the video's window closes, which gives back everything the video held. The results window stays as it is."
     },
     {
       "cli": "status",

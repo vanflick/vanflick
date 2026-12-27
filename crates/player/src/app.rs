@@ -96,7 +96,7 @@ fn status_of(c: &Ctl) -> Value {
     if let Some(p) = &c.player {
         v["player_pid"] = json!(p.child.id());
         memory["player"] = v.get("memory").cloned().unwrap_or(Value::Null);
-        if p.hosted.load(Relaxed) {
+        if p.hosted.load(Relaxed) || ffi::video_window_id().is_some() {
             // The window is the app's: its number and visibility come from here.
             v["window_id"] = json!(ffi::video_window_id());
             v["window_on_screen"] = json!(ffi::video_view().3);
@@ -142,17 +142,25 @@ fn remember_locked(c: &mut Ctl) {
     }
 }
 
-/// Ask the player to stop and wait until its process is gone (it is killed if it does not exit within 3 s).
+/// Stop the video: its player process ends and its window closes.
 fn stop_locked(c: &mut Ctl) {
+    end_player(c);
+    tableview::set_playing(None);
+    ffi::video_hide();
+}
+
+/// Ask the player to stop and wait until its process is gone (it is killed if it does not exit within 3 s). The video
+/// window stays, for the next player.
+fn end_player(c: &mut Ctl) {
     remember_locked(c);
     c.loaded_key = None;
     let Some(mut p) = c.player.take() else { return };
+    PLAYER_GEN.fetch_add(1, Relaxed); // what it still says is not shown
     let _ = rpc::call(&p.socket, "stop", json!({}), Duration::from_secs(2));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(3) {
         if p.child.try_wait().ok().flatten().is_some() {
             let _ = std::fs::remove_file(&p.socket);
-            ffi::video_hide();
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -160,18 +168,20 @@ fn stop_locked(c: &mut Ctl) {
     let _ = p.child.kill();
     let _ = p.child.wait();
     let _ = std::fs::remove_file(&p.socket);
-    ffi::video_hide();
 }
 
-/// Counts players started, so the end of an old player's events never hides a newer player's video.
+/// Counts players started and ended, so an old player's events never change a newer player's video.
 static PLAYER_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// The player's events (JSON lines on its standard output): show the video in the app's window, or a message over it.
-/// When the player exits, its window goes away.
+/// The player's events (JSON lines on its standard output): show the video in the app's window, its shape, or a message
+/// over it.
 fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>) {
     for line in std::io::BufReader::new(out).lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if PLAYER_GEN.load(Relaxed) != generation {
+            break;
+        }
         match v.get("event").and_then(Value::as_str) {
             Some("show") => {
                 let ctx = v.get("context").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -179,10 +189,12 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                     continue;
                 }
                 hosted.store(true, Relaxed);
-                ffi::video_show(ctx, v.get("title").and_then(Value::as_str).unwrap_or(""));
+                ffi::video_show(ctx, v["title"].as_str().unwrap_or(""), v["aspect"].as_f64());
                 wake_view();
                 std::thread::spawn(push_menu_state);
             }
+            Some("shape") => ffi::video_shape(v["aspect"].as_f64().unwrap_or(0.0)),
+            Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
             _ => {
                 if let Some(e) = v.get("error").and_then(Value::as_str) {
@@ -190,10 +202,6 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                 }
             }
         }
-    }
-    if PLAYER_GEN.load(Relaxed) == generation {
-        ffi::video_hide();
-        std::thread::spawn(push_menu_state);
     }
 }
 
@@ -291,7 +299,37 @@ fn play(params: &Value) -> Result<Value, String> {
         link::Source::YouTube(u) => Some(u.to_string()),
         link::Source::Direct { .. } => None,
     };
+    // The video's window says from now on what becomes of it; the results stay as they are.
+    let id = key.as_deref().and_then(link::video_id);
+    let (title, aspect) = match (&source, id.and_then(|i| table().row(i).cloned())) {
+        (_, Some(r)) => (r.title().to_string(), r.is_short().then_some(9.0 / 16.0)),
+        (link::Source::Direct { title, .. }, None) => (title.clone(), None),
+        _ => (String::new(), None),
+    };
     let mut c = ctl().lock().unwrap();
+    ffi::video_open(&window_title(&title), aspect);
+    ffi::video_message("Loading…");
+    tableview::set_playing(id); // before the player can say that it failed
+    let started = start_video(&mut c, params, key.clone());
+    if started.is_err() {
+        tableview::set_playing(None);
+        ffi::video_message("This video could not be played.");
+    }
+    drop(c);
+    std::thread::spawn(push_menu_state);
+    started
+}
+
+/// The video window's title for a video's.
+fn window_title(title: &str) -> String {
+    match title {
+        "" => brand::DISPLAY_NAME.to_string(),
+        t => format!("{t} — {}", brand::DISPLAY_NAME),
+    }
+}
+
+/// Have the player play what `play` was given; `key` is the link in the cache of resolved streams.
+fn start_video(c: &mut Ctl, params: &Value, key: Option<String>) -> Result<Value, String> {
     // `mute` mutes this video only. The app's own mute changes only with the volume method (or the settings at start):
     // a muted test play once left every later video silent, clicked results included.
     let mute = play_mute(params, c.prefs.mute);
@@ -301,13 +339,13 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     // One player per video: a new video replaces the old one in the same player process, so its window stays.
     if c.player.as_mut().is_some_and(|p| p.child.try_wait().ok().flatten().is_some()) {
-        stop_locked(&mut c);
+        end_player(c);
     }
     if c.player.is_none() {
-        let p = start_player(&c)?;
+        let p = start_player(c)?;
         c.player = Some(p);
     }
-    remember_locked(&mut c); // the video being replaced
+    remember_locked(c); // the video being replaced
     let mut fwd = params.clone();
     fwd["mute"] = json!(mute);
     fwd["options"] = c.prefs.to_json();
@@ -321,11 +359,7 @@ fn play(params: &Value) -> Result<Value, String> {
     let p = c.player.as_ref().expect("player started");
     player_call(p, "volume", json!({"volume": c.prefs.volume, "mute": mute}))?;
     player_call(p, "play", fwd)?;
-    ffi::window_hide(); // the hint, if it was showing
-    let v = status_of(&c);
-    drop(c);
-    std::thread::spawn(push_menu_state);
-    Ok(v)
+    Ok(status_of(c))
 }
 
 /// Change playback options (options.rs), remember them in the state file, and apply them to the loaded video:
@@ -356,7 +390,7 @@ fn set_options(params: &Value) -> Result<Value, String> {
         if let Some(url) = st.get("url").and_then(Value::as_str).map(str::to_string) {
             let at = st.get("position_s").and_then(Value::as_f64).unwrap_or(0.0);
             let muted = st.get("muted").and_then(Value::as_bool).unwrap_or(c.prefs.mute);
-            stop_locked(&mut c);
+            end_player(&mut c); // the window stays for the new one
             drop(c);
             play(&json!({"url": url, "start_s": at, "mute": muted}))?;
             c = ctl().lock().unwrap();
@@ -1334,6 +1368,7 @@ fn table_state(c: &Ctl) -> Value {
     v["list"] = t.kind.as_ref().map_or(Value::Null, ListKind::to_json);
     v["on_demand"] = json!(t.on_demand_sources().iter().map(|s| s.name()).collect::<Vec<_>>());
     v["selected"] = json!(t.selected());
+    v["playing"] = json!(tableview::playing());
     v["summary"] = t.summary();
     v["window"] = window_status(c, &t);
     v["fields"] = crate::rows::fields_json();
@@ -2039,8 +2074,8 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     }
 }
 
-/// Notice a player that ended by itself: its window was closed (a normal stop), Q was pressed (quit the app too), or it
-/// failed (kept as the error until the next play or stop).
+/// Notice a player that ended by itself: its own window was closed (a normal stop), Q was pressed (quit the app too), or
+/// it failed (kept as the error, in the video's window too, until the next play or stop).
 fn watch_player() {
     loop {
         std::thread::sleep(Duration::from_millis(250));
@@ -2050,15 +2085,21 @@ fn watch_player() {
         let socket = p.socket.clone();
         c.player = None;
         let _ = std::fs::remove_file(&socket);
+        tableview::set_playing(None);
         match status.code() {
-            Some(0) => {}
+            Some(0) => ffi::video_hide(),
             Some(player::EXIT_QUIT) => {
                 drop(c);
                 quit("Q in the player's window");
                 return;
             }
-            _ => c.error = Some(format!("the player process ended unexpectedly ({status})")),
+            _ => {
+                ffi::video_message("The player ended unexpectedly. Play the video again.");
+                c.error = Some(format!("the player process ended unexpectedly ({status})"));
+            }
         }
+        drop(c);
+        push_menu_state();
     }
 }
 
@@ -2073,34 +2114,50 @@ pub fn copy_hint() -> String {
     format!("Copy a YouTube link, then click {}", brand::DISPLAY_NAME)
 }
 
-/// The Dock behaviour: play the YouTube link on the clipboard, replacing what plays; otherwise show a short hint when
-/// idle, or just bring the video window forward when something is playing. Only the rebuilt link leaves the app.
+/// Whether the video with this link is loaded and not over, so a click on the Dock icon does not start it again.
+fn is_loaded(url: &str) -> bool {
+    let c = ctl().lock().unwrap();
+    let (Some(p), Some(id)) = (&c.player, link::video_id(url)) else {
+        return false;
+    };
+    c.loaded_key.as_deref().and_then(link::video_id) == Some(id)
+        && player_call(p, "status", json!({})).is_ok_and(|s| !matches!(s["state"].as_str(), Some("ended" | "error")))
+}
+
+/// The Dock behaviour: play the YouTube link on the clipboard, replacing what plays; otherwise bring the results back as
+/// they were left, with a short hint when nothing is listed. Only the rebuilt link leaves the app.
 fn clipboard_action() {
-    match ffi::clipboard_text().and_then(|t| link::canonical(&t)) {
+    let url = ffi::clipboard_text().and_then(|t| link::canonical(&t));
+    match url.filter(|u| !is_loaded(u)) {
         Some(url) => {
             let start = link::start_seconds(&url);
             from_window("play", &json!({"url": url, "start_s": start}));
         }
         None => {
-            let c = ctl().lock().unwrap();
-            match &c.player {
-                Some(p) if p.hosted.load(Relaxed) => ffi::video_front(),
-                Some(p) => {
+            let dir = {
+                let c = ctl().lock().unwrap();
+                if let Some(p) = c
+                    .player
+                    .as_ref()
+                    .filter(|p| !p.hosted.load(Relaxed) && ffi::video_window_id().is_none())
+                {
+                    // The player's own window (the fallback).
                     ffi::yield_activation(p.child.id());
                     let _ = player_call(p, "show", json!({}));
                 }
-                None => {
-                    let dir = c.config_dir.clone();
-                    // The hint is for an empty window: over a list (search results left from before) it covered the
-                    // rows, so it is shown only when nothing is listed.
-                    let empty = table().loaded() == 0;
-                    drop(c);
-                    ffi::window_message(if empty { copy_hint() } else { String::new() }.as_str());
-                    show_window();
-                    if has_subscriptions(&dir) {
-                        from_window("feed", &json!({"show": true}));
-                    }
-                }
+                c.config_dir.clone()
+            };
+            // A listed search stays; the new videos take the place of an empty list or an older one of theirs.
+            let (empty, feed) = {
+                let t = table();
+                (t.loaded() == 0, matches!(t.kind, Some(ListKind::Feed)))
+            };
+            if empty {
+                ffi::window_message(&copy_hint());
+            }
+            show_window();
+            if (empty || feed) && has_subscriptions(&dir) {
+                from_window("feed", &json!({"show": true}));
             }
         }
     }
@@ -2142,7 +2199,7 @@ extern "C" fn on_window_event(event: i32, value: f64) {
         }
         ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => clipboard_action(),
         ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => clipboard_action(),
-        _ => {} // the app's own window only shows the hint; closing it changes nothing
+        _ => {} // closing the results window changes nothing: a video goes on playing
     });
 }
 
@@ -2243,6 +2300,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
     ffi::set_command_handler(on_menu_command);
+    ffi::set_placer(&crate::place::PLACER);
     std::thread::spawn(view_sender);
     let es = extractor_settings.clone();
     // The socket thread finds the extractor first (off the main thread, and without a thread of its own); requests wait

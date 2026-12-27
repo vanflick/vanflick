@@ -17,6 +17,7 @@ mod locate;
 mod mcp;
 mod net;
 mod options;
+mod place;
 mod player;
 mod recovery;
 mod rows;

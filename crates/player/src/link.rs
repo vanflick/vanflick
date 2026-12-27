@@ -43,6 +43,11 @@ pub fn canonical(text: &str) -> Option<String> {
     })
 }
 
+/// The video's id in a canonical URL made by `canonical`.
+pub fn video_id(url: &str) -> Option<&str> {
+    url.strip_prefix("https://www.youtube.com/watch?v=")?.get(..11)
+}
+
 /// The start offset from a canonical URL made by `canonical`, in seconds.
 /// What `play` was given.
 #[derive(Debug, PartialEq)]

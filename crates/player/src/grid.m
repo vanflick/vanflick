@@ -50,9 +50,21 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   CFRelease(line);
 }
 
+// The mark of the video that is playing: a triangle at the cell's left, in the text's colour.
+static const CGFloat MARK_W = 14;
+static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
+  CGFloat x = cell.origin.x + PAD, y = NSMidY(cell);
+  CGContextSetFillColorWithColor(ctx, (__bridge CGColorRef)attrs[(id)kCTForegroundColorAttributeName]);
+  CGContextMoveToPoint(ctx, x, y - 5);
+  CGContextAddLineToPoint(ctx, x + 8.5, y);
+  CGContextAddLineToPoint(ctx, x, y + 5);
+  CGContextFillPath(ctx);
+}
+
 // ---- The row view: draws its cells
 
 @interface VFGrid ()
+@property(readonly) int64_t playing;  // the index of the row whose video is in the video window, or -1
 - (int)textOf:(uint32_t)row field:(NSInteger)field into:(char *)buf;
 - (BOOL)isRight:(NSInteger)field;
 @end
@@ -75,6 +87,7 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   char buf[CELL_BYTES];
   NSInteger i = 0;
   for (NSTableColumn *c in t.tableColumns) {
+    BOOL mark = i == 0 && g.playing == row;  // in the first column, whichever that is
     NSRect r = [t rectOfColumn:i++];
     r.origin.y = 0;
     r.size.height = self.bounds.size.height;
@@ -82,6 +95,11 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
     NSInteger f = c.identifier.integerValue;
     int state = [g textOf:row field:f into:buf];
     BOOL marked = self.selected && self.emphasized;
+    if (mark) {
+      draw_mark(ctx, r, ink(marked ? INK_SELECTED : INK_TEXT));
+      r.origin.x += MARK_W;
+      r.size.width -= MARK_W;
+    }
     if (state == 0) draw_cell(ctx, [NSString stringWithUTF8String:buf], r, ink(marked ? INK_SELECTED : INK_TEXT), [g isRight:f]);
     else if (state > 0) draw_cell(ctx, state == 1 ? @"\u2026" : state == 2 ? @"?" : @"\u2014", r, ink(marked ? INK_SELECTED : INK_DIM), [g isRight:f]);
   }
@@ -173,7 +191,12 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   if (c) f = NSIntersectionRect(f, [t rectOfColumn:(NSInteger)[t.tableColumns indexOfObject:c]]);
   return [t.window convertRectToScreen:[t convertRect:f toView:nil]];
 }
+// The playing row says so in its first cell, where its mark is.
 - (NSString *)textIn:(NSTableColumn *)c {
+  NSString *t = [self plainTextIn:c];
+  return table.grid.playing == row && c == table.tableColumns.firstObject ? [@"playing, " stringByAppendingString:t] : t;
+}
+- (NSString *)plainTextIn:(NSTableColumn *)c {
   VFGrid *g = table.grid;
   if (!g) return @"";
   char buf[CELL_BYTES];
@@ -357,6 +380,7 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   applying = YES;
   uint64_t old = generation;
   _count = src->rows(order, MAX_SHOWN, &generation);
+  _playing = [state[@"playing"] isKindOfClass:NSNumber.class] ? [state[@"playing"] longLongValue] : -1;
   [self applyColumns:state];
   [_table noteNumberOfRowsChanged];
   // The row views on screen stay and show the row that is there now: cheaper than reloading the table.
