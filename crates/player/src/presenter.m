@@ -84,8 +84,17 @@ static void remote_init(int w, int h) {
 // The context id the app hosts, or 0 when the player shows its own window.
 uint32_t vf_remote_context_id(void) { return remote_ctx ? [remote_ctx contextId] : 0; }
 
-// The picture's view: the app's video window, and the player's own window when nothing hosts it. The app's results
-// window has a plain view, so a key its table does not use never plays, seeks or quits.
+// The results window's content. It holds the keyboard until something in it is clicked (the search field would take it
+// otherwise, with a text editor of 2 MB), and has no keys: one the table does not use never plays, seeks or quits.
+@interface VFContent : NSView
+@end
+@implementation VFContent
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+@end
+
+// The picture's view: the app's video window, and the player's own window when nothing hosts it.
 @interface VFView : NSView
 @end
 @implementation VFView
@@ -709,7 +718,7 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
     win.delegate = delegate;
     win.backgroundColor = NSColor.blackColor;
     win.excludedFromWindowsMenu = !accessory;  // the Window menu has an item of its own for it, open or closed
-    NSView *view = [[accessory ? VFView.class : NSView.class alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    NSView *view = [[accessory ? VFView.class : VFContent.class alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
     // The display layer is created for each video and released on stop (vf_presenter_prepare / vf_presenter_release).

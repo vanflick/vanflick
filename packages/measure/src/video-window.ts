@@ -124,6 +124,11 @@ const copy = (text: string | Uint8Array) =>
 // ---- A search, sorted, filtered, scrolled, with a row picked
 await cli("search", "tokyo", "--show");
 await until("20 rows", async () => (await views()).rows === 20);
+check(
+  "the search field does not take the keyboard by itself",
+  (await views()).focus === "VFContent",
+  (await views()).focus,
+);
 check("the app is in front (the keys need it)", (await drive("front")).active === true, await windows());
 await cli("search", "--more", "--limit", "40");
 await cli("table", "--sort", "-views", "--filter", "length>5m");
