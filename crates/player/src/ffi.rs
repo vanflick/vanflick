@@ -72,6 +72,9 @@ unsafe extern "C" {
     fn vf_video_shape(aspect: f64);
     fn vf_video_hide();
     fn vf_video_message(text: *const c_char);
+    fn vf_video_notice(text: *const c_char);
+    fn vf_video_sound(state: c_int);
+    fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
     fn vf_video_window_number() -> c_long;
     fn vf_set_command_handler(f: CommandFn);
@@ -312,6 +315,32 @@ pub fn video_hide() {
 pub fn video_message(text: &str) {
     let t = cstr(text);
     unsafe { vf_video_message(t.as_ptr()) }
+}
+/// App: a line under the video window's title, with a button for the sound's languages (empty takes it away;
+/// None too, for a new video, where a line the person closed may come back).
+pub fn video_notice(text: Option<&str>) {
+    let t = text.map(cstr);
+    unsafe { vf_video_notice(t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr())) }
+}
+/// App: the sign over the picture: "off" (a button that turns the sound on), "no_track", anything else none.
+pub fn video_sound(state: &str) {
+    let n = match state {
+        "off" => 1,
+        "no_track" => 2,
+        _ => 0,
+    };
+    unsafe { vf_video_sound(n) }
+}
+/// A language's name in the system's language ("pt-BR": "Portuguese (Brazil)").
+pub fn language_name(code: &str) -> Option<String> {
+    let c = cstr(code);
+    let p = unsafe { vf_language_name(c.as_ptr()) };
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { vf_free(p) };
+    Some(s)
 }
 /// App: the video view's (width, height) in points, backing scale, and whether any of it is on screen. Any thread.
 pub fn video_view() -> (f64, f64, f64, bool) {

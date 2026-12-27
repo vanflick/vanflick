@@ -34,3 +34,8 @@ tasks:
     # goes to YouTube). Needs a desktop session; build first: cargo build -p player.
     script: "bun src/table-gui.ts --bin ../../target/debug/vanflick --shots ../../measurements/table-gui"
     options: { cache: false, runInCI: false }
+  language:
+    # End-to-end test of the sound's language and the sound sign in the running app, on clips made by
+    # scripts/language-clips.sh. Needs a desktop session.
+    script: "bun src/audio-language.ts --bin ../../target/release/vanflick --clips ../../fixtures/language --shots ../../measurements/audio-language"
+    options: { cache: false, runInCI: false }

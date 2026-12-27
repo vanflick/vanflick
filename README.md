@@ -38,6 +38,8 @@ vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, 
 vanflick options --reset                     # back to the settings
 ```
 
+A video with dubbed sound starts in its original language; Playback > Audio Language (or `vanflick audio-language`) switches this video to another one. A speaker-off sign on the picture shows that the sound is muted, and a click on it turns the sound on.
+
 See [docs/playback-options.md](docs/playback-options.md) for what each option costs. Sound always goes to the system's default output and follows it when it changes ([docs/sound.md](docs/sound.md)).
 
 The app picks the stream codec this Mac decodes in hardware, in the order of the `player.codecs` setting (VP9, then H.264, then AV1 by default, because VP9 and H.264 need less memory; see [docs/memory.md](docs/memory.md)). `vanflick codecs` shows what this Mac supports; `--codec av1` asks for one.

@@ -512,6 +512,8 @@ impl Session {
                             playing.store(now == gst::State::Playing, Relaxed);
                             if now == gst::State::Playing && !started {
                                 started = true;
+                                // Playing: every stream there is has reached its sink.
+                                crate::player::sound_track(w.counters.audio_sink.lock().unwrap().is_some());
                             }
                             let mut st = state.lock().unwrap();
                             if st.0 != State::Error && st.0 != State::Ended {
@@ -1603,6 +1605,7 @@ impl WatchCtx {
         }
         if c.played_ms.load(Relaxed) as f64 >= audio::JUDGE_AFTER_S * 1000.0 && !c.audio_judged.swap(true, Relaxed) {
             self.judge_audio(p);
+            crate::player::sound_track(c.audio_sink.lock().unwrap().is_some());
         }
         if expected
             && c.follow.lock().unwrap().is_none()

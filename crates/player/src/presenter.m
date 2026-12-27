@@ -297,6 +297,166 @@ static void video_close_now(void);
 @end
 static VFVideoDelegate *vdelegate;
 static NSMenu *ctx_menu;  // the video's context menu (right-click or control-click)
+static NSMenu *submenu_of(NSMenu *m, NSString *tag);
+
+// The sign over the picture while nothing is heard: a button that turns the sound on, or "No sound track". Still pixels
+// on a small layer of their own, drawn once when they appear; no blur behind them (it would be drawn again with every
+// frame) and no timer. It takes one click, also in an inactive window, and never the keyboard (Space stays Play/Pause).
+@interface VFSign : NSButton
+@end
+@implementation VFSign
+- (BOOL)acceptsFirstMouse:(NSEvent *)e {
+  return YES;
+}
+@end
+static VFSign *vsign;
+static int vsign_state;  // 0 none, 1 sound off, 2 no sound track
+
+// The line under the title: about the sound's language, never over the picture.
+static NSTitlebarAccessoryViewController *vnotice;
+static NSTextField *vnotice_text;
+static NSString *vnotice_now;     // what it says, kept apart from the window, which is made anew for a video after a stop
+static NSString *vnotice_closed;  // the text the person closed; the same one does not come back
+
+static void apply_notice(void);
+
+@interface VFVideoControls : NSObject
+@end
+@implementation VFVideoControls
+- (void)soundOn:(id)sender {
+  if (vsign_state == 1 && on_command) on_command("sound:on");
+}
+- (void)languages:(NSButton *)b {
+  NSMenu *m = submenu_of(ctx_menu, @"menu:audio");
+  [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, b.isFlipped ? NSMaxY(b.bounds) + 4 : -4) inView:b];
+}
+- (void)closeNotice:(id)sender {
+  vnotice_closed = vnotice_now;
+  apply_notice();
+}
+@end
+static VFVideoControls *vcontrols;
+
+static void apply_sign(void) {  // main thread
+  if (!vwin || (!vsign && !vsign_state)) return;
+  if (!vsign) {
+    if (!vcontrols) vcontrols = [VFVideoControls new];
+    vsign = [VFSign buttonWithTitle:@"" target:vcontrols action:@selector(soundOn:)];
+    vsign.bordered = NO;
+    vsign.refusesFirstResponder = YES;
+    vsign.wantsLayer = YES;
+    vsign.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+    vsign.layer.cornerRadius = 18;
+    vsign.contentTintColor = NSColor.whiteColor;
+    vsign.translatesAutoresizingMaskIntoConstraints = NO;
+    [vview addSubview:vsign];
+    [NSLayoutConstraint activateConstraints:@[
+      [vsign.leadingAnchor constraintEqualToAnchor:vview.leadingAnchor constant:16],
+      [vsign.bottomAnchor constraintEqualToAnchor:vview.bottomAnchor constant:-16], [vsign.heightAnchor constraintEqualToConstant:36],
+      [vsign.widthAnchor constraintGreaterThanOrEqualToConstant:36]
+    ]];
+  }
+  BOOL off = vsign_state == 1;
+  NSString *label = off ? @"Turn the sound on" : @"No sound track";
+  if (off) {
+    vsign.image = [[NSImage imageWithSystemSymbolName:@"speaker.slash.fill" accessibilityDescription:label]
+        imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium]];
+    vsign.imagePosition = NSImageOnly;
+  } else {
+    vsign.image = nil;
+    vsign.imagePosition = NSNoImage;
+    vsign.attributedTitle = [[NSAttributedString alloc] initWithString:@"  No sound track  " attributes:@{
+      NSFontAttributeName : [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName : NSColor.whiteColor
+    }];
+  }
+  vsign.toolTip = off ? @"The sound is off. Click to turn it on." : nil;
+  vsign.accessibilityLabel = label;
+  vsign.hidden = vsign_state == 0;
+}
+
+void vf_video_sound(int state) {
+  on_main(^{
+    vsign_state = state;
+    apply_sign();
+  });
+}
+
+static void make_notice(void) {  // main thread
+  if (!vcontrols) vcontrols = [VFVideoControls new];
+  vnotice_text = [NSTextField labelWithString:@""];
+  vnotice_text.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+  vnotice_text.textColor = NSColor.secondaryLabelColor;
+  vnotice_text.lineBreakMode = NSLineBreakByTruncatingTail;
+  [vnotice_text setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+  NSButton *pick = [NSButton buttonWithTitle:@"Audio Language…" target:vcontrols action:@selector(languages:)];
+  NSButton *close = [NSButton buttonWithTitle:@"Close" target:vcontrols action:@selector(closeNotice:)];
+  for (NSButton *b in @[ pick, close ]) {
+    b.controlSize = NSControlSizeSmall;
+    b.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    b.refusesFirstResponder = YES;
+  }
+  NSStackView *row = [NSStackView stackViewWithViews:@[ vnotice_text, pick, close ]];
+  row.edgeInsets = NSEdgeInsetsMake(2, 12, 6, 12);
+  row.frame = NSMakeRect(0, 0, 400, 30);
+  vnotice = [NSTitlebarAccessoryViewController new];
+  vnotice.view = row;
+  vnotice.layoutAttribute = NSLayoutAttributeBottom;
+  [vwin addTitlebarAccessoryViewController:vnotice];
+}
+
+// Show the line, or take it away. The window grows or shrinks by its height, so the picture keeps its size and shape; its
+// top edge stays, unless the bottom would leave the screen.
+static void apply_notice(void) {  // main thread
+  BOOL show = vnotice_now && ![vnotice_now isEqualToString:vnotice_closed];
+  if (!vwin || (!show && !vnotice)) return;
+  video_note_moved();
+  NSSize picture = vview.frame.size;
+  CGFloat before = video_chrome(), top = NSMaxY(vwin.frame);
+  if (!vnotice) make_notice();
+  if (show) {
+    vnotice_text.stringValue = vnotice_now;
+    vnotice_text.toolTip = vnotice_now;
+  }
+  vnotice.hidden = !show;
+  [vwin layoutIfNeeded];
+  if (!v_full && fabs(video_chrome() - before) > 0.5) {
+    NSRect f = vwin.frame, screen = (vwin.screen ?: NSScreen.mainScreen).visibleFrame;
+    f.size.height = picture.height + video_chrome();
+    f.origin.y = top - f.size.height;
+    if (f.origin.y < NSMinY(screen)) f.origin.y = NSMinY(screen);
+    [vwin setFrame:f display:YES];
+    if (!NSIsEmptyRect(v_placed)) v_placed = vwin.frame;  // the app did this, not the person
+  }
+  video_view_changed();
+}
+
+// A line about the sound under the window's title, with the languages to choose from ("" takes it away; NULL too, for a
+// new video, where a line the person closed may come back). Without a window it waits for the next one.
+void vf_video_notice(const char *text) {
+  NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
+  BOOL new_video = text == NULL;
+  on_main(^{
+    if (new_video) vnotice_closed = nil;
+    vnotice_now = t;
+    apply_notice();
+  });
+}
+
+// A language's name in the system's language, or NULL. The caller frees it with vf_free. Any thread.
+char *vf_language_name(const char *code) {
+  @autoreleasepool {
+    NSString *c = code ? [NSString stringWithUTF8String:code] : nil;
+    if (!c.length) return NULL;
+    NSLocale *l = [NSLocale localeWithLocaleIdentifier:NSLocale.preferredLanguages.firstObject ?: @"en"];
+    NSString *n = [l localizedStringForLocaleIdentifier:c];
+    if (!n.length) return NULL;
+    // Some languages write these names small; a menu item starts with a capital.
+    NSRange first = [n rangeOfComposedCharacterSequenceAtIndex:0];
+    n = [[[n substringWithRange:first] uppercaseStringWithLocale:l] stringByAppendingString:[n substringFromIndex:NSMaxRange(first)]];
+    return strdup(n.UTF8String);
+  }
+}
 
 static void make_video_window(void) {  // main thread
   vwin = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, v_size.width, v_size.height)
@@ -328,6 +488,8 @@ static void make_video_window(void) {  // main thread
   [vwin makeFirstResponder:view];
   v_aspect = 0;
   v_placed = NSZeroRect;
+  apply_sign();
+  apply_notice();
 }
 
 // A video is starting: open its window, or keep the one that is open, and bring it to the front with the keyboard.
@@ -404,6 +566,11 @@ static void video_close_now(void) {  // main thread
   vview = nil;
   vmessage = nil;
   vdelegate = nil;
+  vsign = nil;  // the next video's window gets its own
+  vsign_state = 0;
+  vnotice = nil;
+  vnotice_text = nil;
+  vnotice_now = vnotice_closed = nil;
   atomic_store(&v_on_screen, 0);
   atomic_store(&v_number, -1);
   // Give back the pages the window's drawing left free while the video played (malloc keeps them otherwise).
@@ -487,6 +654,12 @@ static NSMenu *msub(NSMenu *parent, NSString *title, NSString *tag) {
   return m;
 }
 
+static NSMenu *submenu_of(NSMenu *m, NSString *tag) {
+  for (NSMenuItem *i in m.itemArray)
+    if ([i.representedObject isEqual:tag]) return i.submenu;
+  return nil;
+}
+
 static void mchoices(NSMenu *m, NSString *key, NSArray<NSArray<NSString *> *> *choices) {
   for (NSArray<NSString *> *c in choices) [m addItem:mitem(c[1], [NSString stringWithFormat:@"set:%@=%@", key, c[0]])];
 }
@@ -514,6 +687,7 @@ static NSMenu *build_playback(void) {
   mchoices(msub(m, @"Codec", @"menu:codec"), @"codec", @[ @[ @"auto", @"Auto" ], @[ @"av1", @"AV1" ], @[ @"vp9", @"VP9" ], @[ @"h264", @"H.264" ] ]);
   [m addItem:mitem(@"Audio Only", @"set:audio_only=toggle")];
   [m addItem:NSMenuItem.separatorItem];
+  msub(m, @"Audio Language", @"menu:audio");
   NSMenuItem *mute = mitem(@"Mute", @"set:mute=toggle");
   mute.keyEquivalent = @"m";
   mute.keyEquivalentModifierMask = 0;
@@ -543,6 +717,22 @@ static void fill_stats(NSMenu *m) {
   }
 }
 
+// The languages of this video's sound: [command, title, playing] each. Built again only when they change, so an open
+// menu keeps its highlighted item while the state is refreshed.
+static void fill_audio(NSMenu *m) {
+  NSArray *l = [mstate[@"audio"] isKindOfClass:NSArray.class] ? mstate[@"audio"] : @[];
+  BOOL same = m.numberOfItems == (NSInteger)l.count;
+  for (NSUInteger k = 0; same && k < l.count; k++) {
+    NSMenuItem *i = [m itemAtIndex:k];
+    same = [i.representedObject isEqual:l[k][0]] && [i.title isEqualToString:l[k][1]];
+  }
+  if (!same) {
+    [m removeAllItems];
+    for (NSArray *t in l) [m addItem:mitem(t[1], t[0])];
+  }
+  for (NSUInteger k = 0; k < l.count; k++) [m itemAtIndex:k].state = [l[k][2] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
 static void apply_state(NSMenu *m) {  // main thread
   NSDictionary *opts = [mstate[@"options"] isKindOfClass:NSDictionary.class] ? mstate[@"options"] : @{};
   NSDictionary *titles = [mstate[@"titles"] isKindOfClass:NSDictionary.class] ? mstate[@"titles"] : @{};
@@ -551,6 +741,10 @@ static void apply_state(NSMenu *m) {  // main thread
     if (!cmd) continue;
     if (i.submenu) {
       if ([cmd isEqualToString:@"stats"]) fill_stats(i.submenu);
+      else if ([cmd isEqualToString:@"menu:audio"]) {
+        fill_audio(i.submenu);
+        i.hidden = i.submenu.numberOfItems == 0;  // one language, or none known: nothing to choose
+      }
       else apply_state(i.submenu);
     }
     NSString *title = titles[cmd];
@@ -575,6 +769,7 @@ static void apply_state(NSMenu *m) {  // main thread
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
   NSString *c = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : @"";
   if ([c hasPrefix:@"info:"]) return NO;
+  if ([c hasPrefix:@"audio:"]) return [mstate[@"loaded"] boolValue];
   // Space, the arrows and M are plain keys: as shortcuts they act only while the video window has the keyboard, so they
   // still type into the search field and move in the table.
   if (i.keyEquivalent.length && !i.keyEquivalentModifierMask && NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;

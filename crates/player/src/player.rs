@@ -9,7 +9,7 @@
 //! "text": ...}, {"event": "shape", "aspect": ...} with the first frame, and {"event": "failed"} when the video cannot be
 //! played. Where the system offers no such context, the player shows a window of its own, as before.
 use crate::engine::{Options, Session, State};
-use crate::extractor::{Extractor, Request, Resolved, Want, YtDlp};
+use crate::extractor::{Extractor, Notice, Request, Resolved, Track, Want, YtDlp};
 use crate::link::{self, Source};
 use crate::options::Prefs;
 use crate::settings::Settings;
@@ -36,6 +36,10 @@ struct Ctl {
     prefs: Prefs,
     /// A codec asked for by this video's play request (play --codec), until an options change replaces it.
     play_codec: Option<String>,
+    /// The sound's language chosen for this video (`audio_language`); None: the original first. Every play starts there.
+    language: Option<String>,
+    /// Where the running session was asked to start: until it gets there its position says less.
+    start_s: f64,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -79,6 +83,84 @@ pub fn failed() {
     }
 }
 
+/// The line under the window's title about the sound that plays ("" takes it away): app's window only.
+fn say_notice(c: &Ctl) {
+    let text = notice_text(c).unwrap_or_default();
+    emit(json!({"event": "notice", "text": text}));
+}
+
+fn notice_text(c: &Ctl) -> Option<String> {
+    let codecs = want_codecs(&c.settings, &c.prefs, c.play_codec.as_deref());
+    let n = c
+        .resolved
+        .as_ref()?
+        .notice(&want(&codecs, &c.settings, &c.prefs, c.language.as_deref()))?;
+    let name = |l: &str| language_name(l);
+    Some(match n {
+        Notice::LowResolution { language, height, dubs } => format!(
+            "The original sound{} comes only with a {height}p picture. Dubbed languages play at up to {dubs}p.",
+            language.map(|l| format!(", {},", name(&l))).unwrap_or_default()
+        ),
+        Notice::DubOnly { language } => format!(
+            "This is a dub ({}): the original sound does not come at this quality or frame rate.",
+            name(&language)
+        ),
+        Notice::NoOriginal { language } => format!(
+            "YouTube does not say which sound is the original. This one ({}) may be a dub.",
+            name(&language)
+        ),
+    })
+}
+
+/// A sound language's name in the system's language; yt-dlp's "-desc" marks a described track.
+fn language_name(code: &str) -> String {
+    let code = code.strip_suffix("-desc").unwrap_or(code);
+    ffi::language_name(code).unwrap_or_else(|| code.to_string())
+}
+
+/// The sound sign over the picture: "on" (no sign), "off" (muted, or the volume is 0) or "no_track"; None until it is
+/// known whether the video has sound. A lock of its own, never held while taking another, so the engine's bus thread can
+/// report here while the controller waits for that thread to end.
+struct Sound {
+    track: Option<bool>,
+    volume: f64,
+    muted: bool,
+    said: Option<&'static str>,
+}
+
+static SOUND: Mutex<Sound> = Mutex::new(Sound {
+    track: None,
+    volume: 1.0,
+    muted: false,
+    said: None,
+});
+
+impl Sound {
+    fn state(&self) -> Option<&'static str> {
+        Some(match self.track? {
+            false => "no_track",
+            true if self.muted || self.volume <= 0.0 => "off",
+            true => "on",
+        })
+    }
+}
+
+/// Change what is known about the sound, and tell the app when the sign changes with it.
+fn sound(f: impl FnOnce(&mut Sound)) {
+    let mut s = SOUND.lock().unwrap();
+    f(&mut s);
+    let now = s.state();
+    if now != s.said {
+        s.said = now;
+        emit(json!({"event": "sound", "state": now}));
+    }
+}
+
+/// The pipeline found out whether the video has a sound track (engine.rs).
+pub fn sound_track(has: bool) {
+    sound(|s| s.track = Some(has));
+}
+
 /// What to pick for this video: the play request's codec, else the chosen codec, else the settings order (auto).
 fn want_codecs(settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) -> Vec<String> {
     codec_order(settings, play_codec.or(Some(prefs.codec.as_str())))
@@ -100,15 +182,21 @@ fn session_options(settings: &Settings, prefs: &Prefs, volume: f64, mute: bool, 
     }
 }
 
-/// Choose this video's streams again from the formats the extractor listed, for the current options (no new request).
-fn repick(r: &mut Resolved, settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) {
-    let codecs = want_codecs(settings, prefs, play_codec);
-    r.repick(&Want {
-        codecs: &codecs,
+fn want<'a>(codecs: &'a [String], settings: &Settings, prefs: &Prefs, language: Option<&'a str>) -> Want<'a> {
+    Want {
+        codecs,
         max_height: prefs.max_height(settings),
         max_fps: prefs.fps,
         audio_only: prefs.audio_only,
-    });
+        language,
+    }
+}
+
+/// Choose this video's streams again from the formats the extractor listed, for the current options and the chosen
+/// language (no new request). False, and nothing changes, when none fits.
+fn repick(r: &mut Resolved, settings: &Settings, prefs: &Prefs, play_codec: Option<&str>, language: Option<&str>) -> bool {
+    let codecs = want_codecs(settings, prefs, play_codec);
+    r.repick(&want(&codecs, settings, prefs, language))
 }
 
 /// Codecs to ask for: the requested one, or (auto) the settings order filtered to what this Mac decodes in hardware.
@@ -153,6 +241,7 @@ fn status_of(c: &Ctl) -> Value {
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
         "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null,
         "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
+        "sound": SOUND.lock().unwrap().state(),
         "hosted": ffi::remote_context_id().is_some(), "options": c.prefs.to_json(),
     });
     if let Some(r) = &c.resolved {
@@ -163,6 +252,7 @@ fn status_of(c: &Ctl) -> Value {
             "vcodec": r.vcodec, "video_format": r.video_format, "audio_format": r.audio_format,
             "audio_language": r.audio_language(), "audio_original": r.audio_original(),
             "width": r.width, "height": r.height, "fps": r.fps,
+            "audio_tracks": tracks_json(r), "audio_chosen": c.language, "notice": notice_text(c),
             "extractor_ms": r.extractor_ms, "extractor_peak_mb": r.extractor_peak_mb.map(|m| (m * 10.0).round() / 10.0),
         });
     }
@@ -201,6 +291,20 @@ fn status_of(c: &Ctl) -> Value {
     v
 }
 
+/// The languages the video's sound comes in, for status and the menu.
+fn tracks_json(r: &Resolved) -> Value {
+    let playing = r.audio_language();
+    json!(
+        r.tracks()
+            .iter()
+            .map(|Track { language, kind }| json!({
+                "language": language, "name": language_name(language), "kind": kind,
+                "playing": playing == Some(language.as_str()),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
 fn stop_locked(c: &mut Ctl) {
     c.generation += 1;
     c.resolving = false;
@@ -222,13 +326,16 @@ fn play(params: &Value) -> Result<Value, String> {
     }
     let start_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
     let gen_now;
-    let (settings, mute, prefs) = {
+    let (settings, prefs) = {
         let mut c = ctl().lock().unwrap();
         stop_locked(&mut c);
         if let Some(o) = params.get("options") {
             c.prefs.apply(o)?;
         }
         c.play_codec = codec.clone().filter(|c| c != "auto");
+        // Private: the app starts the same video in a new player process (hardware decoding back on).
+        c.language = params.get("audio_chosen").and_then(Value::as_str).map(str::to_string);
+        c.start_s = start_s;
         if let Some(m) = params.get("mute").and_then(Value::as_bool) {
             c.mute = m;
         }
@@ -236,8 +343,11 @@ fn play(params: &Value) -> Result<Value, String> {
         c.error = None;
         c.resolved = None;
         c.url = Some(url.clone());
+        let (volume, muted) = (c.volume, c.mute);
+        sound(|s| (s.track, s.volume, s.muted, s.said) = (None, volume, muted, Some(""))); // said again in any case
+        emit(json!({"event": "notice", "text": null})); // a new video: also forgets a line the person closed
         gen_now = c.generation;
-        (c.settings.clone(), c.mute, c.prefs.clone())
+        (c.settings.clone(), c.prefs.clone())
     };
     std::thread::spawn(move || {
         let play_codec = codec.filter(|c| c != "auto");
@@ -276,8 +386,11 @@ fn play(params: &Value) -> Result<Value, String> {
                 c.error = Some(e)
             }
             Ok(mut r) => {
-                repick(&mut r, &settings, &prefs, play_codec.as_deref());
-                let o = session_options(&settings, &prefs, c.volume, mute, start_s);
+                repick(&mut r, &settings, &prefs, play_codec.as_deref(), c.language.as_deref());
+                if let Some(has) = r.has_sound() {
+                    sound_track(has);
+                }
+                let o = session_options(&settings, &prefs, c.volume, c.mute, start_s);
                 match Session::start(&r, &o) {
                     Ok(s) => {
                         let aspect = r.width.zip(r.height).filter(|_| !prefs.audio_only);
@@ -292,6 +405,7 @@ fn play(params: &Value) -> Result<Value, String> {
                     }
                 }
                 c.resolved = Some(r);
+                say_notice(&c);
             }
         }
     });
@@ -318,8 +432,66 @@ fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
         s.add_outputs(o);
     }
     c.session = Some(s);
+    c.start_s = start_s;
     message(if c.prefs.audio_only { "Audio only" } else { "" });
     Ok(())
+}
+
+/// Restart the loaded video with the streams chosen now, where it is; paused stays paused.
+fn restart_in_place(c: &mut Ctl) -> Result<(), String> {
+    let s = c.session.as_ref().ok_or("nothing is playing")?;
+    let paused = s.state() == State::Paused;
+    let at = match s.state() {
+        State::Ended => 0.0,
+        // A session that has not reached its start position yet goes on from there, not from 0.
+        _ => s.position().unwrap_or(0.0).max(c.start_s),
+    };
+    restart_locked(c, at)?;
+    if paused && let Some(s) = &c.session {
+        s.pause()?;
+    }
+    say_notice(c);
+    Ok(())
+}
+
+/// The language the sound should play in, for this video only: one of its tracks', or "original". Without `language`
+/// it changes nothing.
+fn set_language(params: &Value) -> Result<Value, String> {
+    let mut c = ctl().lock().unwrap();
+    let Some(asked) = params.get("language").and_then(Value::as_str) else {
+        return Ok(status_of(&c));
+    };
+    let mut r = c.resolved.clone().ok_or("no video is loaded")?;
+    let language = find_track(&r.tracks(), asked)?;
+    let before = (r.video_format.clone(), r.audio_format.clone());
+    let (settings, prefs, pc) = (c.settings.clone(), c.prefs.clone(), c.play_codec.clone());
+    if !repick(&mut r, &settings, &prefs, pc.as_deref(), Some(&language)) {
+        return Err(format!("{} does not come at this quality or frame rate", language_name(&language)));
+    }
+    let same = before == (r.video_format.clone(), r.audio_format.clone());
+    c.language = Some(language);
+    c.resolved = Some(r);
+    if same || c.session.is_none() {
+        say_notice(&c); // a dub that plays already is a choice now
+    } else {
+        restart_in_place(&mut c)?;
+    }
+    Ok(status_of(&c))
+}
+
+/// The track `asked` names: "original", or a language as listed (any case).
+fn find_track(tracks: &[Track], asked: &str) -> Result<String, String> {
+    let found = match asked {
+        "original" => tracks.iter().find(|t| t.kind == Some("original")),
+        _ => tracks.iter().find(|t| t.language.eq_ignore_ascii_case(asked)),
+    };
+    found.map(|t| t.language.clone()).ok_or_else(|| {
+        let listed: Vec<&str> = tracks.iter().map(|t| t.language.as_str()).collect();
+        match listed.is_empty() {
+            true => "this video lists no sound languages".to_string(),
+            false => format!("this video's sound does not come in {asked}; it comes in {}", listed.join(", ")),
+        }
+    })
 }
 
 /// Apply changed playback options to the loaded video: volume and mute in place; the others pick the streams again
@@ -338,6 +510,7 @@ fn apply_options(params: &Value) -> Result<Value, String> {
         let mute = changed.contains(&"mute").then_some(c.prefs.mute);
         c.volume = vol.unwrap_or(c.volume);
         c.mute = mute.unwrap_or(c.mute);
+        sound(|s| (s.volume, s.muted) = (vol.unwrap_or(s.volume), mute.unwrap_or(s.muted)));
         if let Some(s) = &c.session {
             s.set_volume(vol, mute);
         }
@@ -347,25 +520,18 @@ fn apply_options(params: &Value) -> Result<Value, String> {
     }
     if !restart.is_empty() {
         let live = c.session.is_some() && c.resolved.is_some();
+        let mut fits = true;
         if live {
-            let (settings, prefs, pc) = (c.settings.clone(), c.prefs.clone(), c.play_codec.clone());
+            let (settings, prefs, pc, lang) = (c.settings.clone(), c.prefs.clone(), c.play_codec.clone(), c.language.clone());
             if let Some(r) = c.resolved.as_mut() {
-                repick(r, &settings, &prefs, pc.as_deref());
+                fits = r.formats.is_empty() || repick(r, &settings, &prefs, pc.as_deref(), lang.as_deref());
             }
-            let s = c.session.as_ref().expect("checked");
-            let paused = s.state() == State::Paused;
-            let at = if s.state() == State::Ended {
-                0.0
-            } else {
-                s.position().unwrap_or(0.0)
-            };
-            restart_locked(&mut c, at)?;
-            if paused && let Some(s) = &c.session {
-                s.pause()?;
-            }
+            restart_in_place(&mut c)?;
         }
         for k in restart {
-            applied.insert(k.to_string(), json!(if live { "now" } else { "next video" }));
+            // Streams that would fit the new caps may not exist in the chosen language: this video keeps its own.
+            let now = live && (fits || !["quality", "fps", "codec", "audio_only"].contains(&k));
+            applied.insert(k.to_string(), json!(if now { "now" } else { "next video" }));
         }
     }
     let mut v = status_of(&c);
@@ -462,6 +628,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 restart_locked(&mut c, target).map_err(fail)?;
                 return Ok(status_of(&c));
             }
+            c.start_s = 0.0; // from here on the position alone says where the video is
             drop(c);
             with_session(|s| {
                 let target = pos.unwrap_or_else(|| s.position().unwrap_or(0.0) + delta.unwrap_or(0.0));
@@ -475,13 +642,17 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             let mut c = ctl().lock().unwrap();
             if let Some(v) = vol {
                 c.volume = v.clamp(0.0, 1.0);
+                c.prefs.volume = c.volume; // so the next options change is compared with what plays
             }
             if let Some(m) = mute {
                 c.mute = m;
+                c.prefs.mute = m;
             }
             if let Some(s) = &c.session {
                 s.set_volume(vol, mute);
             }
+            let (volume, muted) = (c.volume, c.mute);
+            sound(|s| (s.volume, s.muted) = (volume, muted));
             Ok(status_of(&c))
         }
         // Stopping ends this process: the app starts a new one for the next video.
@@ -502,6 +673,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         }
         // Private: the app's playback options changed (options.rs); applied to the loaded video.
         "options" => apply_options(params).map_err(fail),
+        "audio_language" => set_language(params).map_err(fail),
         "status" => Ok(status_of(&ctl().lock().unwrap())),
         // Private (the app's cache): the loaded link and its resolved streams, addresses included.
         "resolved" => {
@@ -601,6 +773,8 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
             ..Prefs::from_settings(&settings_copy)
         },
         play_codec: None,
+        language: None,
+        start_s: 0.0,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, true);
     ffi::watch_default_output(on_output_changed);
@@ -618,4 +792,42 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
     });
     ffi::app_run();
     exit_now(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_shows_only_for_a_video_with_sound() {
+        let s = |track, volume, muted| {
+            Sound {
+                track,
+                volume,
+                muted,
+                said: None,
+            }
+            .state()
+        };
+        assert_eq!(s(Some(true), 1.0, false), Some("on"));
+        assert_eq!(s(Some(true), 1.0, true), Some("off"));
+        assert_eq!(s(Some(true), 0.0, false), Some("off"));
+        assert_eq!(
+            s(Some(false), 1.0, true),
+            Some("no_track"),
+            "muted, but there is nothing to turn on"
+        );
+        assert_eq!(s(None, 1.0, true), None, "not known yet");
+    }
+
+    #[test]
+    fn a_language_is_found_by_its_code_or_as_the_original() {
+        let t = |l: &str, kind| Track { language: l.into(), kind };
+        let l = [t("en-US", Some("original")), t("pt-BR", Some("dubbed"))];
+        assert_eq!(find_track(&l, "original").unwrap(), "en-US");
+        assert_eq!(find_track(&l, "pt-br").unwrap(), "pt-BR");
+        assert!(find_track(&l, "fr").unwrap_err().contains("en-US, pt-BR"));
+        assert!(find_track(&[t("it", None)], "original").is_err(), "nothing is marked");
+        assert!(find_track(&[], "en").is_err());
+    }
 }
