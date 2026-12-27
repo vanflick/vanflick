@@ -1,0 +1,122 @@
+{
+  "machine": "M1 Mac mini, 16 GB, macOS 26.7.2",
+  "date": "2026-12-26",
+  "builds": "debug builds answering from synthetic replay files (packages/measure/src/table-fixtures.ts); before: main at 70e765b, after: main at 3925875",
+  "runs": [
+    {
+      "bin": "vanflick-before",
+      "fetches": false,
+      "settle": 10,
+      "results": [
+        {
+          "phase": "idle, no window",
+          "app_mb": 12.1,
+          "player_mb": null,
+          "peak_mb": 12.1
+        },
+        {
+          "phase": "20 rows",
+          "app_mb": 19.1,
+          "player_mb": null,
+          "peak_mb": 19.2,
+          "loaded": 20,
+          "fetch_s": 0,
+          "done": null
+        },
+        {
+          "phase": "160 rows",
+          "app_mb": 19.5,
+          "player_mb": null,
+          "peak_mb": 19.9,
+          "loaded": 160,
+          "fetch_s": 0,
+          "done": null
+        },
+        {
+          "phase": "500 rows",
+          "app_mb": 19.5,
+          "player_mb": null,
+          "peak_mb": 20,
+          "loaded": 488,
+          "fetch_s": 0,
+          "done": null
+        },
+        {
+          "phase": "playing, fetching 500 rows",
+          "app_mb": 19.7,
+          "player_mb": 22.1,
+          "peak_mb": 20,
+          "enrich": null
+        }
+      ]
+    },
+    {
+      "bin": "vanflick-after",
+      "fetches": true,
+      "settle": 10,
+      "results": [
+        {
+          "phase": "idle, no window",
+          "app_mb": 11.8,
+          "player_mb": null,
+          "peak_mb": 12
+        },
+        {
+          "phase": "20 rows",
+          "app_mb": 19.2,
+          "player_mb": null,
+          "peak_mb": 19.4,
+          "loaded": 20,
+          "fetch_s": 10,
+          "done": {
+            "details": 20,
+            "failed": 0,
+            "from_cache": 0,
+            "social": 20,
+            "streams": 20,
+            "unavailable": 0
+          }
+        },
+        {
+          "phase": "160 rows",
+          "app_mb": 19.7,
+          "player_mb": null,
+          "peak_mb": 20.8,
+          "loaded": 160,
+          "fetch_s": 67,
+          "done": {
+            "details": 160,
+            "failed": 0,
+            "from_cache": 72,
+            "social": 160,
+            "streams": 160,
+            "unavailable": 0
+          }
+        },
+        {
+          "phase": "500 rows",
+          "app_mb": 20.9,
+          "player_mb": null,
+          "peak_mb": 21.4,
+          "loaded": 500,
+          "fetch_s": 160,
+          "done": {
+            "details": 500,
+            "failed": 0,
+            "from_cache": 404,
+            "social": 500,
+            "streams": 500,
+            "unavailable": 0
+          }
+        },
+        {
+          "phase": "playing, fetching 500 rows",
+          "app_mb": 22.3,
+          "player_mb": 23,
+          "peak_mb": 22.8,
+          "enrich": "running"
+        }
+      ]
+    }
+  ]
+}

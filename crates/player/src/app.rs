@@ -1459,10 +1459,12 @@ fn seed_from_cache(c: &mut Ctl, ids: &[String]) {
             c.fetcher.channels.insert(ch.clone(), s);
         }
         let subs = chan.as_ref().and_then(|ch| c.fetcher.channels.get(ch).copied());
-        if e.details.is_none() && e.social.is_none() && e.streams.is_none() && subs.is_none() {
+        let cached = e.details.is_some() || e.social.is_some() || e.streams.is_some();
+        if !cached && subs.is_none() {
             continue;
         }
-        n += 1;
+        // Counted only when the cache had the video itself; a channel's known subscribers alone do not count.
+        n += u64::from(cached);
         c.table.update(id, |r| {
             if let Some(d) = e.details {
                 r.details = Some(Box::new(d));
