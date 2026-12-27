@@ -49,6 +49,8 @@ struct Ctl {
     resolved_cache: Vec<(String, Value, u64)>,
     /// The cache key of the video the player has loaded.
     loaded_key: Option<String>,
+    /// The player process died: the play request that goes on where the video was (`resume`, Space).
+    lost: Option<Value>,
     settings: Settings,
     /// The last volume above 0, which the sign over the picture turns back on.
     audible: f64,
@@ -65,6 +67,30 @@ struct Ctl {
     list_limit: Option<usize>,
     /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
     visitor: Option<String>,
+}
+
+/// What the player was asked to play and where it is, as it says itself: kept here so that a player process that dies
+/// does not take the place in the video with it. A lock of its own, held for a moment only.
+struct Place {
+    params: Value,
+    at_s: f64,
+}
+static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+
+impl Place {
+    /// The play request that goes on from here.
+    fn request(&self) -> Value {
+        let mut p = self.params.clone();
+        p["start_s"] = json!(self.at_s);
+        p
+    }
+}
+
+/// Something about the playing video changed that a play request can carry (null: back to the app's own choice).
+fn place_set(key: &str, value: Value) {
+    if let Some(p) = PLACE.lock().unwrap().as_mut() {
+        p.params[key] = value;
+    }
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -107,6 +133,7 @@ fn status_of(c: &Ctl) -> Value {
             v["window_on_screen"] = json!(ffi::video_view().3);
         }
     }
+    v["resume_s"] = json!(c.lost.as_ref().map(|l| l["start_s"].clone()));
     v["options"] = c.prefs.to_json();
     v.as_object_mut().map(|o| o.remove("hosted"));
     v["memory"] = memory;
@@ -152,6 +179,7 @@ fn remember_locked(c: &mut Ctl) {
 /// Stop the video: its player process ends and its window closes.
 fn stop_locked(c: &mut Ctl) {
     end_player(c);
+    c.lost = None;
     tableview::set_playing(None);
     ffi::video_hide();
 }
@@ -201,6 +229,11 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                 std::thread::spawn(push_menu_state);
             }
             Some("shape") => ffi::video_shape(v["aspect"].as_f64().unwrap_or(0.0)),
+            Some("at") => {
+                if let (Some(s), Some(p)) = (v["position_s"].as_f64(), PLACE.lock().unwrap().as_mut()) {
+                    p.at_s = s;
+                }
+            }
             Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
             Some("notice") => ffi::video_notice(v.get("text").and_then(Value::as_str)),
@@ -346,6 +379,13 @@ fn start_video(c: &mut Ctl, params: &Value, key: Option<String>) -> Result<Value
     // a muted test play once left every later video silent, clicked results included.
     let mute = play_mute(params, c.prefs.mute);
     c.error = None;
+    c.lost = None;
+    {
+        let mut kept = params.clone();
+        kept["mute"] = json!(mute);
+        let at_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0);
+        *PLACE.lock().unwrap() = Some(Place { params: kept, at_s });
+    }
     if let Some(cancel) = c.search_cancel.take() {
         cancel.store(true, Relaxed); // an extractor job still running stops now
     }
@@ -391,6 +431,12 @@ fn set_options(params: &Value) -> Result<Value, String> {
         c.prefs.apply(&p)?
     };
     note_audible(&mut c);
+    if changed.contains(&"mute") {
+        place_set("mute", json!(c.prefs.mute));
+    }
+    if changed.contains(&"codec") {
+        place_set("codec", Value::Null); // the menu's codec replaces the one asked for this video
+    }
     let saved = c.prefs.save(&crate::options::state_path());
     if let Err(e) = &saved {
         log(&format!("could not save the playback options: {e}"));
@@ -555,7 +601,9 @@ fn hw_codecs() -> &'static [(String, bool)] {
 fn push_menu_state() {
     let c = ctl().lock().unwrap();
     let st = c.player.as_ref().map(|_| status_of(&c));
-    let state = menu_state(&c.prefs, &c.settings, st.as_ref(), hw_codecs());
+    let mut state = menu_state(&c.prefs, &c.settings, st.as_ref(), hw_codecs());
+    // Play/Pause goes on with a video whose player died.
+    state["loaded"] = json!(st.is_some() || c.lost.is_some());
     drop(c);
     ffi::menu_state(&state.to_string());
 }
@@ -2109,6 +2157,12 @@ fn forward(method: &str, params: &Value) -> Result<Value, String> {
     Ok(status_of(&c))
 }
 
+/// Play the video whose player process died from where it was.
+fn go_on() -> Result<Value, String> {
+    let lost = ctl().lock().unwrap().lost.take().ok_or("nothing is playing")?;
+    play(&lost)
+}
+
 fn quit(why: &str) {
     log(&format!("quitting: {why}"));
     crate::layout::flush();
@@ -2130,6 +2184,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "search" => search(params).map_err(fail),
         "feed" => feed(params).map_err(fail),
         "history" | "watch_later" => account_list(method, params).map_err(fail),
+        "resume" | "toggle" if ctl().lock().unwrap().lost.is_some() => go_on().map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
             let pos = params.get("position_s").and_then(Value::as_f64);
@@ -2146,6 +2201,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             }
             if let Some(m) = params.get("mute").and_then(Value::as_bool) {
                 c.prefs.mute = m;
+                place_set("mute", json!(m));
             }
             note_audible(&mut c);
             if let Err(e) = c.prefs.save(&crate::options::state_path()) {
@@ -2162,6 +2218,9 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "options" => set_options(params).map_err(fail),
         "audio_language" => {
             let v = forward(method, params).map_err(fail);
+            if let Ok(s) = &v {
+                place_set("audio_chosen", s["stream"]["audio_chosen"].clone());
+            }
             std::thread::spawn(push_menu_state);
             v
         }
@@ -2213,8 +2272,19 @@ fn watch_player() {
                 return;
             }
             _ => {
-                ffi::video_message("The player ended unexpectedly. Play the video again.");
-                c.error = Some(format!("the player process ended unexpectedly ({status})"));
+                let place = PLACE.lock().unwrap().take();
+                let at = place.as_ref().map_or(0.0, |p| p.at_s);
+                ffi::video_message(&format!(
+                    "The player stopped unexpectedly at {}. Press Space to go on from there.",
+                    clock(at)
+                ));
+                log(&format!(
+                    "the player process ended unexpectedly ({status}) at {at:.1} s of the video"
+                ));
+                c.lost = place.map(|p| p.request());
+                c.error = Some(format!(
+                    "the player process ended unexpectedly ({status}); resume goes on from {at:.1} s"
+                ));
             }
         }
         drop(c);
@@ -2414,6 +2484,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         config_dir,
         resolved_cache: Vec::new(),
         loaded_key: None,
+        lost: None,
         settings,
         audible,
         search_cancel: None,
@@ -2484,6 +2555,16 @@ mod tests {
         assert!(lines.contains(&"Sound: -12.0 dB on Speakers".to_string()));
         assert!(lines.contains(&"Memory: app 12.8 MB, player 40.2 MB".to_string()));
         assert_eq!(menu_state(&Prefs::from_settings(&s), &s, None, &hw)["loaded"], false);
+    }
+
+    #[test]
+    fn a_video_whose_player_died_goes_on_as_it_was_asked_for() {
+        let p = Place {
+            params: json!({"url": "u", "codec": "h264", "mute": true, "start_s": 5.0, "audio_chosen": "it"}),
+            at_s: 83.5,
+        };
+        let want = json!({"url": "u", "codec": "h264", "mute": true, "start_s": 83.5, "audio_chosen": "it"});
+        assert_eq!(p.request(), want);
     }
 
     #[test]

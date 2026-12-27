@@ -153,6 +153,9 @@ typedef struct {
 static sink_unit sinks[256];
 static atomic_int nsinks;
 static _Atomic(sink_unit *) newest;  // the one listened to
+// AVSYNC_GONE=1: the output the sound leaves is gone at once, as when headphones are switched off: its unit is not asked
+// for sound any more, so the clock of its sink stands still.
+static _Atomic(sink_unit *) gone;
 static uint64_t quiet;  // frames of silence so far
 // The tone being read: its onset, frames since, and the periods between its upward zero crossings.
 static onset tone;
@@ -193,6 +196,10 @@ static void hear(double v, uint64_t at, double rate) {
 static OSStatus render(void *ctx, AudioUnitRenderActionFlags *fl, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
   sink_unit *me = ctx;
   AudioStreamBasicDescription fmt = me->fmt;
+  if (me == atomic_load(&gone)) {
+    for (UInt32 b = 0; io && b < io->mNumberBuffers; b++) memset(io->mBuffers[b].mData, 0, io->mBuffers[b].mDataByteSize);
+    return noErr;
+  }
   OSStatus r = me->cb.inputProc(me->cb.inputProcRefCon, fl, ts, bus, frames, io);
   if (!io || !io->mNumberBuffers || !io->mBuffers[0].mData || !fmt.mBytesPerFrame) return r;
   UInt32 n = io->mBuffers[0].mDataByteSize / fmt.mBytesPerFrame;
@@ -221,6 +228,7 @@ static OSStatus my_au_set(AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s,
       UInt32 fn = sizeof sinks[k].fmt;
       AudioUnitGetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &sinks[k].fmt, &fn);
       sinks[k].unit = u;
+      if (atomic_load(&gone) == &sinks[k]) atomic_store(&gone, NULL);  // a new sink at the old one's address
       sinks[k].cb = cb;
       if (k == have) atomic_store(&nsinks, have + 1);
       atomic_store(&newest, &sinks[k]);
@@ -331,6 +339,7 @@ static void *poll_thread(void *x) {
       if (f && fscanf(f, "%31s %d", w, &al) == 2) {
         double ms = w[0] == '-' ? -1 : atof(w);
         BOOL d = atomic_exchange(&delay_ms, ms) != ms, o = atomic_exchange(&aliased, al) != al;
+        if (o && getenv("AVSYNC_GONE")) atomic_store(&gone, atomic_load(&newest));
         if (o) fire(kAudioHardwarePropertyDefaultOutputDevice);
         if (d) fire(kAudioDevicePropertyLatency);
       }

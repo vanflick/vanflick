@@ -29,6 +29,14 @@ tasks:
     # output and a new delay. Nothing is heard. Needs a desktop session.
     script: "bun src/avsync.ts --clips ../../fixtures/sync --clip vp9-30 --speed 1.25 --delay 160"
     options: { cache: false, runInCI: false }
+  moves:
+    # End-to-end test of the sound moving to another output and back, many times in one player, playing and paused
+    # (docs/sync.md): the player must live, the new output must take sound, and sound and picture must be in step after
+    # each. Then the player process is killed, and the app must go on from the same place. On the clips of
+    # scripts/sync-clips.sh, one player after another. Nothing is heard and no real output is changed. Needs a desktop
+    # session.
+    script: "bun src/output-moves.ts --clips ../../fixtures/sync"
+    options: { cache: false, runInCI: false }
   table:
     # End-to-end test of the results table in the running app, with real clicks and keys on synthetic answers (nothing
     # goes to YouTube). Needs a desktop session; build first: cargo build -p player.

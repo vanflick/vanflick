@@ -6,7 +6,7 @@
 // One app on its own socket, settings and state; nothing is heard (the library clears what it has read), nothing goes to
 // YouTube (a made-up extractor answers with the local clips over HTTP, sound and picture apart as YouTube serves them).
 //   bun packages/measure/src/avsync.ts --clips <folder> --clip vp9-30 [--speed 1.25] [--delay 160] [--bin ...]
-//       [--phases fresh,seek,burst,pause,paused,quality,speed,output,delay,seeks] [--heights 720,360] [--markers 6] [--max 40] [--out result.json]
+//       [--phases fresh,seek,burst,pause,paused,quality,speed,output,delay,seeks,moves,moves-paused,died] [--moves 10] [--heights 720,360] [--markers 6] [--max 40] [--out result.json]
 // --clip <name>.<ext> plays that file; without an extension the streams come apart over HTTP (needed for `quality`).
 // --delay: the output device's delay in ms, or "-" for the device's own. Exit status 0 when every phase's median offset
 // is within --max ms of 0. Needs a desktop session.
@@ -179,6 +179,84 @@ async function phase(name: string, act: () => Promise<unknown>): Promise<void> {
   };
 }
 
+type Move = { ok: boolean; ms: number | null; why?: string; how?: unknown; pid?: unknown };
+let alias = 0;
+type Output = { output_changes?: number; last_output_change?: { how?: unknown } | null };
+const output = (s: Status) => (s.audio ?? {}) as Output;
+/** Move the sound to the other output `n` times, playing or paused, and after each check that the same player process
+ * goes on, that the new sink takes sound and that sound and picture are in step (one marker). A move that breaks the
+ * playback counts as failed, and the clip is started again for the next one. */
+async function moves(name: string, n: number, paused: boolean): Promise<void> {
+  const done: Move[] = [];
+  for (let i = 0; i < n; i++) {
+    const before = await cli("status");
+    if (paused) await cli("pause");
+    // Not always at the same place between two markers: a move must work whatever the sink is doing.
+    await Bun.sleep(150 + ((i * 370) % 900));
+    const changes = output(before).output_changes ?? 0;
+    alias = 1 - alias;
+    writeFileSync(ctl, `${delay} ${alias}\n`);
+    const t0 = performance.now();
+    let s: Status = {};
+    while (performance.now() - t0 < 4000 && (output(s).output_changes ?? 0) <= changes) {
+      await Bun.sleep(60);
+      s = await cli("status");
+    }
+    if (paused) await cli("resume");
+    const from = uptime();
+    let r = markers(from);
+    const t1 = performance.now();
+    while (r.pairs.length < 1 && performance.now() - t1 < 6000) {
+      await Bun.sleep(100);
+      r = markers(from);
+    }
+    s = await cli("status");
+    const ms = r.pairs[0]?.ms ?? null;
+    const why =
+      s.player_pid !== before.player_pid
+        ? "the player process ended"
+        : (output(s).output_changes ?? 0) <= changes
+          ? "the player did not notice the new output"
+          : ms === null
+            ? `no marker seen and heard (seen ${r.seen}, heard ${r.heard}, ${s.state})`
+            : Math.abs(ms) > max
+              ? "out of step"
+              : undefined;
+    if (why && argv.includes("--keep"))
+      console.error(
+        i,
+        why,
+        Date.now() / 1000,
+        JSON.stringify({
+          was: before.player_pid,
+          player: s.player_pid,
+          state: s.state,
+          position_s: s.position_s,
+          stall: s.stall,
+          audio: s.audio,
+        }),
+      );
+    const m = { ok: !why, ms: ms === null ? null : Math.round(ms), how: output(s).last_output_change?.how };
+    done.push(why ? { ...m, why } : m);
+    if (why || (s.position_s ?? 0) > 170) {
+      await cli("play", source);
+      await Bun.sleep(2500);
+    }
+  }
+  const bad = done.filter((m) => !m.ok);
+  ok &&= bad.length === 0;
+  const off = done.flatMap((m) => (m.ms === null ? [] : [m.ms]));
+  result[name] = {
+    ok: bad.length === 0,
+    moves: n,
+    failed: bad.length,
+    median_ms: median(off),
+    offsets_ms: off,
+    how: [...new Set(done.map((m) => m.how))],
+    failures: bad.map((m) => m.why),
+  };
+}
+
 const app = Bun.spawn([bin, "app", ...where], {
   env: { ...env, DYLD_INSERT_LIBRARIES: lib, AVSYNC_LOG: log, AVSYNC_CTL: ctl },
   stdout: "ignore",
@@ -229,6 +307,34 @@ try {
       const first = lines.map((l) => l.split(" ")).filter((r) => r[0] === "F" && Number(r[1]) > from);
       const ms = first.map((r) => Math.round(Number(r[2])));
       result.seeks = { median_ms: median(ms), first_frame_ms: ms };
+      continue;
+    }
+    if (p === "moves" || p === "moves-paused") {
+      await moves(p, Number(opt("moves", "10")), p === "moves-paused");
+      continue;
+    }
+    if (p === "died") {
+      // The player process dies: the app must say so, keep the place, and go on from there when asked to.
+      const s = await cli("status");
+      process.kill(Number(s.player_pid), "SIGKILL");
+      let d: Status = {};
+      for (let i = 0; i < 40 && typeof d.resume_s !== "number"; i++) {
+        await Bun.sleep(100);
+        d = await cli("status");
+      }
+      const at = Number(d.resume_s);
+      await phase(p, () => cli("resume"));
+      const back = Number((await cli("status")).position_s);
+      // It goes on where it was: at most the second between two reports behind, and not from the beginning.
+      const kept = d.state === "error" && Math.abs(at - Number(s.position_s)) < 1.6 * speedNow && back >= at - 0.1;
+      ok &&= kept;
+      Object.assign(result[p] as object, {
+        was_s: s.position_s,
+        resume_s: d.resume_s,
+        back_s: back,
+        kept,
+        said: d.error,
+      });
       continue;
     }
     const act = acts[p];

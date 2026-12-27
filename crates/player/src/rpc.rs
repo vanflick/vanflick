@@ -27,6 +27,7 @@ fn status_schema() -> Value {
         "properties": {
             "state": {"enum": ["idle", "resolving", "loading", "playing", "stalled", "paused", "ended", "error"], "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall)."},
             "error": {"type": ["string", "null"]},
+            "resume_s": {"type": ["number", "null"], "description": "The player process died: resume or toggle (Space in the video's window) plays the video again from this position. Null otherwise."},
             "url": {"type": ["string", "null"]},
             "title": {"type": ["string", "null"]},
             "video_id": {"type": ["string", "null"]},
