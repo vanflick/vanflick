@@ -12,7 +12,7 @@
 //! (presenter.m), so the menu bar, the Playback menu and the video's context menu belong to the app, a regular app.
 //! The player says what to show as JSON lines on its standard output (read by `read_player_events`).
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
-use crate::feeds::{self, FeedVideo};
+use crate::feeds::{self, FeedVideo, Loaded};
 use crate::options::Prefs;
 use crate::rows::{FIELDS, Row, Source};
 use crate::settings::Settings;
@@ -65,6 +65,8 @@ struct Ctl {
     /// The listed new videos, history or Watch Later reached the number asked for, so there may be more: said in the
     /// window, since those lists have no further pages.
     list_limit: Option<usize>,
+    /// What of the window's list could not be loaded, for the line under the table.
+    list_missing: Option<String>,
     /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
     visitor: Option<String>,
 }
@@ -1206,12 +1208,13 @@ fn replace_list(c: &mut Ctl, kind: ListKind, mut rows: Vec<Row>) {
     table().replace(kind, rows);
     c.window_search = None;
     c.list_limit = None;
+    c.list_missing = None;
     kick_fetcher(c);
 }
 
 /// New videos from the subscribed channels (the settings folder's `channels.d/`): each channel's public feed, read with
-/// curl, nothing signed in. Returns the JSON answer and the videos.
-pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVideo>), String> {
+/// curl, nothing signed in. Returns the JSON answer, the videos, and how many channels could not be loaded.
+pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVideo>, Loaded), String> {
     let days = params.get("days").and_then(Value::as_u64).unwrap_or(7).clamp(1, 365) as u32;
     let limit = feed_limit(params);
     let subs = crate::settings::list(config_dir, "channel")?;
@@ -1222,7 +1225,7 @@ pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVi
     let channels = feeds::fetch_all(&ids);
     let videos = feeds::recent(&channels, days, limit);
     let v = json!({"days": days, "channels": channels, "videos": videos});
-    Ok((v, videos))
+    Ok((v, videos, Loaded::of(&channels)))
 }
 
 fn feed_limit(params: &Value) -> usize {
@@ -1232,33 +1235,56 @@ fn feed_limit(params: &Value) -> usize {
 fn feed(params: &Value) -> Result<Value, String> {
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
     let dir = ctl().lock().unwrap().config_dir.clone();
-    let (v, videos) = feed_json(&dir, params).inspect_err(|e| {
+    let (v, videos, loaded) = feed_json(&dir, params).inspect_err(|e| {
         if show {
             ffi::window_message(&format!("New videos could not be listed: {e}"));
             show_window();
         }
     })?;
+    if let Some(m) = loaded.missing() {
+        log(&format!("feed: {m}: {}", loaded.why));
+    }
+    if loaded.none() {
+        // As a search that failed: what is listed stays, and the window says why nothing new came.
+        if show || ffi::window_visible() {
+            ffi::window_message(&feed_message(&loaded, true));
+        }
+        if show {
+            show_window();
+        }
+        return Ok(v);
+    }
     let mut c = ctl().lock().unwrap();
     if show || ffi::window_visible() {
         // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
         // click on a row always plays that row's video.
         replace_list(&mut c, ListKind::Feed, videos.iter().map(row_of_feed).collect());
         c.list_limit = Some(feed_limit(params)).filter(|&l| videos.len() >= l);
+        c.list_missing = loaded.missing();
         ffi::library_sync(Some(""));
         push_status(&c);
-        let msg = if v["channels"].as_array().is_none_or(|a| a.is_empty()) {
-            format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND)
-        } else if videos.is_empty() {
-            "No new videos".to_string()
-        } else {
-            String::new()
-        };
-        ffi::window_message(&msg);
+        ffi::window_message(&feed_message(&loaded, videos.is_empty()));
         if show {
             show_window();
         }
     }
     Ok(v)
+}
+
+/// What the window says in place of the new videos; nothing when some are listed (the line under the table then has the
+/// channels that failed). "No new videos" only when every channel's feed was read.
+fn feed_message(l: &Loaded, empty: bool) -> String {
+    match l {
+        _ if l.none() => format!("New videos could not be loaded: {}", l.why),
+        _ if !empty => String::new(),
+        Loaded { channels: 0, .. } => format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND),
+        Loaded { failed: 0, .. } => "No new videos".into(),
+        _ => format!(
+            "Nothing new in the channels that loaded; {}: {}",
+            l.missing().unwrap_or_default(),
+            l.why
+        ),
+    }
 }
 
 /// Whether any channel is subscribed (one file in `channels.d/` is enough).
@@ -1284,7 +1310,7 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         if show {
             show_window();
         }
-        return Ok(list_account(method, limit, &results?, show, 0));
+        return Ok(list_account(method, limit, &results, show, 0, None));
     }
     let (settings, cancel) = begin_extractor_job(title).inspect_err(|e| {
         if show {
@@ -1292,7 +1318,9 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             show_window();
         }
     })?;
-    if let Some(why) = crate::signin::unavailable(&settings) {
+    // Debug builds with a made-up account: whatever the settings' extractor says, without a sign-in.
+    let made_up = cfg!(debug_assertions) && std::env::var_os(brand::env_var("ACCOUNT_REPLAY")).is_some();
+    if let Some(why) = (!made_up).then(|| crate::signin::unavailable(&settings)).flatten() {
         end_extractor_job(&cancel);
         if show {
             ffi::window_message(&why);
@@ -1304,7 +1332,8 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         ffi::window_message(&format!("Loading {title}…"));
         show_window();
     }
-    let res = match crate::signin::for_extractor(&settings) {
+    let res = match (!made_up).then(|| crate::signin::for_extractor(&settings)).flatten() {
+        None if made_up => YtDlp(&settings.extractor).account_list(url, limit, "", Some(&cancel)),
         Some(cookie) => YtDlp(&settings.extractor).account_list(url, limit, cookie.as_str(), Some(&cancel)),
         None => Err("no cookie stored".into()),
     };
@@ -1318,12 +1347,13 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             ffi::window_message(&format!("{title} could not be loaded: {e}"));
         }
     })?;
-    Ok(list_account(method, limit, &results, show, run.ms))
+    Ok(list_account(method, limit, &results, show, run.ms, run.problem))
 }
 
 /// Put an account list into the window (when it is shown) and give the answer. From here on nothing is signed in: the
 /// rows' details are fetched as any other list's, and kept in the cache by video id with no word of the list.
-fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, ms: u128) -> Value {
+/// `problem`: what the extractor warned of although it listed something.
+fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, ms: u128, problem: Option<String>) -> Value {
     let rows: Vec<Row> = results.iter().map(row_of).collect();
     if show || ffi::window_visible() {
         let mut c = ctl().lock().unwrap();
@@ -1334,6 +1364,7 @@ fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, 
         };
         replace_list(&mut c, kind, rows.clone()); // with the rows only, as in feed
         c.list_limit = Some(limit as usize).filter(|&l| rows.len() >= l);
+        c.list_missing = problem.map(|p| format!("This list may be incomplete: {p}"));
         ffi::library_sync(Some(""));
         push_status(&c);
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
@@ -1342,18 +1373,14 @@ fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, 
 }
 
 /// Debug builds only: a made-up account's list from the folder in <PREFIX>_ACCOUNT_REPLAY (`history.json`,
-/// `watch_later.json`, as the extractor answers), so the window can be tested without signing in.
+/// `watch_later.json`, as the extractor answers), so the window can be tested without signing in. A list without its file
+/// is asked of the settings' extractor (a stand-in, in a test), so its failures can be tested too.
 #[cfg(debug_assertions)]
-fn account_replay(method: &str, limit: u32) -> Option<Result<Vec<SearchResult>, String>> {
+fn account_replay(method: &str, limit: u32) -> Option<Vec<SearchResult>> {
     let dir = std::env::var_os(brand::env_var("ACCOUNT_REPLAY"))?;
-    let text = std::fs::read_to_string(Path::new(&dir).join(format!("{method}.json")));
-    Some(match text {
-        Ok(t) => {
-            let v = serde_json::from_str(&t).unwrap_or(Value::Null);
-            Ok(crate::extractor::parse_search(&v).into_iter().take(limit as usize).collect())
-        }
-        Err(e) => Err(format!("no saved {method}: {e}")),
-    })
+    let text = std::fs::read_to_string(Path::new(&dir).join(format!("{method}.json"))).ok()?;
+    let v = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Some(crate::extractor::parse_search(&v).into_iter().take(limit as usize).collect())
 }
 
 /// A request from the window, a menu or the Dock: nobody reads its answer, so a failure is logged (the method itself
@@ -1439,6 +1466,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         "summary": t.counts_text(&t.counts()),
         "filter_notice": t.filter_notice(),
         "out_of_order": stale,
+        "missing": c.list_missing,
         "details": details,
         "details_stopped": stopped.is_some() || c.fetcher.paused,
         "paging": paging,
@@ -2491,6 +2519,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         fetcher: Fetcher::default(),
         window_search: None,
         list_limit: None,
+        list_missing: None,
         visitor: None,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
@@ -2518,6 +2547,30 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_new_videos_only_when_every_channel_loaded() {
+        let of = |channels, failed, empty| {
+            let why = if failed > 0 { "no connection to YouTube" } else { "" };
+            feed_message(
+                &Loaded {
+                    channels,
+                    failed,
+                    why: why.into(),
+                },
+                empty,
+            )
+        };
+        assert_eq!(of(3, 0, true), "No new videos");
+        assert_eq!(of(3, 0, false), "");
+        assert_eq!(of(3, 2, false), "", "the line under the table counts them");
+        assert_eq!(of(3, 3, true), "New videos could not be loaded: no connection to YouTube");
+        assert_eq!(
+            of(3, 2, true),
+            "Nothing new in the channels that loaded; 2 of 3 channels could not be loaded: no connection to YouTube"
+        );
+        assert!(of(0, 0, true).starts_with("No subscriptions yet"));
+    }
 
     #[test]
     fn menu_commands_become_control_methods() {

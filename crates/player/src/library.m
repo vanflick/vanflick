@@ -202,7 +202,7 @@ static NSTextField *small_label(void) {
 
 - (void)showStatus {
   NSMutableArray *parts = [NSMutableArray new];
-  for (NSString *k in @[ @"summary", @"details", @"paging" ]) {
+  for (NSString *k in @[ @"summary", @"missing", @"details", @"paging" ]) {
     NSString *t = status[k];
     if (asked && [k isEqualToString:@"paging"]) t = @"Loading more\u2026";
     if ([t isKindOfClass:NSString.class] && t.length) [parts addObject:t];
