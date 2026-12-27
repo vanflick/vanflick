@@ -288,7 +288,22 @@ pub struct YouTubeLimits {
     pub local: Vec<String>,
 }
 
-pub fn youtube_limits(f: &Filter, sort: Option<(usize, bool)>, now: i64) -> YouTubeLimits {
+impl YouTubeLimits {
+    /// What the window says after such a search: what YouTube was asked for, and what only this Mac applies.
+    pub fn text(&self) -> String {
+        let sent = match self.sent.as_slice() {
+            [] => "YouTube was asked for no limit".to_string(),
+            s => format!("YouTube was asked for: {}", s.join(", ")),
+        };
+        match self.local.as_slice() {
+            [] => sent,
+            l => format!("{sent}. Applied here only: {}", l.join(", ")),
+        }
+    }
+}
+
+/// `sort`: the sort keys as (field, descending); YouTube takes one, and only two kinds.
+pub fn youtube_limits(f: &Filter, sort: &[(usize, bool)], now: i64) -> YouTubeLimits {
     let mut out = YouTubeLimits::default();
     let (mut upload, mut duration) = (0u64, 0u64);
     let mut features: Vec<u64> = vec![];
@@ -310,7 +325,7 @@ pub fn youtube_limits(f: &Filter, sort: Option<(usize, bool)>, now: i64) -> YouT
         };
         let sent = |what: &str, out: &mut YouTubeLimits| out.sent.push(what.to_string());
         match &t.test {
-            Test::Text(_) => {}
+            Test::Text(t) => out.local.push(format!("the text \"{t}\"")),
             Test::Num(fi, op, b) if *fi == field("published") && matches!(op, Op::Is | Op::Gt | Op::Ge) => match since(b) {
                 Some(ago) => {
                     // YouTube's windows: the last hour, day, week, month, year; the smallest that holds the filter's.
@@ -386,17 +401,18 @@ pub fn youtube_limits(f: &Filter, sort: Option<(usize, bool)>, now: i64) -> YouT
             _ => out.local.push(FIELDS[t.test.field().unwrap_or(0)].name.to_string()),
         }
     }
-    let sort_code = match sort {
-        Some((fi, true)) if fi == field("published") => {
+    let mut sort_code = 0;
+    for (i, &(fi, descending)) in sort.iter().enumerate() {
+        if i == 0 && descending && fi == field("published") {
             out.sent.push("newest first".into());
-            2
-        }
-        Some((fi, true)) if fi == field("views") => {
+            sort_code = 2;
+        } else if i == 0 && descending && fi == field("views") {
             out.sent.push("most viewed first".into());
-            3
+            sort_code = 3;
+        } else {
+            out.local.push(format!("the sort by {}", FIELDS[fi].title.to_lowercase()));
         }
-        _ => 0,
-    };
+    }
     // SearchParams { 1: sort, 2: Filters { 1: upload date, 3: duration, features as booleans } }
     let mut filters: Vec<u8> = vec![];
     let varint = |buf: &mut Vec<u8>, field: u64, v: u64| {
@@ -469,7 +485,13 @@ fn base64(b: &[u8]) -> String {
 #[derive(Debug)]
 enum Tok {
     Bar(usize),
-    Word { pos: usize, raw: String, quoted_all: bool },
+    /// `end`: just after its last character.
+    Word {
+        pos: usize,
+        end: usize,
+        raw: String,
+        quoted_all: bool,
+    },
 }
 
 fn tokenize(input: &str) -> Result<Vec<Tok>, ParseError> {
@@ -528,6 +550,7 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, ParseError> {
         }
         out.push(Tok::Word {
             pos: start,
+            end: i,
             raw,
             quoted_all,
         });
@@ -560,7 +583,7 @@ pub fn parse(input: &str) -> Result<Filter, ParseError> {
                 want_term = true;
                 last_bar = p;
             }
-            Tok::Word { pos, raw, quoted_all } => {
+            Tok::Word { pos, raw, quoted_all, .. } => {
                 if !want_term && !quoted_all && raw.eq_ignore_ascii_case("and") {
                     continue; // "a and b" is "a b"
                 }
@@ -740,6 +763,120 @@ fn parse_term(pos: usize, raw: &str, quoted_all: bool) -> Result<Term, ParseErro
         Kind::Count | Kind::Number | Kind::Seconds | Kind::Date => Test::Num(f, op, bound(f, &value).map_err(|m| err(at, m))?),
     };
     Ok(Term { negated, test })
+}
+
+// ---- Terms written by the column headers' menus
+
+/// The filter line with a header menu's `term` for `field`: it takes the place of the field's own terms, and goes at
+/// the end. None only removes them. OR groups are left alone (the menu did not write them).
+pub fn with_term(input: &str, field: usize, term: Option<&str>) -> Result<String, ParseError> {
+    parse(input)?;
+    // The pieces between bars: a group is one word, or several joined by `|`.
+    let mut groups: Vec<Vec<(usize, usize, String, bool)>> = vec![];
+    let mut joined = false;
+    for t in tokenize(input)? {
+        match t {
+            Tok::Bar(_) => joined = true,
+            Tok::Word { raw, quoted_all, .. } if !joined && !quoted_all && raw.eq_ignore_ascii_case("and") => {}
+            Tok::Word { pos, end, raw, quoted_all } => {
+                match groups.last_mut().filter(|_| joined) {
+                    Some(g) => g.push((pos, end, raw, quoted_all)),
+                    None => groups.push(vec![(pos, end, raw, quoted_all)]),
+                }
+                joined = false;
+            }
+        }
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let mut parts: Vec<String> = vec![];
+    for g in &groups {
+        let own = match g.as_slice() {
+            [(pos, _, raw, q)] => parse_term(*pos, raw, *q)?.test.field() == Some(field),
+            _ => false,
+        };
+        if let (false, Some(first), Some(last)) = (own, g.first(), g.last()) {
+            parts.push(chars[first.0..last.1].iter().collect());
+        }
+    }
+    parts.extend(term.map(str::to_string));
+    Ok(parts.join(" "))
+}
+
+/// The name a header menu writes for a field: short and in words.
+pub fn term_name(field: usize) -> &'static str {
+    match FIELDS[field].name {
+        "duration_s" => "length",
+        n => n,
+    }
+}
+
+/// The terms a column's header menu offers, as (title, term). `value`: that column's value in the selected row, which
+/// text and list columns filter by.
+pub fn presets(field: usize, value: Option<&Val>) -> Vec<(String, String)> {
+    let n = term_name(field);
+    let f = &FIELDS[field];
+    let at_least =
+        |steps: &[&str]| -> Vec<(String, String)> { steps.iter().map(|s| (format!("At Least {s}"), format!("{n}>={s}"))).collect() };
+    // A value as a quoted term; a quote inside it cannot be written, and a long text is not a useful filter.
+    let quoted = |s: &str| {
+        let s = s.trim();
+        (!s.is_empty() && !s.contains('"') && !s.contains('\n') && s.chars().count() <= 60).then(|| s.to_string())
+    };
+    let mut v = match f.kind {
+        Kind::Count => match f.name {
+            "views" | "subscribers" => at_least(&["1k", "10k", "100k", "1m"]),
+            _ => at_least(&["10", "100", "1k", "10k"]),
+        },
+        Kind::Number => match f.name {
+            "rank" => vec![("First 20".into(), format!("{n}<=20")), ("First 100".into(), format!("{n}<=100"))],
+            "resolution" => at_least(&["720p", "1080p", "4k"]),
+            "fps" => at_least(&["50"]),
+            "likes_per_100_views" => at_least(&["1", "3", "5"]),
+            _ => at_least(&["100", "1000", "10000"]),
+        },
+        Kind::Seconds => vec![
+            ("Under 4 Minutes".into(), format!("{n}<4m")),
+            ("4 to 20 Minutes".into(), format!("{n}:4m..20m")),
+            ("Over 20 Minutes".into(), format!("{n}>20m")),
+            ("Over 1 Hour".into(), format!("{n}>1h")),
+        ],
+        Kind::Date => vec![
+            ("Today".into(), format!("{n}:today")),
+            ("Last 7 Days".into(), format!("{n}:7days")),
+            ("Last 30 Days".into(), format!("{n}:30days")),
+            ("Last Year".into(), format!("{n}:1year")),
+            ("Older Than a Year".into(), format!("{n}<1year")),
+        ],
+        Kind::Bool => vec![("Yes".into(), format!("{n}:yes")), ("No".into(), format!("{n}:no"))],
+        Kind::Text => match value {
+            Some(Val::Text(s)) => quoted(s).map_or(vec![], |s| {
+                vec![
+                    (format!("Only \u{201c}{s}\u{201d}"), format!("{n}=\"{s}\"")),
+                    (format!("Not \u{201c}{s}\u{201d}"), format!("!{n}=\"{s}\"")),
+                ]
+            }),
+            _ => vec![],
+        },
+        Kind::List => {
+            let mut v = vec![
+                ("Has Any".to_string(), format!("has:{n}")),
+                ("Has None".to_string(), format!("!has:{n}")),
+            ];
+            if let Some(Val::List(l)) = value {
+                v.extend(
+                    l.iter()
+                        .filter_map(|s| quoted(s))
+                        .take(6)
+                        .map(|s| (format!("Has \u{201c}{s}\u{201d}"), format!("{n}=\"{s}\""))),
+                );
+            }
+            v
+        }
+    };
+    if f.source != rows::Source::Search || matches!(f.name, "duration_s" | "views") {
+        v.push(("No Value Yet".into(), format!("{n}:unknown")));
+    }
+    v
 }
 
 /// A value in a field's unit.
@@ -1047,9 +1184,25 @@ mod tests {
     #[test]
     fn youtube_gets_the_limits_it_understands() {
         let now = rows::now_unix();
-        let y =
-            |f: &str, sort: Option<(&str, bool)>| youtube_limits(&parse(f).unwrap(), sort.map(|(n, d)| (rows::field(n).unwrap(), d)), now);
-        assert_eq!(y("tokyo", None), YouTubeLimits::default());
+        let y = |f: &str, sort: Option<(&str, bool)>| {
+            youtube_limits(
+                &parse(f).unwrap(),
+                &sort.iter().map(|(n, d)| (rows::field(n).unwrap(), *d)).collect::<Vec<_>>(),
+                now,
+            )
+        };
+        assert_eq!(y("", None), YouTubeLimits::default());
+        let l = y("tokyo", Some(("likes", true)));
+        assert!(l.params.is_none() && l.sent.is_empty());
+        assert_eq!(
+            l.local,
+            ["the text \"tokyo\"", "the sort by likes"],
+            "nothing that stays local goes unsaid"
+        );
+        assert_eq!(
+            l.text(),
+            "YouTube was asked for no limit. Applied here only: the text \"tokyo\", the sort by likes"
+        );
         // Filters { type: video } is EgIQAQ== as yt-dlp sends it; here: upload date this week (1: 3), over 20 minutes (3: 2).
         let l = y("tokyo published:7days length>20m", None);
         assert_eq!(l.params.as_deref(), Some("EgQIAxgC"));
@@ -1067,6 +1220,49 @@ mod tests {
             "only the CC badge is sent; automatic captions are matched locally"
         );
         assert_eq!(l.local, ["captions"]);
+    }
+
+    #[test]
+    fn a_header_menu_replaces_its_own_terms_only() {
+        let f = |n: &str| rows::field(n).unwrap();
+        let w = |s: &str, n: &str, t: Option<&str>| with_term(s, f(n), t).unwrap();
+        assert_eq!(w("", "views", Some("views>=1k")), "views>=1k");
+        assert_eq!(
+            w("tokyo  views>5 !live:yes", "views", Some("views>=1k")),
+            "tokyo !live:yes views>=1k"
+        );
+        assert_eq!(w("len>5m and length<20m", "length", Some("length>1h")), "length>1h");
+        assert_eq!(w("is:live tokyo", "live", None), "tokyo");
+        assert_eq!(w("views>5|likes>5 views<9", "views", None), "views>5|likes>5", "an OR group stays");
+        assert_eq!(
+            w("a | b \"night walk\" channel:\"x y\"", "channel", Some("!channel=\"z\"")),
+            "a | b \"night walk\" !channel=\"z\""
+        );
+        assert!(with_term("views>", f("views"), None).is_err());
+    }
+
+    #[test]
+    fn every_header_menu_term_parses_and_is_the_columns_own() {
+        for (i, fd) in FIELDS.iter().enumerate() {
+            let text = Val::Text("NHK World: 4K | walk".into());
+            let list = Val::List(vec!["night walk".into(), "4K".into(), "has \"quotes\"".into()]);
+            let v = if fd.kind == Kind::List { list } else { text };
+            let p = presets(i, Some(&v));
+            assert!(!p.is_empty(), "{} offers nothing", fd.name);
+            for (title, term) in &p {
+                let f = parse(term).unwrap_or_else(|e| panic!("{}: {title}: {term}: {e}", fd.name));
+                assert_eq!(f.fields(), [i], "{term}");
+                assert_eq!(with_term(term, i, None).unwrap(), "", "{term} can be taken back");
+            }
+        }
+        let r = Row {
+            channel: Some("NHK World: 4K | walk".into()),
+            ..Default::default()
+        };
+        let ch = rows::field("channel").unwrap();
+        let p = presets(ch, Some(&r.get(ch, 0)));
+        assert_eq!(eval(&p[0].1, &r), Truth::Yes);
+        assert_eq!(eval(&p[1].1, &r), Truth::No);
     }
 
     #[test]

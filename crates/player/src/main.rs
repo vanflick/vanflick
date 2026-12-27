@@ -24,6 +24,7 @@ mod settings;
 mod signin;
 mod start;
 mod table;
+mod tableview;
 mod timing;
 mod views;
 mod watchdog;
@@ -675,6 +676,7 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let columns = take_opt(&mut args, "--columns");
     let visible = take_opt(&mut args, "--visible");
     let resort = take_flag(&mut args, "--resort");
+    let select = take_opt(&mut args, "--select");
     if !args.is_empty() {
         return usage();
     }
@@ -687,7 +689,8 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
     if let Some(c) = columns {
         let mut cols = vec![];
-        for item in list_arg(&c) {
+        // "default": the columns of a new table, which the protocol asks for with an empty list.
+        for item in list_arg(&c).into_iter().filter(|_| c.trim() != "default") {
             match item.split_once(':') {
                 Some((f, w)) => match w.parse::<u32>() {
                     Ok(w) => cols.push(json!({"field": f, "width": w})),
@@ -709,6 +712,9 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
     if resort {
         p["resort"] = json!(true);
+    }
+    if let Some(ids) = select {
+        p["select"] = json!(list_arg(&ids));
     }
     client(g, "table", p)
 }
@@ -759,9 +765,11 @@ fn rows_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
 fn copy_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let ids = take_opt(&mut args, "--ids");
     let all = take_flag(&mut args, "--all");
-    let p = match (ids, all, args.is_empty()) {
-        (Some(i), false, true) => json!({"ids": list_arg(&i)}),
-        (None, true, true) => json!({"all": true}),
+    let selected = take_flag(&mut args, "--selected");
+    let p = match (ids, all, selected, args.is_empty()) {
+        (Some(i), false, false, true) => json!({"ids": list_arg(&i)}),
+        (None, true, false, true) => json!({"all": true}),
+        (None, false, true, true) => json!({"selected": true}),
         _ => return usage(),
     };
     match rpc::call(&g.socket, "copy", p, Duration::from_secs(30)) {

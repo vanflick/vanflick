@@ -8,7 +8,7 @@ A YouTube search gives about 20 videos per page. Scrolling near the end of the w
 
 Nothing routes around a refusal: when YouTube answers with an HTTP error (a rate limit or a bot check), the search fails with that error and is not retried or sent through yt-dlp instead. yt-dlp's own search is used only when the answer arrives but is not a search page (YouTube changed its format), and then gives one page without paging.
 
-In the window, a page is asked for when the user scrolls to within five rows of the end, and once, without scrolling, only when the window already shows the whole list. A page that adds no new video (YouTube repeating itself) ends the paging, so the app never keeps asking.
+In the window, while the results are in YouTube's order (docs/table.md), a page is asked for when the user scrolls to within five rows of the end, and once, without scrolling, only when the window already shows the whole list. A page that adds no new video (YouTube repeating itself) ends the paging, so the app never keeps asking.
 
 ## The candidates, measured
 
@@ -24,7 +24,7 @@ yt-dlp first downloads YouTube's home page for its client config (0.33 s), then 
 
 ## Memory
 
-The list is capped at 500 videos (25 pages). Paging stops there with a note under the list ("a narrower search finds others"); a new search starts again at one page. The table reuses its row views, so only the rows on screen have views; a page adds its rows' text and watch links, a few KB.
+The list is capped at 500 videos (25 pages). Paging stops there with a note under the list ("a narrower search finds others"); a new search starts again at one page. Only the rows on screen have views (docs/table.md, "The view"); a page adds its rows' fields, a few KB.
 
 The installed app (release build), searched from its window and scrolled, app process footprint from `status`:
 

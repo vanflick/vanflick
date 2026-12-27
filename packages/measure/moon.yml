@@ -23,3 +23,8 @@ tasks:
     # session and a second output device.
     script: "bun src/output.ts --file ../../fixtures/bbb-1080p60-h264.mp4"
     options: { cache: false, runInCI: false }
+  table:
+    # End-to-end test of the results table in the running app, with real clicks and keys on synthetic answers (nothing
+    # goes to YouTube). Needs a desktop session; build first: cargo build -p player.
+    script: "bun src/table-gui.ts --bin ../../target/debug/vanflick --shots ../../measurements/table-gui"
+    options: { cache: false, runInCI: false }

@@ -1,0 +1,343 @@
+// Drives the app's own window from inside it, for tests and measurements only: table-gui.ts and table-scroll.ts build it
+// into a library that DYLD_INSERT_LIBRARIES loads into the app under test. Nothing of it is in the app. It needs no
+// accessibility or screen-recording permission, and sends events through AppKit's own queue, so clicks, drags and keys
+// take the same way as a person's.
+//
+// One command per line on the Unix socket in DRIVE_SOCKET, one JSON answer per line. Points are in the window's content,
+// from its top left.
+//   views                     every control with its frame, title and state
+//   click X Y [flags] [n]     flags: shift, cmd or - ; n: click count
+//   drag X1 Y1 X2 Y2          down, twelve moves, up
+//   text WORDS                types them into the focused field
+//   key CODE [flags]          one key (36 Return, 53 Escape, 125 down, ...)
+//   menu X Y                  the items of the menu a right-click there opens (the menu is not shown)
+//   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
+//   mainmenu MENU|ITEM        an item of the menu bar, when it is enabled
+//   sheet TEXT|BUTTON         types TEXT into the open sheet's field and presses BUTTON
+//   ax                        the first rows as accessibility gives them: each row's cells with label and value
+//   axwalk                    walks every row and cell; how many, and what the walk cost
+//   shot PATH                 the window as drawn, as a PNG
+//   scroll SECONDS            scrolls the list down and up, a step per display refresh; CPU and missed refreshes
+//   resize W H | close | show
+// # PROCESS-STORM-OK: one thread waits for one client at a time; nothing here starts a process.
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+static NSMenu *last_menu;
+
+static NSWindow *main_window(void) {
+  for (NSWindow *w in NSApp.windows)
+    if ([w.contentView.subviews.firstObject isKindOfClass:NSClassFromString(@"VFLibrary")]) return w;
+  for (NSWindow *w in NSApp.windows)
+    if (w.styleMask & NSWindowStyleMaskTitled) return w;
+  return nil;
+}
+static void each_view(NSView *v, void (^f)(NSView *)) {
+  f(v);
+  for (NSView *s in v.subviews) each_view(s, f);
+}
+static NSTableView *find_table(void) {
+  __block NSTableView *t;
+  each_view(main_window().contentView, ^(NSView *v) {
+    if ([v isKindOfClass:NSTableView.class]) t = (NSTableView *)v;
+  });
+  return t;
+}
+static NSPoint in_window(double x, double y) { return NSMakePoint(x, main_window().contentView.bounds.size.height - y); }
+static NSEventModifierFlags flags_of(NSString *s) {
+  return ([s containsString:@"shift"] ? NSEventModifierFlagShift : 0) | ([s containsString:@"cmd"] ? NSEventModifierFlagCommand : 0);
+}
+static NSEvent *mouse(NSEventType t, NSPoint p, NSEventModifierFlags f, NSInteger n) {
+  return [NSEvent mouseEventWithType:t
+                            location:p
+                       modifierFlags:f
+                           timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:main_window().windowNumber
+                             context:nil
+                         eventNumber:0
+                          clickCount:n
+                            pressure:t == NSEventTypeLeftMouseUp ? 0 : 1];
+}
+static void post(NSEvent *e) { [NSApp postEvent:e atStart:NO]; }
+static void post_key(NSWindow *w, NSString *s, unsigned short code, NSEventModifierFlags f) {
+  for (NSNumber *t in @[ @(NSEventTypeKeyDown), @(NSEventTypeKeyUp) ])
+    post([NSEvent keyEventWithType:t.unsignedIntegerValue
+                          location:NSZeroPoint
+                     modifierFlags:f
+                         timestamp:NSProcessInfo.processInfo.systemUptime
+                      windowNumber:w.windowNumber
+                           context:nil
+                        characters:s
+       charactersIgnoringModifiers:s
+                         isARepeat:NO
+                           keyCode:code]);
+}
+
+static void fill(NSMenu *m) {
+  if ([m.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [m.delegate menuNeedsUpdate:m];
+  [m update];
+}
+static NSArray *items_of(NSMenu *m) {
+  NSMutableArray *a = [NSMutableArray new];
+  fill(m);
+  for (NSMenuItem *i in m.itemArray) {
+    if (i.separatorItem || i.hidden) continue;
+    NSMutableDictionary *d = [@{@"title" : i.title, @"enabled" : @(i.enabled), @"on" : @(i.state == NSControlStateValueOn)} mutableCopy];
+    if (i.submenu) d[@"items"] = items_of(i.submenu);
+    if (i.toolTip) d[@"tip"] = i.toolTip;
+    [a addObject:d];
+  }
+  return a;
+}
+static NSMenuItem *item_in(NSMenu *m, NSArray<NSString *> *path, NSUInteger at) {
+  fill(m);
+  for (NSMenuItem *i in m.itemArray)
+    if ([i.title isEqualToString:path[at]]) return at + 1 < path.count ? (i.submenu ? item_in(i.submenu, path, at + 1) : nil) : i;
+  return nil;
+}
+
+static uint64_t cpu_ns(void) {
+  struct rusage_info_v4 u;
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&u) != 0) return 0;
+  static mach_timebase_info_data_t tb;
+  if (!tb.denom) mach_timebase_info(&tb);
+  return (u.ri_user_time + u.ri_system_time) * tb.numer / tb.denom;
+}
+static double footprint_mb(void) {
+  struct rusage_info_v4 u;
+  return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&u) == 0 ? u.ri_phys_footprint / 1048576.0 : 0;
+}
+
+// Scrolling, a step per display refresh: 40 points down to the end and back, until the time is up.
+@interface Scroller : NSObject {
+ @public
+  double until, last, down;
+  long frames, missed;
+  uint64_t cpu;
+  void (^done)(NSDictionary *);
+}
+@end
+@implementation Scroller
+- (void)tick:(CADisplayLink *)l {
+  NSScrollView *s = find_table().enclosingScrollView;
+  double period = l.targetTimestamp - l.timestamp;
+  if (last > 0) missed += MAX(0, lround((l.timestamp - last) / period) - 1);
+  last = l.timestamp;
+  frames++;
+  NSClipView *c = s.contentView;
+  double top = -s.contentInsets.top, y = c.bounds.origin.y + down * 40;
+  double end = MAX(top, NSHeight(s.documentView.frame) - NSHeight(c.bounds) + s.contentInsets.bottom);
+  if (y >= end) {
+    y = end;
+    down = -1;
+  }
+  if (y <= top) {
+    y = top;
+    down = 1;
+  }
+  [c scrollToPoint:NSMakePoint(c.bounds.origin.x, y)];
+  [s reflectScrolledClipView:c];
+  if (CACurrentMediaTime() < until) return;
+  [l invalidate];
+  double ms = (cpu_ns() - cpu) / 1e6;
+  done(@{@"frames" : @(frames), @"missed" : @(missed), @"cpu_ms_per_frame" : @(ms / frames), @"footprint_mb" : @(footprint_mb())});
+}
+@end
+
+static id value_of(id e, SEL s) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+  return [e respondsToSelector:s] ? [e performSelector:s] : nil;
+#pragma clang diagnostic pop
+}
+static NSArray *ax_rows(void) { return value_of(find_table(), @selector(accessibilityRows)) ?: @[]; }
+static NSArray *ax_cells(id row) { return value_of(row, @selector(accessibilityChildren)) ?: @[]; }
+static NSString *ax_text(id cell) { return [value_of(cell, @selector(accessibilityValue)) description] ?: @""; }
+
+static NSDictionary *views(void) {
+  NSWindow *w = main_window();
+  CGFloat h = w.contentView.bounds.size.height;
+  NSMutableArray *controls = [NSMutableArray new], *cols = [NSMutableArray new];
+  each_view(w.contentView, ^(NSView *v) {
+    if (![v isKindOfClass:NSControl.class] || [v isKindOfClass:NSTableView.class] || v.hiddenOrHasHiddenAncestor) return;
+    NSRect r = [v convertRect:v.bounds toView:nil];
+    NSString *title = [v isKindOfClass:NSButton.class] ? ((NSButton *)v).title : value_of(v, @selector(placeholderString));
+    [controls addObject:@{
+      @"class" : v.className, @"title" : title ?: @"", @"value" : ((NSControl *)v).stringValue ?: @"", @"enabled" : @(((NSControl *)v).enabled),
+      @"x" : @(r.origin.x), @"y" : @(h - NSMaxY(r)), @"w" : @(r.size.width), @"h" : @(r.size.height)
+    }];
+  });
+  NSTableView *t = find_table();
+  NSRect head = t.headerView ? [t.headerView convertRect:t.headerView.bounds toView:nil] : NSZeroRect;
+  for (NSInteger i = 0; i < t.numberOfColumns; i++) {
+    NSRect r = [t convertRect:[t rectOfColumn:i] toView:nil];
+    [cols addObject:@{@"title" : t.tableColumns[i].title, @"x" : @(r.origin.x), @"w" : @(r.size.width), @"arrow" : [t indicatorImageInTableColumn:t.tableColumns[i]].name ?: @""}];
+  }
+  NSRect r0 = t.numberOfRows ? [t convertRect:[t rectOfRow:0] toView:nil] : NSZeroRect;
+  return @{
+    @"controls" : controls, @"columns" : cols, @"rows" : @(t.numberOfRows), @"selected" : @(t.numberOfSelectedRows), @"header_y" : @(h - NSMidY(head)),
+    @"row0_y" : @(h - NSMidY(r0)), @"row_h" : @(t.rowHeight + t.intercellSpacing.height), @"table_h" : @(t.visibleRect.size.height),
+    @"focus" : [w.firstResponder className] ?: @"", @"scale" : @(w.backingScaleFactor), @"scroll_y" : @(t.visibleRect.origin.y),
+    @"sheet" : @(w.attachedSheet != nil), @"window" : @(w.windowNumber), @"key" : @(w.keyWindow), @"visible" : @(w.visible)
+  };
+}
+
+static void run(NSString *line, void (^reply)(id)) {  // main thread
+  NSArray<NSString *> *a = [line componentsSeparatedByString:@" "];
+  NSString *cmd = a[0], *rest = line.length > cmd.length ? [line substringFromIndex:cmd.length + 1] : @"";
+  double (^num)(NSUInteger) = ^(NSUInteger i) { return i < a.count ? a[i].doubleValue : 0; };
+  NSWindow *w = main_window();
+  void (^after)(void) = ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ reply(@{@"ok" : @YES}); });
+  };
+  if ([cmd isEqualToString:@"views"]) {
+    reply(views());
+  } else if ([cmd isEqualToString:@"click"]) {
+    NSPoint p = in_window(num(1), num(2));
+    NSEventModifierFlags f = flags_of(a.count > 3 ? a[3] : @"");
+    for (NSInteger n = 1; n <= MAX(1, (NSInteger)num(4)); n++) {
+      post(mouse(NSEventTypeLeftMouseDown, p, f, n));
+      post(mouse(NSEventTypeLeftMouseUp, p, f, n));
+    }
+    after();
+  } else if ([cmd isEqualToString:@"drag"]) {
+    NSPoint p = in_window(num(1), num(2)), q = in_window(num(3), num(4));
+    post(mouse(NSEventTypeLeftMouseDown, p, 0, 1));
+    for (int i = 1; i <= 12; i++) post(mouse(NSEventTypeLeftMouseDragged, NSMakePoint(p.x + (q.x - p.x) * i / 12, p.y + (q.y - p.y) * i / 12), 0, 1));
+    post(mouse(NSEventTypeLeftMouseUp, q, 0, 1));
+    after();
+  } else if ([cmd isEqualToString:@"text"]) {
+    [rest enumerateSubstringsInRange:NSMakeRange(0, rest.length)
+                             options:NSStringEnumerationByComposedCharacterSequences
+                          usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *stop) { post_key(w.attachedSheet ?: w, c, 0, 0); }];
+    after();
+  } else if ([cmd isEqualToString:@"key"]) {
+    int k = (int)num(1);
+    NSEventModifierFlags f = flags_of(a.count > 2 ? a[2] : @"");
+    NSDictionary *chars = @{
+      @36 : @"\r", @53 : @"\x1b", @51 : @"\x7f", @48 : @"\t", @8 : @"c", @0 : @"a", @15 : @"r",
+      @125 : [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], @126 : [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey],
+      @121 : [NSString stringWithFormat:@"%C", (unichar)NSPageDownFunctionKey], @119 : [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey],
+      @115 : [NSString stringWithFormat:@"%C", (unichar)NSHomeFunctionKey]
+    };
+    NSString *s = chars[@(k)] ?: @" ";
+    if ([s characterAtIndex:0] >= 0xF700) f |= NSEventModifierFlagFunction | (k >= 123 ? NSEventModifierFlagNumericPad : 0);
+    post_key(w, s, (unsigned short)k, f);
+    after();
+  } else if ([cmd isEqualToString:@"menu"]) {
+    NSPoint p = in_window(num(1), num(2));
+    last_menu = nil;
+    for (NSView *v = [w.contentView.superview hitTest:p]; v && !last_menu; v = v.superview) last_menu = [v menuForEvent:mouse(NSEventTypeRightMouseDown, p, 0, 1)];
+    reply(@{@"items" : last_menu ? items_of(last_menu) : @[]});
+  } else if ([cmd isEqualToString:@"choose"] || [cmd isEqualToString:@"mainmenu"]) {
+    NSMenuItem *i = item_in([cmd isEqualToString:@"choose"] ? last_menu : NSApp.mainMenu, [rest componentsSeparatedByString:@"|"], 0);
+    if (!i || !i.enabled) return reply(@{@"error" : i ? @"disabled" : @"no such item"});
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp sendAction:i.action to:i.target from:i]; });
+    after();
+  } else if ([cmd isEqualToString:@"sheet"]) {
+    NSArray<NSString *> *p = [rest componentsSeparatedByString:@"|"];
+    __block NSButton *b;
+    each_view(w.attachedSheet.contentView, ^(NSView *v) {
+      if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqualToString:p.lastObject]) b = (NSButton *)v;
+      else if ([v isKindOfClass:NSTextField.class] && ((NSTextField *)v).editable && p[0].length) ((NSTextField *)v).stringValue = p[0];
+    });
+    if (!b) return reply(@{@"error" : @"no sheet with that button"});
+    [b performClick:nil];
+    after();
+  } else if ([cmd isEqualToString:@"ax"]) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (id r in ax_rows()) {
+      if (out.count >= 5) break;
+      NSMutableArray *cells = [NSMutableArray new];
+      for (id c in ax_cells(r))
+        [cells addObject:@{
+          @"class" : [c className], @"role" : value_of(c, @selector(accessibilityRole)) ?: @"", @"label" : value_of(c, @selector(accessibilityLabel)) ?: @"",
+          @"value" : ax_text(c), @"frame" : NSStringFromRect([c respondsToSelector:@selector(accessibilityFrame)] ? [(id<NSAccessibility>)c accessibilityFrame] : NSZeroRect)
+        }];
+      [out addObject:@{@"class" : [r className], @"role" : value_of(r, @selector(accessibilityRole)) ?: @"", @"cells" : cells}];
+    }
+    reply(@{@"table" : find_table().accessibilityRole ?: @"", @"rows" : @(ax_rows().count), @"first" : out});
+  } else if ([cmd isEqualToString:@"axwalk"]) {
+    double before = footprint_mb();
+    long rows = 0, cells = 0, texts = 0;
+    for (id r in ax_rows()) {
+      rows++;
+      for (id c in ax_cells(r)) {
+        cells++;
+        if (ax_text(c).length) texts++;
+      }
+    }
+    reply(@{@"rows" : @(rows), @"cells" : @(cells), @"cells_with_text" : @(texts), @"cost_mb" : @(footprint_mb() - before)});
+  } else if ([cmd isEqualToString:@"shot"]) {
+    NSView *f = (w.attachedSheet ?: w).contentView.superview;
+    NSBitmapImageRep *b = [f bitmapImageRepForCachingDisplayInRect:f.bounds];
+    [f cacheDisplayInRect:f.bounds toBitmapImageRep:b];
+    reply(@{@"ok" : @([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:rest atomically:YES])});
+  } else if ([cmd isEqualToString:@"scroll"]) {
+    Scroller *s = [Scroller new];
+    s->down = 1;
+    s->cpu = cpu_ns();
+    s->until = CACurrentMediaTime() + num(1);
+    s->done = ^(NSDictionary *d) { reply(d); };
+    [[w displayLinkWithTarget:s selector:@selector(tick:)] addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+  } else if ([cmd isEqualToString:@"resize"]) {
+    [w setContentSize:NSMakeSize(num(1), num(2))];
+    after();
+  } else if ([cmd isEqualToString:@"close"]) {
+    [w performClose:nil];
+    after();
+  } else if ([cmd isEqualToString:@"show"]) {
+    [w makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    after();
+  } else {
+    reply(@{@"error" : @"unknown command"});
+  }
+}
+
+static void answer_client(int c) {
+  FILE *in = fdopen(dup(c), "r");
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t n;
+  while ((n = getline(&line, &cap, in)) > 0) {
+    if (line[n - 1] == '\n') line[n - 1] = 0;
+    NSString *l = [NSString stringWithUTF8String:line] ?: @"";
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSData *d;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      run(l, ^(id v) {
+        d = [NSJSONSerialization dataWithJSONObject:v options:0 error:nil];
+        dispatch_semaphore_signal(done);
+      });
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    write(c, d.bytes, d.length);
+    write(c, "\n", 1);
+  }
+  free(line);
+  fclose(in);
+  close(c);
+}
+
+static void serve(const char *path) {
+  int s = socket(AF_UNIX, SOCK_STREAM, 0), c;
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  strlcpy(addr.sun_path, path, sizeof addr.sun_path);
+  unlink(path);
+  if (bind(s, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(s, 1) != 0) return;
+  while ((c = accept(s, NULL, NULL)) >= 0) answer_client(c);
+}
+
+__attribute__((constructor)) static void start(void) {
+  const char *path = getenv("DRIVE_SOCKET");
+  if (!path) return;
+  char *p = strdup(path);
+  unsetenv("DYLD_INSERT_LIBRARIES");  // the app's own children run without it
+  unsetenv("DRIVE_SOCKET");
+  [NSThread detachNewThreadWithBlock:^{ serve(p); }];
+}

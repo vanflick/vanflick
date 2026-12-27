@@ -28,9 +28,12 @@ unsafe extern "C" {
     fn vf_window_hide();
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
-    fn vf_library_set(query: *const c_char, lines: *const *const c_char, ids: *const *const c_char, n: c_int);
-    fn vf_library_append(lines: *const *const c_char, ids: *const *const c_char, n: c_int);
-    fn vf_library_footer(text: *const c_char, more: c_int);
+    fn vf_library_enabled() -> c_int;
+    fn vf_table_source(s: *const crate::tableview::Source);
+    fn vf_library_sync(query: *const c_char);
+    fn vf_library_cells(generation: u64, row: u32, fields: u64);
+    fn vf_library_status(json: *const c_char);
+    fn vf_library_info(text: *const c_char);
     fn vf_yield_activation(pid: c_int);
     fn vf_app_run();
     fn vf_app_quit();
@@ -105,34 +108,33 @@ pub fn library_query() -> Option<String> {
     unsafe { vf_free(p) };
     Some(s)
 }
-/// Show these rows as the list: (line, video id) each; `query`, when given, goes into the search field. A double-click
-/// or Return on a row sends "pick:<video id>" to the command handler.
-pub fn library_set(query: Option<&str>, rows: &[(String, String)]) {
+/// Whether the app's window has its search field and table (they are built when it is first shown).
+pub fn library_enabled() -> bool {
+    unsafe { vf_library_enabled() != 0 }
+}
+/// Where the window's table reads its rows from (tableview.rs), before the window is built.
+pub fn table_source(s: &'static crate::tableview::Source) {
+    unsafe { vf_table_source(s) }
+}
+/// The table changed: the window reads its columns, sort, filter and row order again. `query`, when given, goes into the
+/// search field. Returns at once.
+pub fn library_sync(query: Option<&str>) {
     let q = query.map(cstr);
-    let (lines, ids) = c_rows(rows);
-    let (lp, ip): (Vec<_>, Vec<_>) = (lines.iter().map(|c| c.as_ptr()).collect(), ids.iter().map(|c| c.as_ptr()).collect());
-    unsafe {
-        vf_library_set(
-            q.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            lp.as_ptr(),
-            ip.as_ptr(),
-            lp.len() as c_int,
-        )
-    }
+    unsafe { vf_library_sync(q.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) }
 }
-/// Add these rows at the end of the list (the next page of a search), keeping where it is scrolled.
-pub fn library_append(rows: &[(String, String)]) {
-    let (lines, ids) = c_rows(rows);
-    let (lp, ip): (Vec<_>, Vec<_>) = (lines.iter().map(|c| c.as_ptr()).collect(), ids.iter().map(|c| c.as_ptr()).collect());
-    unsafe { vf_library_append(lp.as_ptr(), ip.as_ptr(), lp.len() as c_int) }
+/// Redraw these cells of one row (one bit per field) of the list with this generation.
+pub fn library_cells(generation: u64, row: u32, fields: u64) {
+    unsafe { vf_library_cells(generation, row, fields) }
 }
-fn c_rows(rows: &[(String, String)]) -> (Vec<CString>, Vec<CString>) {
-    rows.iter().map(|(l, i)| (cstr(l), cstr(i))).unzip()
+/// What the window says around the table (app.rs `window_status`), as JSON.
+pub fn library_status(json: &str) {
+    let t = cstr(json);
+    unsafe { vf_library_status(t.as_ptr()) }
 }
-/// The dim row under the list (`None`: no row), and whether scrolling near the end asks for another page (EV_MORE).
-pub fn library_footer(text: Option<&str>, more: bool) {
-    let t = text.map(cstr);
-    unsafe { vf_library_footer(t.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), more as c_int) }
+/// A short line above the table (the answer to a button or a menu item).
+pub fn library_info(text: &str) {
+    let t = cstr(text);
+    unsafe { vf_library_info(t.as_ptr()) }
 }
 pub fn window_hide() {
     unsafe { vf_window_hide() }

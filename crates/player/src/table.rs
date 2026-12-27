@@ -6,9 +6,8 @@
 //! leave it where it is. `stale()` counts the rows that a Re-sort would move, add or take away ("N rows out of order ·
 //! Re-sort").
 //!
-//! This is the typed interface the table view uses (docs/table.md): `len`, `id_at`, `cell`, `columns`, `set_sort`,
-//! `set_filter`, `set_columns`, `resort`, `copy`, `set_visible` and `summary`; every change is by video id, never by
-//! row number.
+//! The window reads it through tableview.rs (docs/table.md), the control protocol through app.rs. Every change is by
+//! video id, never by row number.
 use crate::collate::Collator;
 use crate::filter::{self, Counts, Filter, Truth};
 use crate::rows::{self, FIELDS, Kind, Row, Source, Val};
@@ -66,6 +65,13 @@ pub struct Table {
     visible: Option<(usize, usize)>,
     /// Counts the lists put in the table, so work for an older list is dropped.
     pub generation: u64,
+    /// The rows selected in the window, by video id.
+    selected: Vec<Box<str>>,
+    /// Missing details are on their way (the fetcher was not stopped): empty cells say "loading" rather than "unknown".
+    pub fetching: bool,
+    /// The search's sort and filter while another list (the feed, history, Watch Later) is shown: those start in their
+    /// own order, unfiltered, and the next search gets its own back.
+    search_setup: Option<(Vec<SortKey>, String, Filter)>,
 }
 
 impl Default for Table {
@@ -84,21 +90,32 @@ impl Table {
             sort: Vec::new(),
             filter_text: String::new(),
             filter: Filter::default(),
-            columns: FIELDS
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.shown)
-                .map(|(i, _)| Column { field: i, width: None })
-                .collect(),
+            columns: default_columns(),
             visible: None,
             generation: 0,
+            selected: Vec::new(),
+            fetching: true,
+            search_setup: None,
         }
     }
 
     /// A new list: these rows (in YouTube's order, duplicates dropped, at most MAX_ROWS), shown with the current
-    /// columns, sort and filter.
+    /// columns; a search also with the current sort and filter, any other list in its own order.
     pub fn replace(&mut self, kind: ListKind, rows: Vec<Row>) {
+        if matches!(kind, ListKind::Search(_)) {
+            if let Some((s, t, f)) = self.search_setup.take() {
+                (self.sort, self.filter_text, self.filter) = (s, t, f);
+            }
+        } else {
+            let own = (
+                std::mem::take(&mut self.sort),
+                std::mem::take(&mut self.filter_text),
+                std::mem::take(&mut self.filter),
+            );
+            self.search_setup.get_or_insert(own);
+        }
         self.kind = Some(kind);
+        self.selected.clear();
         self.rows.clear();
         self.by_id.clear();
         self.visible = None;
@@ -145,7 +162,6 @@ impl Table {
     pub fn contains(&self, id: &str) -> bool {
         self.by_id.contains_key(id)
     }
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -153,7 +169,7 @@ impl Table {
         self.by_id.get(id).map(|&i| &self.rows[i as usize])
     }
     /// Change one row, found by its id. False when the table does not hold it (the list changed).
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
+    #[cfg(test)]
     pub fn update(&mut self, id: &str, f: impl FnOnce(&mut Row)) -> bool {
         match self.by_id.get(id) {
             Some(&i) => {
@@ -161,6 +177,33 @@ impl Table {
                 true
             }
             None => false,
+        }
+    }
+    /// Change one row, found by its id, and say what that changed in the window (None when the table does not hold it): the row's index (stable within a generation) and one bit per shown
+    /// column whose cell now looks different.
+    pub fn update_cells(&mut self, id: &str, f: impl FnOnce(&mut Row)) -> Option<(u32, u64)> {
+        let i = *self.by_id.get(id)?;
+        let now = rows::now_unix();
+        let fetching = self.fetching;
+        let look = |r: &Row, f: usize| (rows::cell_text(&r.get(f, now), FIELDS[f].kind), r.cell_state(f, now, fetching));
+        let before: Vec<_> = self.columns.iter().map(|c| look(&self.rows[i as usize], c.field)).collect();
+        f(&mut self.rows[i as usize]);
+        let mut mask = 0;
+        for (c, b) in self.columns.iter().zip(before) {
+            if look(&self.rows[i as usize], c.field) != b {
+                mask |= 1u64 << c.field;
+            }
+        }
+        if !self.is_search() {
+            mask |= 1 << 63; // shown as one line per row (grid.m), which this may have changed
+        }
+        Some((i, mask))
+    }
+    /// Forget which requests failed (they are asked again).
+    pub fn clear_tried(&mut self) {
+        for r in &mut self.rows {
+            r.failed = 0;
+            r.unavailable = 0;
         }
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
@@ -173,17 +216,34 @@ impl Table {
     pub fn len(&self) -> usize {
         self.order.len()
     }
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
     pub fn id_at(&self, pos: usize) -> Option<&str> {
         self.order.get(pos).map(|&i| &*self.rows[i as usize].id)
     }
     pub fn row_at(&self, pos: usize) -> Option<&Row> {
         self.order.get(pos).map(|&i| &self.rows[i as usize])
     }
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
     pub fn position(&self, id: &str) -> Option<usize> {
         let i = *self.by_id.get(id)?;
         self.order.iter().position(|&x| x == i)
+    }
+    /// The shown rows as indexes into the loaded ones: what the window keeps of the table. An index names the same video
+    /// for as long as the generation is the same.
+    pub fn order(&self) -> &[u32] {
+        &self.order
+    }
+    pub fn row_by_index(&self, i: u32) -> Option<&Row> {
+        self.rows.get(i as usize)
+    }
+    /// The selected rows' ids, in the shown order.
+    pub fn selected(&self) -> Vec<&str> {
+        self.shown()
+            .map(|r| &*r.id)
+            .filter(|id| self.selected.iter().any(|s| **s == **id))
+            .collect()
+    }
+    /// Select these rows (ids the table does not show are left out).
+    pub fn select(&mut self, ids: &[&str]) {
+        self.selected = ids.iter().filter(|id| self.position(id).is_some()).map(|&id| id.into()).collect();
     }
     pub fn shown(&self) -> impl Iterator<Item = &Row> {
         self.order.iter().map(|&i| &self.rows[i as usize])
@@ -191,18 +251,47 @@ impl Table {
     pub fn columns(&self) -> &[Column] {
         &self.columns
     }
-    /// The text of the cell at a shown position and a column (a field index).
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
-    pub fn cell(&self, pos: usize, field: usize, now: i64) -> String {
-        self.row_at(pos)
-            .map_or(String::new(), |r| rows::cell_text(&r.get(field, now), FIELDS[field].kind))
-    }
-
     pub fn sort(&self) -> &[SortKey] {
         &self.sort
     }
     pub fn filter_text(&self) -> &str {
         &self.filter_text
+    }
+
+    pub fn is_search(&self) -> bool {
+        self.kind.is_none() || matches!(self.kind, Some(ListKind::Search(_)))
+    }
+    /// Shown in another order than YouTube's, or not all of it: scrolling to the end loads no more by itself.
+    pub fn arranged(&self) -> bool {
+        !self.sort.is_empty() || !self.filter.is_empty()
+    }
+
+    /// A click on a column's header. Alone, the column becomes the only key: first in its usual direction (largest or
+    /// newest first for counts and dates, A to Z for text), then the other way, then back to YouTube's order. With a
+    /// modifier (`add`) it does the same as one more key after the others.
+    pub fn click_sort(&mut self, field: usize, add: bool) {
+        let first = matches!(
+            FIELDS[field].kind,
+            Kind::Count | Kind::Number | Kind::Date | Kind::Seconds | Kind::Bool
+        ) && FIELDS[field].name != "rank";
+        let at = self.sort.iter().position(|k| k.field == field);
+        let mut keys = if add { self.sort.clone() } else { vec![] };
+        // A plain click on one of several keys starts over with that column alone.
+        let now = at.filter(|_| add || self.sort.len() == 1).map(|i| self.sort[i].descending);
+        let next = match now {
+            None => Some(first),
+            Some(d) if d == first => Some(!first),
+            Some(_) => None,
+        };
+        match (next, keys.iter().position(|k| k.field == field)) {
+            (Some(descending), Some(i)) => keys[i].descending = descending,
+            (Some(descending), None) => keys.push(SortKey { field, descending }),
+            (None, Some(i)) => {
+                keys.remove(i);
+            }
+            (None, None) => {}
+        }
+        self.set_sort(keys);
     }
 
     /// Sort by these keys (the first decides, the next break its ties, YouTube's order breaks the rest) and show the
@@ -285,6 +374,9 @@ impl Table {
     /// How many shown rows a Re-sort would move, plus the rows it would add or take away (their details changed whether
     /// they match). Moving is counted as the fewest rows to pick up and put back elsewhere.
     pub fn stale(&self) -> usize {
+        if !self.arranged() && self.order.len() == self.rows.len() {
+            return 0; // YouTube's order, which nothing changes
+        }
         let fresh = self.fresh_order();
         let mut place = vec![u32::MAX; self.rows.len()];
         for (p, &i) in fresh.iter().enumerate() {
@@ -335,7 +427,6 @@ impl Table {
         self.visible = Some((first.min(last), first.max(last)));
     }
     /// The ids shown at the visible positions (the window's whole first screen when the view has not said).
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
     pub fn visible_ids(&self) -> Vec<&str> {
         let (a, z) = self.visible.unwrap_or((0, 24));
         (a..=z.min(self.order.len().saturating_sub(1)))
@@ -375,7 +466,6 @@ impl Table {
     }
 
     /// Apply a saved view's columns, sort and filter (all of it or nothing).
-    #[allow(dead_code)] // the table view's and the fetcher's interface (docs/table.md)
     pub fn apply_view(&mut self, v: &Value) -> Result<(), String> {
         let columns = match v.get("columns") {
             Some(c) => Some(parse_columns(c)?),
@@ -407,26 +497,27 @@ impl Table {
         Ok(())
     }
 
-    /// What the window says under the table: "12 shown among 160 loaded results", the unknown count while details are
-    /// missing, and "3 rows out of order · Re-sort".
+    /// How much of the loaded rows is shown: "12 match among 160 loaded results · 30 not known yet".
+    pub fn counts_text(&self, c: &Counts) -> String {
+        let loaded = self.rows.len();
+        if self.filter.is_empty() {
+            return format!("{} shown among {loaded} loaded results", self.order.len());
+        }
+        let mut t = format!("{} match among {loaded} loaded results", c.matching);
+        if c.unknown > 0 {
+            t.push_str(&format!(" · {} not known yet", c.unknown));
+        }
+        t
+    }
+
+    /// What the window says under the table: the counts, and "3 rows out of order · Re-sort".
     pub fn summary(&self) -> Value {
         let c = self.counts();
         let stale = self.stale();
         let loaded = self.rows.len();
-        let mut text = if self.filter.is_empty() {
-            format!("{loaded} loaded results")
-        } else {
-            let mut t = format!("{} match among {loaded} loaded results", c.matching);
-            if c.unknown > 0 {
-                t.push_str(&format!(" · {} not known yet", c.unknown));
-            }
-            t
-        };
+        let mut text = self.counts_text(&c);
         if stale > 0 {
-            text.push_str(&format!(
-                " · {stale} {} out of order · Re-sort",
-                if stale == 1 { "row" } else { "rows" }
-            ));
+            text.push_str(&format!(" · {} · Re-sort", out_of_order(stale)));
         }
         json!({
             "loaded": loaded,
@@ -439,6 +530,21 @@ impl Table {
             "text": text,
         })
     }
+}
+
+/// "3 rows out of order".
+pub fn out_of_order(n: usize) -> String {
+    format!("{n} {} out of order", if n == 1 { "row" } else { "rows" })
+}
+
+/// The columns of a new table.
+pub fn default_columns() -> Vec<Column> {
+    FIELDS
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.shown)
+        .map(|(i, _)| Column { field: i, width: None })
+        .collect()
 }
 
 /// Two known values of the same field.
@@ -473,9 +579,12 @@ fn longest_increasing(v: &[u32]) -> usize {
     tails.len()
 }
 
-/// `[{"field": "views", "width": 80}, "title", ...]`.
+/// `[{"field": "views", "width": 80}, "title", ...]`; an empty list is the default columns.
 pub fn parse_columns(v: &Value) -> Result<Vec<Column>, String> {
     let a = v.as_array().ok_or("columns must be a list")?;
+    if a.is_empty() {
+        return Ok(default_columns());
+    }
     let mut out = Vec::new();
     for c in a {
         let (name, width) = match c {
@@ -610,6 +719,68 @@ mod tests {
         assert_eq!(t.stale(), 1);
         assert!(t.set_filter("views>").is_err());
         assert_eq!(t.filter_text(), "views>=5", "a bad filter changes nothing");
+    }
+
+    #[test]
+    fn header_clicks_cycle_and_a_modifier_adds_keys() {
+        let mut t = table();
+        let (views, title) = (rows::field("views").unwrap(), rows::field("title").unwrap());
+        let keys = |t: &Table| t.sort().iter().map(|k| (FIELDS[k.field].name, k.descending)).collect::<Vec<_>>();
+        t.click_sort(views, false);
+        assert_eq!(keys(&t), [("views", true)], "most viewed first");
+        t.click_sort(views, false);
+        assert_eq!(keys(&t), [("views", false)]);
+        t.click_sort(views, false);
+        assert!(keys(&t).is_empty(), "back to YouTube's order");
+        t.click_sort(views, false);
+        t.click_sort(title, true);
+        assert_eq!(keys(&t), [("views", true), ("title", false)]);
+        t.click_sort(views, true);
+        assert_eq!(keys(&t), [("views", false), ("title", false)], "a key keeps its place");
+        t.click_sort(views, true);
+        assert_eq!(keys(&t), [("title", false)]);
+        t.click_sort(views, true);
+        t.click_sort(title, false);
+        assert_eq!(keys(&t), [("title", false)], "a plain click starts over");
+    }
+
+    #[test]
+    fn a_search_gets_its_sort_and_filter_back_after_another_list() {
+        let mut t = table();
+        t.set_filter("views>=5").unwrap();
+        t.set_sort(parse_sort(&json!(["-views"])).unwrap());
+        t.replace(ListKind::Feed, vec![row("x", "x", None), row("y", "y", Some(9))]);
+        assert_eq!(ids(&t), ["x", "y"], "the feed is shown whole, in its own order");
+        t.replace(ListKind::History, vec![row("h", "h", None)]);
+        t.replace(
+            ListKind::Search("r".into()),
+            vec![row("a", "a", Some(6)), row("b", "b", Some(7)), row("c", "c", Some(1))],
+        );
+        assert_eq!(ids(&t), ["b", "a"]);
+        assert_eq!(t.filter_text(), "views>=5");
+    }
+
+    #[test]
+    fn an_update_names_the_cells_that_changed() {
+        let mut t = table();
+        t.set_columns(parse_columns(&json!(["title", "views", "likes"])).unwrap());
+        let bit = |n: &str| 1u64 << rows::field(n).unwrap();
+        let (i, mask) = t
+            .update_cells("c", |r| {
+                r.details = Some(Box::new(Details {
+                    title: "Apple".into(),
+                    likes: Some(3),
+                    ..Default::default()
+                }))
+            })
+            .unwrap();
+        assert_eq!((i, mask), (2, bit("likes")), "same title and views: only the likes cell");
+        let (_, mask) = t.update_cells("a", |r| r.unavailable = Source::Details.bit()).unwrap();
+        assert_eq!(mask, bit("likes"), "loading turned into not available");
+        assert!(t.update_cells("zz", |_| {}).is_none());
+        t.select(&["d", "zz", "a"]);
+        assert_eq!(t.selected(), ["a", "d"], "in the shown order");
+        assert_eq!(parse_columns(&json!([])).unwrap(), default_columns());
     }
 
     #[test]

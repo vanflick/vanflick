@@ -14,10 +14,11 @@
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::feeds::{self, FeedVideo};
 use crate::options::Prefs;
-use crate::rows::{FIELDS, Row};
+use crate::rows::{FIELDS, Row, Source};
 use crate::settings::Settings;
 use crate::table::{ListKind, MAX_ROWS, Table};
-use crate::{brand, ffi, link, locate, player, rpc, ytsearch};
+use crate::tableview::table;
+use crate::{brand, ffi, link, locate, player, rpc, tableview, ytsearch};
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -52,10 +53,8 @@ struct Ctl {
     /// Set to stop a running extractor job (history, Watch Later, the extractor's search) when a video starts playing:
     /// the extractor never runs during playback. Search pages through curl are not stopped.
     search_cancel: Option<Arc<AtomicBool>>,
-    /// The rows listed in the window (table.rs), found by video id; its generation counts the lists put in the window,
-    /// so a page that loads after its list was replaced is dropped.
-    table: Table,
-    /// Fetching the table's details (enrich.rs).
+    /// Fetching the table's details (enrich.rs). The table itself has a lock of its own (tableview.rs), taken after
+    /// this one and never the other way round.
     fetcher: Fetcher,
     /// The search listed in the window, when the list is a search.
     window_search: Option<WindowSearch>,
@@ -135,7 +134,7 @@ fn remember_locked(c: &mut Ctl) {
     let Ok(r) = serde_json::from_value::<crate::extractor::Resolved>(v["resolved"].clone()) else {
         return;
     };
-    seed_from_play(c, &r);
+    seed_from_play(&r);
     let expires = r.expires_at().unwrap_or(now_unix() + 3600);
     if expires > now_unix() + 600 {
         c.resolved_cache.retain(|(k, _, e)| *k != key && *e > now_unix() + 600);
@@ -405,6 +404,23 @@ fn menu_command(cmd: &str) {
         "menu:close" => MENU_OPEN.store(false, Relaxed),
         _ if cmd.starts_with("pick:") => pick(&cmd[5..]),
         "cache:clear" => from_window("cache", &json!({"action": "clear"})),
+        "more:20" => load_more(&json!({"more": true, "limit": 20})),
+        "more:100" => load_more(&json!({"more": true, "limit": 100})),
+        "details:start" => from_window("enrich", &json!({"action": "start"})),
+        // The button beside the filter bar: the search field's words, with the limits YouTube understands.
+        "limits" => match ffi::library_query() {
+            Some(q) => from_window("search", &json!({"query": q, "youtube_filter": true, "show": true})),
+            None => ffi::library_info("Type what to search for in the search field first"),
+        },
+        _ if cmd.starts_with("view:") => {
+            let Some((action, name)) = cmd[5..].split_once(':') else { return };
+            match handle("view", &json!({"action": action, "name": name})) {
+                Ok(_) if action == "save" => ffi::library_info(&format!("Saved the view \u{201c}{name}\u{201d}")),
+                Ok(_) if action == "delete" => ffi::library_info(&format!("Deleted the view \u{201c}{name}\u{201d}")),
+                Ok(_) => {}
+                Err((_, e)) => ffi::library_info(&e),
+            }
+        }
         _ => {
             let current = ctl().lock().unwrap().prefs.to_json();
             if let Some((method, params)) = parse_command(cmd, &current) {
@@ -574,7 +590,7 @@ fn clock(secs: f64) -> String {
     }
 }
 
-/// One row of the window's list: title, channel and length.
+/// One row of a plain list (the feed, history, Watch Later): title, channel and length.
 pub fn row_text(r: &Row) -> String {
     let mut t = r.title().to_string();
     if let Some(ch) = &r.channel {
@@ -588,14 +604,6 @@ pub fn row_text(r: &Row) -> String {
         t.push_str(&format!("  ·  {}", ago(p)));
     }
     t
-}
-
-/// The window's lines and video ids for the shown rows from position `from` on.
-fn window_rows(t: &Table, from: usize) -> Vec<(String, String)> {
-    (from..t.len())
-        .filter_map(|p| t.row_at(p))
-        .map(|r| (row_text(r), r.id.to_string()))
-        .collect()
 }
 
 /// A row from the extractor's lists (its search, history, Watch Later).
@@ -731,6 +739,14 @@ struct WindowSearch {
     pages: u32,
     /// The list's generation when this search filled it; a page that comes back after the list changed is dropped.
     generation: u64,
+    /// The next page is on its way (one at a time).
+    loading: bool,
+    /// Why the last page did not come. Scrolling asks no more by itself then; the Load buttons still do.
+    load_error: Option<String>,
+    /// The list is full (MAX_ROWS) and YouTube has more.
+    capped: bool,
+    /// What the search button beside the filter sent to YouTube, and what it kept here.
+    limits: Option<String>,
 }
 
 /// Search YouTube: its search API through curl, one request per page of about 20 videos (ytsearch.rs), the extractor
@@ -754,20 +770,20 @@ fn search(params: &Value) -> Result<Value, String> {
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
     // The search button beside the filter: YouTube gets the limits of the table's filter and sort it understands.
     let limits = if params.get("youtube_filter").and_then(Value::as_bool) == Some(true) {
-        let c = ctl().lock().unwrap();
-        let f = crate::filter::parse(c.table.filter_text()).map_err(|e| format!("filter: {e}"))?;
-        let sort = c.table.sort().first().map(|k| (k.field, k.descending));
-        Some(crate::filter::youtube_limits(&f, sort, crate::rows::now_unix()))
+        let t = table();
+        let f = crate::filter::parse(t.filter_text()).map_err(|e| format!("filter: {e}"))?;
+        let sort: Vec<(usize, bool)> = t.sort().iter().map(|k| (k.field, k.descending)).collect();
+        Some(crate::filter::youtube_limits(&f, &sort, crate::rows::now_unix()))
     } else {
         None
     };
     let (start, continues, known_query) = {
-        let c = ctl().lock().unwrap();
+        let mut c = ctl().lock().unwrap();
         let window_next = c
             .window_search
             .as_ref()
             .and_then(|w| w.next.clone().map(|n| (n, w.query.clone(), w.generation)));
-        if more {
+        let found = if more {
             let (n, q, g) = window_next.ok_or("nothing more to load: the window lists no search with another page")?;
             (n, Some(g), Some(q))
         } else if let Some(cur) = cursor {
@@ -792,7 +808,17 @@ fn search(params: &Value) -> Result<Value, String> {
                 None,
                 Some(q),
             )
+        };
+        if found.1.is_some()
+            && let Some(w) = c.window_search.as_mut()
+        {
+            if std::mem::replace(&mut w.loading, true) {
+                return Err("the next page is already loading".into());
+            }
+            w.load_error = None;
+            push_status(&c);
         }
+        found
     };
     // Search pages are small requests through curl, so they run during playback too: one at a time, at background
     // priority while a video plays (ytsearch.rs). Only the extractor's search waits until no video plays.
@@ -809,7 +835,7 @@ fn search(params: &Value) -> Result<Value, String> {
     let (visitor, known) = {
         let c = ctl().lock().unwrap();
         let known: std::collections::HashSet<Box<str>> = if continues.is_some() {
-            c.table.ids().map(Into::into).collect()
+            table().ids().map(Into::into).collect()
         } else {
             Default::default()
         };
@@ -829,7 +855,12 @@ fn search(params: &Value) -> Result<Value, String> {
             let e = e.to_string();
             log(&format!("search failed: {e}"));
             if continues.is_some() {
-                ffi::library_footer(Some(&format!("Could not load more: {e}")), false);
+                let mut c = ctl().lock().unwrap();
+                if let Some(w) = c.window_search.as_mut().filter(|w| Some(w.generation) == continues) {
+                    w.loading = false;
+                    w.load_error = Some(e.clone());
+                }
+                push_status(&c);
             } else if show {
                 ffi::window_message(&format!("The search failed: {e}"));
             }
@@ -841,20 +872,21 @@ fn search(params: &Value) -> Result<Value, String> {
         c.visitor = visitor;
     }
     let mut next = next;
-    let appended = continues.is_some_and(|g| g == c.table.generation && c.window_search.is_some());
+    let appended = continues.is_some_and(|g| g == table().generation && c.window_search.is_some());
     if appended {
         let capped;
-        (results, next, capped) = take_new(&c.table, results, next);
-        let shown_before = c.table.len();
-        c.table.append(results.clone());
-        let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
-        seed_from_cache(&mut c, &ids);
+        (results, next, capped) = take_new(&table(), results, next);
+        let mut rows = results.clone();
+        seed_from_cache(&mut c, &mut rows);
+        table().append(rows);
         kick_fetcher(&mut c);
         let w = c.window_search.as_mut().expect("checked");
         w.next = next.clone();
         w.pages += 1;
-        ffi::library_append(&window_rows(&c.table, shown_before));
-        set_footer(&c, next.is_some(), capped);
+        w.loading = false;
+        w.capped = capped;
+        ffi::library_sync(None);
+        push_status(&c);
     } else if continues.is_some() {
         // The list changed while this page loaded (another search, a feed): the page is not wanted any more.
         return Err("the window's list changed while the page loaded".into());
@@ -866,13 +898,15 @@ fn search(params: &Value) -> Result<Value, String> {
             query: q.clone(),
             next: next.clone(),
             pages: 1,
-            generation: c.table.generation,
+            generation: table().generation,
+            loading: false,
+            load_error: None,
+            capped: false,
+            limits: limits.as_ref().map(|l| l.text()),
         });
-        ffi::library_set(Some(&q), &window_rows(&c.table, 0));
+        ffi::library_sync(Some(&q));
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
-        if !results.is_empty() {
-            set_footer(&c, next.is_some(), false);
-        }
+        push_status(&c);
     }
     let page = match (appended, &start.at) {
         (true, _) => c.window_search.as_ref().map(|w| w.pages),
@@ -884,33 +918,12 @@ fn search(params: &Value) -> Result<Value, String> {
         "results": rows_json(&results),
         "next": next.map(|n| n.encode()),
         "page": page,
-        "listed": c.table.loaded(),
+        "listed": table().loaded(),
         "requests": requests,
         "search_ms": ms,
         "source": "youtube",
-        "youtube_filter": limits.map(|l| json!({"params": l.params, "sent": l.sent, "local_only": l.local})),
+        "youtube_filter": limits.map(|l| json!({"params": l.params, "sent": l.sent, "local_only": l.local, "text": l.text()})),
     }))
-}
-
-/// The row under the list: a page can still be loaded (nothing shown until the end is near), the end, or the cap.
-/// Scrolling loads more only in YouTube's order: while the list is sorted or filtered, new rows would land out of
-/// order at its end, so the row says so instead (the table view's "Load 20 more" buttons do it on purpose).
-fn set_footer(c: &Ctl, more: bool, capped: bool) {
-    let sorted = !c.table.sort().is_empty() || !c.table.filter_text().is_empty();
-    if let Some(why) = c.fetcher.stopped.as_ref().and_then(|s| s["reason"].as_str()) {
-        let t = format!("Details stopped: {why}. `{} enrich start` tries again.", brand::COMMAND);
-        ffi::library_footer(Some(&t), more && !sorted && !capped);
-    } else if capped {
-        let t = format!("The first {MAX_ROWS} videos are listed; a narrower search finds others");
-        ffi::library_footer(Some(&t), false);
-    } else if more && sorted {
-        let t = c.table.summary()["text"].as_str().unwrap_or_default().to_string();
-        ffi::library_footer(Some(&format!("{t} · sorted or filtered: more results load on request")), false);
-    } else if more {
-        ffi::library_footer(None, true);
-    } else {
-        ffi::library_footer(Some("End of results"), false);
-    }
 }
 
 /// What a page adds to the window's list: the videos it does not hold yet, up to MAX_ROWS. A full list, or a page with
@@ -1018,17 +1031,22 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
             query: query.to_string(),
             next: None,
             pages: 1,
-            generation: c.table.generation,
+            generation: table().generation,
+            loading: false,
+            load_error: None,
+            capped: false,
+            limits: None,
         });
-        ffi::library_set(Some(query), &window_rows(&c.table, 0));
+        ffi::library_sync(Some(query));
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
+        push_status(&c);
     }
     Ok(json!({
         "query": query,
         "results": rows_json(&rows),
         "next": null,
         "page": 1,
-        "listed": c.table.loaded(),
+        "listed": table().loaded(),
         "requests": null,
         "search_ms": run.ms,
         "source": "extractor",
@@ -1038,11 +1056,10 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
 }
 
 /// A new list in the window (a search, the feed, an account list): its rows, a new generation, no search to continue.
-fn replace_list(c: &mut Ctl, kind: ListKind, rows: Vec<Row>) {
-    let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
-    c.table.replace(kind, rows);
+fn replace_list(c: &mut Ctl, kind: ListKind, mut rows: Vec<Row>) {
+    seed_from_cache(c, &mut rows);
+    table().replace(kind, rows);
     c.window_search = None;
-    seed_from_cache(c, &ids);
     kick_fetcher(c);
 }
 
@@ -1090,7 +1107,8 @@ fn feed(params: &Value) -> Result<Value, String> {
         // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
         // click on a row always plays that row's video.
         replace_list(&mut c, ListKind::Feed, videos.iter().map(row_of_feed).collect());
-        ffi::library_set(Some(""), &window_rows(&c.table, 0));
+        ffi::library_sync(Some(""));
+        push_status(&c);
         let msg = if v["channels"].as_array().is_none_or(|a| a.is_empty()) {
             format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND)
         } else if videos.is_empty() {
@@ -1165,7 +1183,8 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             ListKind::WatchLater
         };
         replace_list(&mut c, kind, rows.clone()); // with the rows only, as in feed
-        ffi::library_set(Some(""), &window_rows(&c.table, 0));
+        ffi::library_sync(Some(""));
+        push_status(&c);
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
     }
     Ok(json!({"list": method, "results": rows_json(&rows), "extractor_ms": run.ms}))
@@ -1179,9 +1198,18 @@ fn from_window(method: &str, params: &Value) {
     }
 }
 
+/// The next page for the window. It says "Loading more…" from the click on, so it hears back even when nothing was
+/// asked (a page already on its way, or no list to continue).
+fn load_more(params: &Value) {
+    if let Err((_, e)) = handle("search", params) {
+        log(&format!("search from the window: {e}"));
+        push_status(&ctl().lock().unwrap());
+    }
+}
+
 /// Play a video of the window's list, named by its id (never by its row: the list may have changed since it was shown).
 fn pick(id: &str) {
-    let url = ctl().lock().unwrap().table.row(id).map(Row::url);
+    let url = table().row(id).map(Row::url);
     match url {
         Some(url) => from_window("play", &json!({"url": url})),
         None => log(&format!("pick: {id} is no longer listed")),
@@ -1190,16 +1218,104 @@ fn pick(id: &str) {
 
 /// Show the table's rows in the window's list again (after its sort or filter changed), keeping the search field.
 fn show_table(c: &Ctl) {
-    if c.table.kind.is_none() {
-        return;
-    }
-    ffi::library_set(None, &window_rows(&c.table, 0));
-    refresh_footer(c);
+    ffi::library_sync(None);
+    push_status(c);
 }
 
-/// How the table is set up: the list, columns, sort, filter, what is fetched only while used, the summary and every
-/// field.
-fn table_state(t: &Table) -> Value {
+/// The window changed the table by itself (a sort, the filter, the columns): fetch what is used now, and say how it
+/// stands. On a thread of its own, since the controller's lock can be held for seconds (a video starting) and the
+/// window never waits for it; one such thread at a time, for the newest state.
+pub fn table_changed() {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut c = ctl().lock().unwrap();
+        WAITING.store(false, Relaxed);
+        kick_fetcher(&mut c);
+        push_status(&c);
+    });
+}
+
+/// What the window says under and beside the table, sent when something changed (no timer): the counts, the rows out
+/// of order, the fetcher's progress or why it stopped, paging, and which buttons apply.
+fn window_status(c: &Ctl, t: &Table) -> Value {
+    let stale = t.stale();
+    let w = c.window_search.as_ref().filter(|w| w.generation == t.generation);
+    let more = w.is_some_and(|w| w.next.is_some());
+    let paging = match w {
+        Some(w) if w.loading => "Loading more…".to_string(),
+        Some(w) if w.load_error.is_some() => format!("Could not load more: {}", w.load_error.as_deref().unwrap_or_default()),
+        Some(w) if w.capped => format!("The first {MAX_ROWS} videos are listed; a narrower search finds others"),
+        Some(w) if w.next.is_none() && t.loaded() > 0 => "End of results".to_string(),
+        _ => String::new(),
+    };
+    let stopped = c.fetcher.stopped.as_ref().and_then(|s| s["reason"].as_str());
+    let details = match stopped {
+        Some(why) => format!("Details stopped: {why}"),
+        None if c.fetcher.paused => "Details paused".into(),
+        None if c.fetcher.cancel.is_some() => {
+            let used = crate::enrich::Wants::of(&t.used_fields());
+            let left: usize = crate::enrich::pending(t, used, &c.fetcher.tried, &c.fetcher.channels, crate::rows::now_unix())
+                .iter()
+                .sum();
+            let minutes = (left as f64 / crate::enrich::PER_HOUR * 60.0).round();
+            match left {
+                0 => String::new(),
+                _ if minutes >= 2.0 => format!("Fetching details: {left} to go, about {minutes:.0} min"),
+                _ => format!("Fetching details: {left} to go"),
+            }
+        }
+        None => String::new(),
+    };
+    json!({
+        "summary": if t.is_search() || t.arranged() { t.counts_text(&t.counts()) } else { String::new() },
+        "out_of_order": stale,
+        "details": details,
+        "details_stopped": stopped.is_some() || c.fetcher.paused,
+        "paging": paging,
+        "more": more,
+        "loading": w.is_some_and(|w| w.loading),
+        // Scrolling to the end loads the next page: only in YouTube's order, and not after a page that failed.
+        "loads_by_scrolling": more && !t.arranged() && w.is_some_and(|w| w.load_error.is_none()),
+        "youtube_limits": w.and_then(|w| w.limits.clone()),
+    })
+}
+
+fn push_status(c: &Ctl) {
+    if !ffi::library_enabled() {
+        return;
+    }
+    let t = table();
+    if t.kind.is_some() {
+        let s = window_status(c, &t).to_string();
+        drop(t);
+        ffi::library_status(&s);
+    }
+}
+
+/// Change one row, and redraw the cells that changed.
+fn update_row(id: &str, f: impl FnOnce(&mut Row)) {
+    let mut t = table();
+    let changed = t.update_cells(id, f);
+    let generation = t.generation;
+    drop(t);
+    if let Some((row, cells)) = changed.filter(|c| c.1 != 0) {
+        ffi::library_cells(generation, row, cells);
+    }
+}
+
+/// Whether missing details are on their way: empty cells look different when they are not.
+fn set_fetching(on: bool) {
+    table().fetching = on;
+    ffi::library_sync(None);
+}
+
+/// How the table is set up: the list, columns, sort, filter, selection, what is fetched only while used, the summary,
+/// what the window says under it, and every field.
+fn table_state(c: &Ctl) -> Value {
+    let t = table();
     let mut v = t.view_json();
     v["columns"] = json!(
         t.columns()
@@ -1216,12 +1332,14 @@ fn table_state(t: &Table) -> Value {
     );
     v["list"] = t.kind.as_ref().map_or(Value::Null, ListKind::to_json);
     v["on_demand"] = json!(t.on_demand_sources().iter().map(|s| s.name()).collect::<Vec<_>>());
+    v["selected"] = json!(t.selected());
     v["summary"] = t.summary();
+    v["window"] = window_status(c, &t);
     v["fields"] = crate::rows::fields_json();
     v
 }
 
-/// The `table` method: set any of sort, filter, columns and visible, or resort; all checked before anything changes.
+/// The `table` method: set any of sort, filter, columns, visible and select, or resort; all checked before anything changes.
 fn table_method(params: &Value) -> Result<Value, String> {
     let sort = params.get("sort").map(crate::table::parse_sort).transpose()?;
     let columns = params.get("columns").map(crate::table::parse_columns).transpose()?;
@@ -1237,28 +1355,42 @@ fn table_method(params: &Value) -> Result<Value, String> {
         None => None,
     };
     let resort = params.get("resort").and_then(Value::as_bool).unwrap_or(false);
+    let select: Option<Vec<&str>> = match params.get("select") {
+        Some(v) => Some(
+            v.as_array()
+                .and_then(|a| a.iter().map(Value::as_str).collect())
+                .ok_or("select is a list of video ids")?,
+        ),
+        None => None,
+    };
     let mut c = ctl().lock().unwrap();
-    let reorder = sort.is_some() || filter.is_some() || resort;
-    if let Some(cols) = columns {
-        c.table.set_columns(cols);
-    }
-    if let Some(s) = sort {
-        c.table.set_sort(s);
-    }
-    if let Some(f) = filter {
-        c.table.set_filter(f).map_err(|e| format!("filter: {e}"))?;
-    }
-    if resort {
-        c.table.resort();
-    }
-    if let Some((a, z)) = visible {
-        c.table.set_visible(a, z);
-    }
-    if reorder {
-        show_table(&c);
+    let changes = columns.is_some() || sort.is_some() || filter.is_some() || select.is_some() || resort;
+    {
+        let mut t = table();
+        if let Some(cols) = columns {
+            t.set_columns(cols);
+        }
+        if let Some(s) = sort {
+            t.set_sort(s);
+        }
+        if let Some(f) = filter {
+            t.set_filter(f).map_err(|e| format!("filter: {e}"))?;
+        }
+        if resort {
+            t.resort();
+        }
+        if let Some((a, z)) = visible {
+            t.set_visible(a, z);
+        }
+        if let Some(ids) = select {
+            t.select(&ids);
+        }
     }
     kick_fetcher(&mut c); // a column, the filter or the sort may use fields fetched only while used
-    Ok(table_state(&c.table))
+    if changes {
+        show_table(&c);
+    }
+    Ok(table_state(&c))
 }
 
 /// The `rows` method: shown rows from `offset`, as JSON values or cell texts.
@@ -1266,14 +1398,14 @@ fn rows_method(params: &Value) -> Result<Value, String> {
     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, MAX_ROWS as u64) as usize;
     let cells = params.get("cells").and_then(Value::as_bool).unwrap_or(false);
-    let c = ctl().lock().unwrap();
+    let t = table();
     let fields: Vec<usize> = match params.get("fields").and_then(Value::as_array) {
         Some(a) => a
             .iter()
             .map(|n| n.as_str().and_then(crate::rows::field).ok_or_else(|| format!("unknown field {n}")))
             .collect::<Result<_, _>>()?,
         None => {
-            let mut f: Vec<usize> = c.table.columns().iter().map(|c| c.field).collect();
+            let mut f: Vec<usize> = t.columns().iter().map(|c| c.field).collect();
             for n in ["id", "url"] {
                 let i = crate::rows::field(n).expect("a field");
                 if !f.contains(&i) {
@@ -1284,8 +1416,8 @@ fn rows_method(params: &Value) -> Result<Value, String> {
         }
     };
     let now = crate::rows::now_unix();
-    let rows: Vec<Value> = (offset..c.table.len().min(offset + limit))
-        .filter_map(|p| c.table.row_at(p))
+    let shown = || (offset..t.len().min(offset + limit)).filter_map(|p| t.row_at(p));
+    let rows: Vec<Value> = shown()
         .map(|r| {
             if cells {
                 json!(
@@ -1299,30 +1431,38 @@ fn rows_method(params: &Value) -> Result<Value, String> {
             }
         })
         .collect();
-    Ok(json!({
+    let mut v = json!({
         "rows": rows,
         "offset": offset,
         "fields": fields.iter().map(|&f| FIELDS[f].name).collect::<Vec<_>>(),
-        "summary": c.table.summary(),
-    }))
+        "summary": t.summary(),
+    });
+    if cells {
+        let states = |r: &Row| fields.iter().map(|&f| r.cell_state(f, now, t.fetching).name()).collect::<Vec<_>>();
+        v["states"] = json!(shown().map(states).collect::<Vec<_>>());
+    }
+    Ok(v)
 }
 
 /// The `copy` method: rows as tab-separated text for a spreadsheet.
 fn copy_method(params: &Value) -> Result<Value, String> {
-    let c = ctl().lock().unwrap();
-    let ids: Vec<String> = if params.get("all").and_then(Value::as_bool) == Some(true) {
-        c.table.shown().map(|r| r.id.to_string()).collect()
+    let t = table();
+    let on = |k: &str| params.get(k).and_then(Value::as_bool) == Some(true);
+    let ids: Vec<String> = if on("all") {
+        t.shown().map(|r| r.id.to_string()).collect()
+    } else if on("selected") {
+        t.selected().into_iter().map(str::to_string).collect()
     } else {
         params
             .get("ids")
             .and_then(Value::as_array)
-            .ok_or("copy needs ids or all")?
+            .ok_or("copy needs ids, selected or all")?
             .iter()
             .map(|v| v.as_str().map(str::to_string).ok_or("ids are video ids"))
             .collect::<Result<_, _>>()?
     };
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let text = c.table.copy(&refs);
+    let text = t.copy(&refs);
     Ok(json!({"rows": text.lines().count().saturating_sub(1), "text": text}))
 }
 
@@ -1342,6 +1482,8 @@ struct Fetcher {
     budget: crate::enrich::Budget,
     /// Videos and sources tried this session that brought nothing (not available, failed): not asked again.
     tried: std::collections::HashSet<(Box<str>, crate::rows::Source)>,
+    /// Those of `tried` that YouTube answered with nothing (the others failed), for the cells of a later list.
+    gone: std::collections::HashSet<(Box<str>, crate::rows::Source)>,
     /// Channels' subscribers, so other videos of a channel need no request for them (also kept in the cache).
     channels: std::collections::HashMap<Box<str>, u64>,
     current: Option<(String, crate::rows::Source)>,
@@ -1360,7 +1502,7 @@ const FAILURES_TO_STOP: u32 = 3;
 
 /// What yt-dlp's answer for a played video already says goes into the table's cache, and into its row when listed:
 /// the details, exact comment and subscriber counts, captions and the formats. No request of its own.
-fn seed_from_play(c: &mut Ctl, r: &crate::extractor::Resolved) {
+fn seed_from_play(r: &crate::extractor::Resolved) {
     use crate::rows::{Details, Social, Streams};
     let Some(m) = &r.meta else { return };
     if r.id.is_empty() {
@@ -1424,7 +1566,7 @@ fn seed_from_play(c: &mut Ctl, r: &crate::extractor::Resolved) {
         Err(e) => log(&e),
     }
     let has_formats = !r.formats.is_empty();
-    c.table.update(&r.id, |row| {
+    update_row(&r.id, |row| {
         // Keep the short flag a search or the details gave (yt-dlp does not say).
         let short = row.details.as_ref().is_some_and(|x| x.short);
         row.details = Some(Box::new(Details { short, ..d }));
@@ -1435,64 +1577,55 @@ fn seed_from_play(c: &mut Ctl, r: &crate::extractor::Resolved) {
     });
 }
 
-/// Fill rows from the cache (no request): what was fetched in the last 30 days, and channels' subscribers.
-fn seed_from_cache(c: &mut Ctl, ids: &[String]) {
-    if ids.is_empty() {
+/// Fill rows from the cache (no request): what was fetched in the last 30 days, and channels' subscribers. Before they
+/// are listed, so the sort and the filter place them by what the cache knows.
+fn seed_from_cache(c: &mut Ctl, rows: &mut [Row]) {
+    if rows.is_empty() {
         return;
     }
-    let cache = match crate::cache::Cache::open(&crate::cache::path()) {
-        Ok(x) => x,
-        Err(e) => {
-            log(&e);
-            return;
-        }
-    };
+    let cache = crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
     let now = crate::rows::now_unix();
-    let mut n = 0;
-    for id in ids {
-        let Ok(e) = cache.get(id, now) else { continue };
-        let chan = c.table.row(id).and_then(|r| r.channel_id.clone());
-        if let Some(ch) = &chan
+    for r in rows {
+        let e = cache.as_ref().and_then(|k| k.get(&r.id, now).ok()).unwrap_or_default();
+        if let Some(ch) = &r.channel_id
+            && let Some(cache) = &cache
             && !c.fetcher.channels.contains_key(ch)
             && let Ok(Some(s)) = cache.channel(ch, now)
         {
             c.fetcher.channels.insert(ch.clone(), s);
         }
-        let subs = chan.as_ref().and_then(|ch| c.fetcher.channels.get(ch).copied());
-        let cached = e.details.is_some() || e.social.is_some() || e.streams.is_some();
-        if !cached && subs.is_none() {
-            continue;
+        for source in [Source::Details, Source::Social, Source::Streams] {
+            let key = (r.id.clone(), source);
+            if c.fetcher.gone.contains(&key) {
+                r.unavailable |= source.bit();
+            } else if c.fetcher.tried.contains(&key) {
+                r.failed |= source.bit();
+            }
         }
+        let subs = r.channel_id.as_ref().and_then(|ch| c.fetcher.channels.get(ch).copied());
         // Counted only when the cache had the video itself; a channel's known subscribers alone do not count.
-        n += u64::from(cached);
-        c.table.update(id, |r| {
-            if let Some(d) = e.details {
-                r.details = Some(Box::new(d));
-            }
-            if let Some(s) = e.social {
-                r.social = Some(Box::new(s));
-            }
-            if let Some(s) = e.streams {
-                r.streams = Some(Box::new(s));
-            }
-            if let Some(s) = subs {
-                r.social.get_or_insert_with(Default::default).subscribers.get_or_insert(s);
-            }
-        });
+        c.fetcher.from_cache += u64::from(e.details.is_some() || e.social.is_some() || e.streams.is_some());
+        r.details = e.details.map(Box::new).or(r.details.take());
+        r.social = e.social.map(Box::new).or(r.social.take());
+        r.streams = e.streams.map(Box::new).or(r.streams.take());
+        if let Some(s) = subs {
+            r.social.get_or_insert_with(Default::default).subscribers.get_or_insert(s);
+        }
     }
-    c.fetcher.from_cache += n;
 }
 
 /// Start the worker when there is something to fetch and nothing stopped it.
 fn kick_fetcher(c: &mut Ctl) {
     let f = &c.fetcher;
-    if f.cancel.is_some() || f.stopped.is_some() || f.paused || c.table.loaded() == 0 {
+    let t = table();
+    if f.cancel.is_some() || f.stopped.is_some() || f.paused || t.loaded() == 0 {
         return;
     }
-    let w = crate::enrich::Wants::of(&c.table.used_fields());
-    if crate::enrich::next_job(&c.table, w, &f.tried, &f.channels, crate::rows::now_unix()).is_none() {
+    let w = crate::enrich::Wants::of(&t.used_fields());
+    if crate::enrich::next_job(&t, w, &f.tried, &f.channels, crate::rows::now_unix()).is_none() {
         return;
     }
+    drop(t);
     let cancel = Arc::new(AtomicBool::new(false));
     c.fetcher.cancel = Some(cancel.clone());
     std::thread::spawn(move || fetch_worker(cancel));
@@ -1509,17 +1642,19 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
         let (id, source, visitor, background) = {
             let mut c = ctl().lock().unwrap();
             let now = crate::rows::now_unix();
-            let w = crate::enrich::Wants::of(&c.table.used_fields());
             let job = if cancel.load(Relaxed) {
                 None
             } else {
-                crate::enrich::next_job(&c.table, w, &c.fetcher.tried, &c.fetcher.channels, now)
+                let t = table();
+                let w = crate::enrich::Wants::of(&t.used_fields());
+                crate::enrich::next_job(&t, w, &c.fetcher.tried, &c.fetcher.channels, now)
             };
             let Some((id, source)) = job else {
                 // Only the current worker clears the state: one told to stop may end after a new one started.
                 if c.fetcher.cancel.as_ref().is_some_and(|x| Arc::ptr_eq(x, &cancel)) {
                     c.fetcher.cancel = None;
                     c.fetcher.current = None;
+                    push_status(&c);
                 }
                 return;
             };
@@ -1552,12 +1687,12 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
                 if let Some(k) = &cache {
                     let _ = k.put_details(&id, &d).inspect_err(|e| log(e));
                 }
-                c.table.update(&id, |r| r.details = Some(Box::new(d)));
+                update_row(&id, |r| r.details = Some(Box::new(d)));
                 c.fetcher.done[0] += 1;
                 c.fetcher.failures_in_a_row = 0;
             }
             Ok(Outcome::Social(s)) => {
-                let chan = c.table.row(&id).and_then(|r| r.channel_id.clone());
+                let chan = table().row(&id).and_then(|r| r.channel_id.clone());
                 if let Some(k) = &cache {
                     let _ = k.put_social(&id, &s).inspect_err(|e| log(e));
                     if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
@@ -1566,19 +1701,17 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
                 }
                 if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
                     c.fetcher.channels.insert(ch.clone(), n);
-                    let same: Vec<String> = c
-                        .table
+                    let same: Vec<String> = table()
                         .rows()
                         .iter()
                         .filter(|r| r.channel_id.as_ref() == Some(ch))
                         .map(|r| r.id.to_string())
                         .collect();
                     for other in same {
-                        c.table
-                            .update(&other, |r| r.social.get_or_insert_with(Default::default).subscribers = Some(n));
+                        update_row(&other, |r| r.social.get_or_insert_with(Default::default).subscribers = Some(n));
                     }
                 }
-                c.table.update(&id, |r| r.social = Some(Box::new(s)));
+                update_row(&id, |r| r.social = Some(Box::new(s)));
                 c.fetcher.done[1] += 1;
                 c.fetcher.failures_in_a_row = 0;
             }
@@ -1586,12 +1719,14 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
                 if let Some(k) = &cache {
                     let _ = k.put_streams(&id, &s).inspect_err(|e| log(e));
                 }
-                c.table.update(&id, |r| r.streams = Some(Box::new(s)));
+                update_row(&id, |r| r.streams = Some(Box::new(s)));
                 c.fetcher.done[2] += 1;
                 c.fetcher.failures_in_a_row = 0;
             }
             Ok(Outcome::Unavailable(why)) => {
-                c.fetcher.tried.insert(key);
+                c.fetcher.tried.insert(key.clone());
+                c.fetcher.gone.insert(key);
+                update_row(&id, |r| r.unavailable |= source.bit());
                 c.fetcher.unavailable += 1;
                 c.fetcher.last_error = Some(format!("{id}: {why}"));
             }
@@ -1602,6 +1737,7 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
             }
             Err(Error::Other(why)) => {
                 c.fetcher.tried.insert(key);
+                update_row(&id, |r| r.failed |= source.bit());
                 c.fetcher.failed += 1;
                 c.fetcher.failures_in_a_row += 1;
                 c.fetcher.last_error = Some(format!("{id}: {why}"));
@@ -1612,6 +1748,7 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
                 }
             }
         }
+        push_status(&c);
     }
 }
 
@@ -1623,25 +1760,15 @@ fn stop_fetcher(c: &mut Ctl, why: &str, source: crate::rows::Source, id: &str) {
         x.store(true, Relaxed);
     }
     c.fetcher.current = None;
-    refresh_footer(c);
-}
-
-/// The footer as it should be now (after the list, its sort or the fetcher changed).
-fn refresh_footer(c: &Ctl) {
-    if c.table.loaded() == 0 {
-        return;
-    }
-    let more = c
-        .window_search
-        .as_ref()
-        .is_some_and(|w| w.next.is_some() && w.generation == c.table.generation);
-    set_footer(c, more, c.table.is_full() && more);
+    set_fetching(false);
+    push_status(c);
 }
 
 /// The fetcher's progress, for `enrich` (the socket has no push: clients poll).
 fn fetcher_status(c: &mut Ctl) -> Value {
     let now = crate::rows::now_unix();
-    let w = crate::enrich::Wants::of(&c.table.used_fields());
+    let t = table();
+    let w = crate::enrich::Wants::of(&t.used_fields());
     let f = &mut c.fetcher;
     let state = if f.cancel.is_some() {
         "running"
@@ -1652,7 +1779,7 @@ fn fetcher_status(c: &mut Ctl) -> Value {
     } else {
         "idle"
     };
-    let p = crate::enrich::pending(&c.table, w, &f.tried, &f.channels, now);
+    let p = crate::enrich::pending(&t, w, &f.tried, &f.channels, now);
     let wait = f.budget.wait(Instant::now());
     json!({
         "state": state,
@@ -1678,9 +1805,12 @@ fn enrich_method(params: &Value) -> Result<Value, String> {
             c.fetcher.stopped = None;
             c.fetcher.paused = false;
             c.fetcher.tried.clear();
+            c.fetcher.gone.clear();
             c.fetcher.failures_in_a_row = 0;
+            table().clear_tried();
+            set_fetching(true);
             kick_fetcher(&mut c);
-            refresh_footer(&c);
+            push_status(&c);
         }
         "stop" => {
             c.fetcher.paused = true;
@@ -1688,6 +1818,8 @@ fn enrich_method(params: &Value) -> Result<Value, String> {
                 x.store(true, Relaxed);
             }
             c.fetcher.current = None;
+            set_fetching(false);
+            push_status(&c);
         }
         "status" => {}
         _ => return Err(format!("enrich takes start, stop or status, not {action}")),
@@ -1704,15 +1836,16 @@ fn view_method(params: &Value) -> Result<Value, String> {
     let data = crate::views::dir();
     match action {
         "save" => {
-            let path = crate::views::save(&data, need()?, &c.table.view_json())?;
-            Ok(json!({"saved": path, "view": c.table.view_json()}))
+            let view = table().view_json();
+            let path = crate::views::save(&data, need()?, &view)?;
+            Ok(json!({"saved": path, "view": view}))
         }
         "load" => {
             let v = crate::views::find(&data, &c.config_dir, need()?)?;
-            c.table.apply_view(&v)?;
-            show_table(&c);
+            table().apply_view(&v)?;
             kick_fetcher(&mut c);
-            Ok(table_state(&c.table))
+            show_table(&c);
+            Ok(table_state(&c))
         }
         "delete" => Ok(json!({"deleted": crate::views::delete(&data, need()?)?})),
         "list" => Ok(json!({"views": crate::views::list(&data, &c.config_dir)})),
@@ -1883,7 +2016,7 @@ fn clipboard_action() {
                     let dir = c.config_dir.clone();
                     // The hint is for an empty window: over a list (search results left from before) it covered the
                     // rows, so it is shown only when nothing is listed.
-                    let empty = c.table.loaded() == 0;
+                    let empty = table().loaded() == 0;
                     drop(c);
                     ffi::window_message(if empty { copy_hint() } else { String::new() }.as_str());
                     show_window();
@@ -1919,7 +2052,7 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             }
         }
         ffi::EV_MORE => {
-            from_window("search", &json!({"more": true}));
+            load_more(&json!({"more": true}));
         }
         ffi::EV_HISTORY => {
             from_window("history", &json!({"show": true}));
@@ -2014,6 +2147,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let (w, h) = (settings.window.width.max(160), settings.window.height.max(90));
     let extractor_settings = settings.extractor.clone();
     let prefs = Prefs::load(&crate::options::state_path(), Prefs::from_settings(&settings));
+    tableview::init(&config_dir);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
         error: None,
@@ -2024,7 +2158,6 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         loaded_key: None,
         settings,
         search_cancel: None,
-        table: Table::new(),
         fetcher: Fetcher::default(),
         window_search: None,
         visitor: None,
