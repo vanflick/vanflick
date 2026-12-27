@@ -3503,7 +3503,7 @@
       "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
     },
     {
-      "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns default|<field,field:width,...>] [--resort] [--visible <first>-<last>] [--select <id,...>]",
+      "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns default|<field,field:width,...>] [--resort] [--reset] [--visible <first>-<last>] [--select <id,...>]",
       "name": "table",
       "params": {
         "additionalProperties": false,
@@ -3536,6 +3536,10 @@
           "filter": {
             "description": "The filter line (filter.rs): space AND, | OR (binds before AND), ! NOT, \"phrases\", field:value, field>v, field:a..b, units by field (length:>20m, views>1m, published:7days), field:unknown, is:short, has:captions. A parse error says where, and changes nothing.",
             "type": "string"
+          },
+          "reset": {
+            "description": "Reset Table Layout: the default columns and widths, YouTube's order and no filter, before anything else given here is applied. Saved views stay.",
+            "type": "boolean"
           },
           "resort": {
             "description": "Work the shown order out again from the filter and the sort (the Re-sort button).",
@@ -3681,13 +3685,13 @@
             "type": "object"
           },
           "window": {
-            "description": "What the window says under and beside the table: summary, out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
+            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
             "type": "object"
           }
         },
         "type": "object"
       },
-      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. With no params it changes nothing."
+      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. The columns, the sort and the filter are remembered when the app quits. With no params it changes nothing."
     },
     {
       "cli": "rows [--offset <n>] [--limit <n>] [--fields <field,...>] [--cells]",

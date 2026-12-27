@@ -28,6 +28,8 @@ static NSTextField *small_label(void) {
   NSSearchField *filter;
   NSButton *views, *limits;               // beside the filter bar
   NSTextField *info;                      // under it: a filter error at its place, or what a search or a button said
+  NSTextField *kept;                      // above it: a filter from before hides rows, with a button that clears it
+  NSButton *clear;                        // (both made when first needed)
   NSTextField *footer;                    // under the table
   NSButton *resort, *more20, *more100, *again;  // each made when first needed (0.3 MB while hidden)
   NSMutableDictionary *status;            // app.rs `window_status`
@@ -111,6 +113,12 @@ static NSTextField *small_label(void) {
     limits.frame = NSMakeRect(x + fw + 6 + vw + 6, y, lw, 24);
     y += 24 + 6;
   }
+  if (!plain && kept && !kept.hidden) {
+    CGFloat bw = NSWidth([self fit:clear]), tw = MIN(ceil([kept.cell cellSize].width) + 4, w - 2 * x - bw - 8);
+    kept.frame = NSMakeRect(x, y, tw, 16);
+    clear.frame = NSMakeRect(x + tw + 8, y - 3, bw, 22);
+    y += 24;
+  }
   if (!info.hidden) {
     CGFloat at = error ? MIN(MAX(x, [self errorX]), MAX(x, w - 260)) : x;
     info.frame = NSMakeRect(at, y - 3, w - at - x, 16);
@@ -167,6 +175,20 @@ static NSTextField *small_label(void) {
   self.needsLayout = YES;
 }
 
+// Rows that a filter from before hides never look missing: said under the filter bar, with one click to show them.
+- (void)showKept {
+  NSString *t = status[@"filter_notice"];
+  BOOL on = !plain && [t isKindOfClass:NSString.class] && t.length;
+  if (on && !kept) {
+    kept = small_label();
+    kept.textColor = [NSColor colorWithRed:1 green:0.8 blue:0.35 alpha:1];
+    [self addSubview:kept];
+  }
+  if (on && ![kept.stringValue isEqualToString:t]) kept.stringValue = kept.toolTip = t;
+  kept.hidden = !on;
+  clear = [self button:clear show:on title:@"Clear Filter" action:@selector(clearFilter:) tip:@"Show every loaded result"];
+}
+
 // The filter's text from the wrong place on is red while it is wrong.
 - (void)markError {
   NSText *e = filter.currentEditor;
@@ -201,6 +223,7 @@ static NSTextField *small_label(void) {
   more20 = [self button:more20 show:offer title:@"Load 20 More" action:@selector(load20:) tip:@"New rows go at the end; Re-sort puts them in their place"];
   more100 = [self button:more100 show:offer title:@"Load up to 100 More" action:@selector(load100:) tip:@"Up to five more pages of YouTube's results"];
   more20.enabled = more100.enabled = !loading;
+  [self showKept];
   self.needsLayout = YES;
 }
 - (BOOL)loadsByScrolling { return [status[@"loads_by_scrolling"] boolValue] && !arranged; }
@@ -272,6 +295,15 @@ static NSTextField *small_label(void) {
   NSDictionary *a = [grid act:@{@"do" : @"filter", @"text" : t}];
   if (a[@"state"]) applied = a[@"state"][@"filter"];  // the bar has it already, spaces and all
   [self took:a];
+  [self toTop];
+}
+- (void)clearFilter:(id)sender {
+  filter.stringValue = @"";
+  [self filterTyped:filter];
+}
+- (void)resetLayout:(id)sender {
+  filter.stringValue = typed = applied = @"";  // also a text that does not parse
+  [self took:[grid act:@{@"do" : @"reset"}]];
   [self toTop];
 }
 // After a sort or a filter the answer is at the top of the list.
@@ -373,7 +405,7 @@ static NSTextField *small_label(void) {
   if (a == @selector(load20:) || a == @selector(load100:)) return !plain && [status[@"more"] boolValue] && !asked && ![status[@"loading"] boolValue];
   // The last column stays.
   if (a == @selector(toggleColumn:) && grid.table.numberOfColumns == 1 && [[grid columns][0][@"field"] isEqual:((NSMenuItem *)i).representedObject]) return NO;
-  if (a == @selector(focusFilter:) || a == @selector(searchWithLimits:) || a == @selector(saveView:) || a == @selector(loadView:) || a == @selector(toggleColumn:) || a == @selector(defaultColumns:)) return !plain;
+  if (a == @selector(focusFilter:) || a == @selector(searchWithLimits:) || a == @selector(saveView:) || a == @selector(loadView:) || a == @selector(toggleColumn:) || a == @selector(defaultColumns:) || a == @selector(resetLayout:)) return !plain;
   return YES;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i { return [self validateUserInterfaceItem:i]; }
@@ -502,6 +534,8 @@ void vf_library_enable(void) {
     [t addItem:NSMenuItem.separatorItem];
     [t addItemWithTitle:@"Columns" action:nil keyEquivalent:@""].submenu = [lib menuNamed:@"Columns"];
     [t addItemWithTitle:@"Views" action:nil keyEquivalent:@""].submenu = [lib menuNamed:@"Views"];
+    [t addItem:NSMenuItem.separatorItem];
+    add_item(t, t.numberOfItems, @"Reset Table Layout", @selector(resetLayout:), @"", 0);
     NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:t.title action:nil keyEquivalent:@""];
     i.submenu = t;
     [NSApp.mainMenu insertItem:i atIndex:2];  // after Edit

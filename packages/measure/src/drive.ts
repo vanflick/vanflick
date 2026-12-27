@@ -25,14 +25,15 @@ function library(scratch: string): string {
   return out;
 }
 
-export async function start(bin: string, fixtures: string) {
+/** `home`: the scratch folder of an app that `quit(true)` ended, to open it again with the same data and settings. */
+export async function start(bin: string, fixtures: string, home?: string) {
   const brand = readFileSync(join(import.meta.dir, "../../../brand.toml"), "utf8");
   const prefix = (/^config_dir\s*=\s*"([^"]+)"/m.exec(brand)?.[1] ?? "").toUpperCase().replaceAll("-", "_");
-  const scratch = mkdtempSync(join(tmpdir(), "drive-"));
+  const scratch = home ?? mkdtempSync(join(tmpdir(), "drive-"));
   isolateState(scratch);
   const sock = join(scratch, "c.sock");
   const cfg = join(scratch, "settings");
-  mkdirSync(cfg);
+  mkdirSync(cfg, { recursive: true });
   // Opening a row starts this instead of yt-dlp: it only writes down what it was asked for.
   const asked = join(scratch, "asked.txt");
   const fake = join(scratch, "extractor");
@@ -46,7 +47,7 @@ export async function start(bin: string, fixtures: string) {
     join(cfg, "settings.toml"),
     `[player]\nmute = true\n[extractor]\nupdate = "off"\ncommand = "${fake}"\n`,
   );
-  mkdirSync(join(cfg, "channels.d"));
+  mkdirSync(join(cfg, "channels.d"), { recursive: true });
   writeFileSync(join(cfg, "channels.d", "one.toml"), `title = "Some Channel"\nchannel_id = "UC${"f".repeat(22)}"\n`);
   const env = {
     ...process.env,
@@ -102,11 +103,27 @@ export async function start(bin: string, fixtures: string) {
       };
       link.write(`${cmd}\n`);
     });
-  const quit = async () => {
+  // Clicks and keys reach only a window with the keyboard. When something else on the desktop holds it (a dialog of
+  // macOS's, another app), "show" alone may not get it, so the window server is asked too. Without it every click would
+  // fail for no fault of the app's, so the test stops instead.
+  const front = async (): Promise<void> => {
+    for (let i = 0; i < 10; i++) {
+      await drive_("show");
+      if ((await drive_("views")).key) return;
+      const asn = Bun.spawnSync(["/usr/bin/lsappinfo", "find", `pid=${app.pid}`])
+        .stdout.toString()
+        .trim();
+      if (asn) Bun.spawnSync(["/usr/bin/lsappinfo", "setfront", asn.replace(/:$/, "")]);
+      await sleep(0.3);
+    }
+    app.kill();
+    throw new Error("the window does not get the keyboard: something else on this desktop holds it");
+  };
+  const quit = async (keep = false) => {
     link.end();
     await cli("quit");
     await app.exited;
-    rmSync(scratch, { recursive: true, force: true });
+    if (!keep) rmSync(scratch, { recursive: true, force: true });
   };
-  return { cli, raw, drive: drive_, quit, pid: app.pid, asked: () => readFileSync(asked, "utf8") };
+  return { cli, raw, drive: drive_, front, quit, scratch, pid: app.pid, asked: () => readFileSync(asked, "utf8") };
 }

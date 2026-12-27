@@ -141,7 +141,12 @@ extern "C" fn act_fn(json: *const c_char) -> *mut c_char {
     // SAFETY: a NUL-terminated string from grid.m, alive for the call.
     let text = unsafe { CStr::from_ptr(json) }.to_string_lossy();
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let (answer, changed) = act(&mut table(), &v);
+    let (answer, changed, revision) = {
+        let mut t = table();
+        let (answer, changed) = act(&mut t, &v);
+        (answer, changed, t.revision)
+    };
+    crate::layout::touch(revision);
     if changed {
         crate::app::table_changed();
     }
@@ -167,7 +172,8 @@ fn act(t: &mut Table, v: &Value) -> (Value, bool) {
     // After a sort or a filter the shown order is fresh: nothing is out of order, and the counts can be said at once.
     let arranged = |t: &Table| {
         (
-            json!({"state": state_json(t), "status": {"summary": t.counts_text(&t.counts()), "out_of_order": 0}}),
+            json!({"state": state_json(t), "status": {"summary": t.counts_text(&t.counts()), "out_of_order": 0,
+                "filter_notice": t.filter_notice()}}),
             true,
         )
     };
@@ -207,6 +213,10 @@ fn act(t: &mut Table, v: &Value) -> (Value, bool) {
         },
         "resort" => {
             t.resort();
+            arranged(t)
+        }
+        "reset" => {
+            t.reset();
             arranged(t)
         }
         // Columns as the user left them; a width that is the usual one is not kept.
@@ -355,6 +365,8 @@ mod tests {
             "Title\tViews\nTitle a\t5\nTitle c\t500\n"
         );
         assert_eq!(state_json(&t)["selected"], json!([0, 2]));
+        let (a, changed) = act(&mut t, &json!({"do": "reset"}));
+        assert!(changed && a["state"]["columns"].as_array().unwrap().len() == 7);
         assert!(act(&mut t, &json!({"do": "nonsense"})).0["message"].is_string());
     }
 

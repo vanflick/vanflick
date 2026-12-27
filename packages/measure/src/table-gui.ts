@@ -107,7 +107,7 @@ const keys = (t: Table) => t.sort.map((k) => (k.descending ? "-" : "") + k.field
 
 // ---- A search: the default columns, cells still loading, then filled by themselves
 await cli("search", "tokyo", "--show");
-await drive("show");
+await app.front();
 await until("20 rows", async () => (await views()).rows === 20);
 await shot("01-loading");
 let v = await views();
@@ -198,7 +198,7 @@ check(
   app.asked(),
 );
 await cli("stop");
-await drive("show");
+await app.front();
 
 // ---- Copy, selection, keyboard
 const utf8 = { ...process.env, LANG: "en_US.UTF-8" };
@@ -241,7 +241,7 @@ await until(
   10,
 );
 await cli("stop");
-await drive("show");
+await app.front();
 await cli("table", "--filter", "", "--select", before[0] ?? "");
 await sleep(0.2);
 check("selected from the command line", (await views()).selected === 1);
@@ -434,7 +434,7 @@ console.log(`     walking every cell: ${JSON.stringify(await drive("axwalk"))}`)
 await cli("table", "--sort", "-views");
 const kept = await ids();
 await drive("close");
-await drive("show");
+await app.front();
 check("the table is there again", same(await ids(), kept) && (await views()).rows === kept.length);
 await drive("resize 560 360");
 await shot("11-narrow");
@@ -458,7 +458,7 @@ check("in its own order", feed[0] === "f0000aaaaaa" && feed[11] === "f0011aaaaaa
 await row(3, "-", 2);
 await until("a row opens its own video", async () => app.asked().includes(feed[3] ?? "?"), 10);
 await cli("stop");
-await drive("show");
+await app.front();
 await cli("search", "tokyo", "--show");
 await until("a search again", async () => (await views()).columns.length === 7, 5);
 t = await table();
