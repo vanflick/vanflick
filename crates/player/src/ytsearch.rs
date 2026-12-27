@@ -68,8 +68,12 @@ pub fn valid_token(t: &str) -> bool {
     (16..=4096).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=%+/".contains(&b))
 }
 
-/// Fetch one page. `cancel` stops it early (a video started playing).
-pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>) -> Result<Page, Error> {
+/// One request to YouTube at a time from the app's small lookups (search pages), so a burst never stacks curl
+/// processes on a playing video.
+static LANE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Fetch one page. `cancel` stops it early. `background`: a video plays, so curl runs at background priority.
+pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>, background: bool) -> Result<Page, Error> {
     let other = Error::Other;
     if let Want::After(t) = want
         && !valid_token(t)
@@ -81,7 +85,11 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>) ->
     if let Some(page) = replay(want) {
         return page;
     }
+    let _lane = LANE.lock().unwrap_or_else(|e| e.into_inner());
     let mut cmd = Command::new("/usr/bin/curl");
+    if background {
+        crate::net::background(&mut cmd);
+    }
     let (route, proxy_args) = crate::net::curl_args(ENDPOINT);
     crate::net::other_program(&mut cmd)
         .args(&proxy_args)
@@ -128,7 +136,7 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>) ->
             Ok(None) if cancel.is_some_and(|c| c.load(Relaxed)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(other("cancelled: a video started playing".into()));
+                return Err(other("cancelled".into()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(other(e.to_string())),

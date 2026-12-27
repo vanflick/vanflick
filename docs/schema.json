@@ -678,7 +678,7 @@
         ],
         "type": "object"
       },
-      "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Refused while a video plays; pause or stop first."
+      "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason."
     },
     {
       "cli": "feed [--days <n>] [--limit <n>] [--show]",
@@ -862,7 +862,7 @@
         ],
         "type": "object"
       },
-      "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Refused while a video plays."
+      "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Runs yt-dlp, so it is refused while a video plays, with the reason (also shown in the window with show)."
     },
     {
       "cli": "watch-later [--limit <n>] [--show]",
@@ -948,7 +948,7 @@
         ],
         "type": "object"
       },
-      "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Refused while a video plays."
+      "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Runs yt-dlp, so it is refused while a video plays, with the reason (also shown in the window with show)."
     },
     {
       "cli": "pause",

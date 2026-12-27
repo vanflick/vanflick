@@ -291,6 +291,21 @@ pub fn other_program(cmd: &mut Command) -> &mut Command {
     cmd.env_remove(inherited_var())
 }
 
+/// Run the child in Darwin's background band (lower CPU, disk and network priority), so it never slows a video.
+pub fn background(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setpriority is async-signal-safe. PRIO_DARWIN_PROCESS (4) with PRIO_DARWIN_BG (0x1000), <sys/resource.h>.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
+            Ok(())
+        })
+    }
+}
+
+pub const PRIO_DARWIN_PROCESS: i32 = 4;
+pub const PRIO_DARWIN_BG: i32 = 0x1000;
+
 /// When a failure is a connection to the proxy that failed, the error says so, naming the proxy and its source: "the
 /// proxy http://127.0.0.1:51208 from HTTPS_PROXY did not answer (<the tool's words>)". Otherwise None.
 pub fn explain(r: &Route, text: &str) -> Option<String> {
