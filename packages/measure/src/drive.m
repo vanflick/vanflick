@@ -14,9 +14,10 @@
 //   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
 //   mainmenu MENU|ITEM        an item of the menu bar, when it is enabled
 //   sheet TEXT|BUTTON         types TEXT into the open sheet's field and presses BUTTON
-//   ax                        the first rows as accessibility gives them: each row's cells with label and value
+//   ax                        the first rows as accessibility gives them: each row's cells with label, value and help
 //   axkept                    the cells the last ax gave, read again: a client may hold them after the list has changed
 //   axwalk                    walks every row and cell; how many, and what the walk cost
+//   hover X Y | tip           puts the pointer there; the text of the tooltip that shows now, if any
 //   shot PATH                 the window as drawn, as a PNG
 //   scroll SECONDS            scrolls the list down and up, a step per display refresh; CPU and missed refreshes
 //   resize W H | close | show | top (scrolls the list to its first row)
@@ -302,11 +303,26 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       for (id c in ax_cells(r))
         [cells addObject:@{
           @"class" : [c className], @"role" : value_of(c, @selector(accessibilityRole)) ?: @"", @"label" : value_of(c, @selector(accessibilityLabel)) ?: @"",
-          @"value" : ax_text(c), @"frame" : NSStringFromRect([c respondsToSelector:@selector(accessibilityFrame)] ? [(id<NSAccessibility>)c accessibilityFrame] : NSZeroRect)
+          @"value" : ax_text(c), @"help" : value_of(c, @selector(accessibilityHelp)) ?: @"", @"frame" : NSStringFromRect([c respondsToSelector:@selector(accessibilityFrame)] ? [(id<NSAccessibility>)c accessibilityFrame] : NSZeroRect)
         }];
       [out addObject:@{@"class" : [r className], @"role" : value_of(r, @selector(accessibilityRole)) ?: @"", @"cells" : cells}];
     }
     reply(@{@"table" : find_table().accessibilityRole ?: @"", @"rows" : @(ax_rows().count), @"first" : out});
+  } else if ([cmd isEqualToString:@"hover"]) {
+    NSPoint p = [w convertPointToScreen:in_window(num(1), num(2))];
+    CGWarpMouseCursorPosition(CGPointMake(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y));
+    after();
+  } else if ([cmd isEqualToString:@"tip"]) {
+    __block NSString *text = @"";
+    for (NSWindow *t in NSApp.windows) {
+      if (!t.visible || ![t.className containsString:@"ToolTip"]) continue;
+      each_view(t.contentView, ^(NSView *v) {
+        if ([v respondsToSelector:@selector(string)]) text = [(NSText *)v string] ?: text;
+        else if ([v respondsToSelector:@selector(stringValue)]) text = [(NSTextField *)v stringValue] ?: text;
+      });
+      if (!text.length) text = value_of(t.contentView, @selector(accessibilityValue)) ?: t.className;
+    }
+    reply(@{@"text" : text});
   } else if ([cmd isEqualToString:@"axkept"]) {
     long texts = 0, parents = 0;
     for (id<NSAccessibility> c in kept_cells) {

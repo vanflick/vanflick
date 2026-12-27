@@ -6,7 +6,8 @@
 //!   (about 1.4 KB).
 //! - **social:** `next`: the comment count and the channel's subscribers, both rounded as YouTube shows them, and
 //!   whether the channel is verified.
-//! - **streams:** `player` with the IOS client: caption languages and the formats' heights, frame rates and codecs.
+//! - **streams:** `player` with the IOS client: caption languages, the formats' heights, frame rates and codecs, and the
+//!   sound tracks' languages with the mark of the original (the WEB client's answer has no formats or captions).
 //!   Only metadata is read: no stream address is asked for or kept.
 //!
 //! A refusal (HTTP 429 or 403, a bot check, Google's "sorry" page) stops all fetching and is reported; nothing retries
@@ -43,7 +44,8 @@ engagementPanels.engagementPanelSectionListRenderer.header.engagementPanelTitleH
 const STREAMS_MASK: &str = "playabilityStatus.status,playabilityStatus.reason,streamingData.adaptiveFormats.mimeType,\
 streamingData.adaptiveFormats.height,streamingData.adaptiveFormats.fps,streamingData.formats.mimeType,\
 streamingData.formats.height,streamingData.formats.fps,captions.playerCaptionsTracklistRenderer.captionTracks.languageCode,\
-captions.playerCaptionsTracklistRenderer.captionTracks.kind";
+captions.playerCaptionsTracklistRenderer.captionTracks.kind,streamingData.adaptiveFormats.audioTrack.id,\
+streamingData.adaptiveFormats.audioTrack.displayName";
 
 /// What one request brought.
 #[derive(Debug, PartialEq)]
@@ -310,6 +312,22 @@ struct Format {
     mime_type: String,
     height: Option<u32>,
     fps: Option<u32>,
+    audio_track: Option<AudioTrack>,
+}
+/// Given only when the video has several: `{"id": "en-US.4", "displayName": "English (US) original"}`, a dub's id ends
+/// in another number (".10" for an automatic one).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct AudioTrack {
+    id: String,
+    display_name: String,
+}
+impl AudioTrack {
+    /// The language, and whether YouTube marks it as the original.
+    fn read(&self) -> (&str, bool) {
+        let (language, kind) = self.id.split_once('.').unwrap_or((&self.id, ""));
+        (language, kind == "4" || self.display_name.ends_with(" original"))
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -384,12 +402,17 @@ impl PlayerAnswer {
                 codecs.push(c);
             }
         }
-        let mut langs: Vec<String> = vec![];
-        for t in self
+        let captions = self
             .captions
             .map(|c| c.player_captions_tracklist_renderer.caption_tracks)
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        let auto = captions.iter().filter(|t| t.kind.as_deref() == Some("asr"));
+        let (language, dubs) = rows::spoken(
+            all.iter().filter_map(|f| f.audio_track.as_ref()).map(AudioTrack::read),
+            auto.map(|t| t.language_code.as_str()),
+        );
+        let mut langs: Vec<String> = vec![];
+        for t in captions {
             let l = if t.kind.as_deref() == Some("asr") {
                 format!("{} (auto)", t.language_code)
             } else {
@@ -405,6 +428,9 @@ impl PlayerAnswer {
             height: all.iter().filter_map(|f| f.height).max(),
             fps: all.iter().filter_map(|f| f.fps).max(),
             codecs: codecs.join("\n").into(),
+            language,
+            dubs: all.iter().any(|f| f.mime_type.starts_with("audio/")).then_some(dubs),
+            language_asked: true,
         }
     }
 }
@@ -688,6 +714,8 @@ pub struct Wants {
     /// Asked only for rows whose list does not say.
     pub verified: bool,
     pub streams: bool,
+    /// The language or the dubs, which streams cached by earlier versions do not have.
+    pub language: bool,
 }
 
 impl Wants {
@@ -698,6 +726,7 @@ impl Wants {
             subscribers: has("subscribers"),
             verified: has("verified"),
             streams: fields.iter().any(|&f| rows::FIELDS[f].source == Source::Streams),
+            language: has("language") || has("language_source") || has("dubs"),
         }
     }
     pub fn sources(&self) -> Vec<Source> {
@@ -723,7 +752,7 @@ pub fn needs(r: &Row, s: Source, w: Wants, channels: &HashMap<Box<str>, u64>, no
             let badge_missing = r.verified().is_none() && r.social.as_ref().is_none_or(|x| !x.verified_asked);
             (w.comments && comments_missing) || (w.subscribers && subs_missing && comments_missing) || (w.verified && badge_missing)
         }
-        Source::Streams => w.streams && r.streams.is_none(),
+        Source::Streams => w.streams && r.streams.as_ref().is_none_or(|s| w.language && !s.language_asked),
         _ => false,
     }
 }
@@ -974,6 +1003,96 @@ mod tests {
         assert_eq!((s.height, s.fps), (Some(2160), Some(24)));
         assert_eq!(&*s.codecs, "vp9\nav1\nh264\naac\nopus");
         assert_eq!(&*s.captions, "en\nja (auto)");
+    }
+
+    /// A streams answer: sound tracks as (id, name), and automatic captions' languages. Names as YouTube writes them.
+    fn sound(tracks: &[(&str, &str)], auto: &[&str], uploaded: &[&str]) -> Streams {
+        let mut formats = vec![serde_json::json!({"mimeType": "video/mp4; codecs=\"avc1.640028\"", "height": 1080})];
+        if tracks.is_empty() {
+            formats.push(serde_json::json!({"mimeType": "audio/webm; codecs=\"opus\""}));
+        }
+        for (id, name) in tracks {
+            for codec in ["opus", "mp4a.40.2"] {
+                formats.push(serde_json::json!({"mimeType": format!("audio/webm; codecs=\"{codec}\""), "audioTrack": {"id": id, "displayName": name}}));
+            }
+        }
+        let captions: Vec<_> = uploaded
+            .iter()
+            .map(|l| serde_json::json!({"languageCode": l}))
+            .chain(auto.iter().map(|l| serde_json::json!({"languageCode": l, "kind": "asr"})))
+            .collect();
+        let a = serde_json::json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": formats},
+            "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": captions}}});
+        match parse(Source::Streams, 200, &a.to_string(), 5) {
+            Ok(Outcome::Streams(s)) => s,
+            x => panic!("{x:?}"),
+        }
+    }
+
+    #[test]
+    fn the_language_is_the_original_tracks_or_inferred_or_not_known() {
+        use rows::LanguageFrom::{Captions, Original};
+        let read = |s: Streams| (s.language.map(|(l, from)| (l.to_string(), from)), s.dubs);
+        let known = |l: &str, from| Some((l.to_string(), from));
+        // Dubbed: automatic captions come in every dub's language, so only the mark tells.
+        let tracks = [
+            ("de-DE.10", "German (DE)"),
+            ("en-US.4", "English (US) original"),
+            ("ja.10", "Japanese"),
+        ];
+        assert_eq!(
+            read(sound(&tracks, &["de", "en", "ja"], &["en"])),
+            (known("en-US", Original), Some(2))
+        );
+        assert_eq!(
+            read(sound(&[("ja.3", "Japanese original"), ("en.3", "English")], &[], &[])),
+            (known("ja", Original), Some(1)),
+            "the name marks it too"
+        );
+        assert_eq!(
+            read(sound(&[("de.10", "German"), ("ja.10", "Japanese")], &["de"], &[])),
+            (None, Some(1)),
+            "dubs with no original marked: no guess"
+        );
+        // One sound track carries no language; the automatic captions follow what is spoken.
+        assert_eq!(read(sound(&[], &["ja"], &["en", "de"])), (known("ja", Captions), Some(0)));
+        assert_eq!(read(sound(&[], &["iw"], &[])), (known("he", Captions), Some(0)));
+        assert_eq!(read(sound(&[], &["ja", "en"], &[])), (None, Some(0)), "two languages say nothing");
+        assert_eq!(
+            read(sound(&[], &[], &["en"])),
+            (None, Some(0)),
+            "uploaded captions can be translations"
+        );
+        assert_eq!(read(sound(&[], &[], &[])), (None, Some(0)), "music");
+    }
+
+    #[test]
+    fn streams_cached_without_the_language_are_fetched_once_more() {
+        let old: Streams = serde_json::from_str(r#"{"fetched": 100, "captions": "en (auto)", "height": 1080, "codecs": "vp9"}"#).unwrap();
+        let mut r = Row {
+            streams: Some(Box::new(old)),
+            ..Default::default()
+        };
+        let ch = HashMap::new();
+        let f = |n: &str| rows::field(n).unwrap();
+        let (language, captions) = (Wants::of(&[f("language")]), Wants::of(&[f("captions")]));
+        assert_eq!(language.sources(), [Source::Streams]);
+        assert_eq!(Wants::of(&[f("dubs")]), language);
+        assert!(needs(&r, Source::Streams, language, &ch, 100));
+        assert!(!needs(&r, Source::Streams, captions, &ch, 100), "nothing uses the language");
+        assert_eq!(r.cell_state(f("language"), 100, true), rows::CellState::Loading);
+        assert_eq!(r.cell_state(f("fps"), 100, true), rows::CellState::Unavailable);
+        // The new answer does not say it: not known, and not asked again, after a restart (through the cache's JSON) too.
+        let s = sound(&[], &[], &["en"]);
+        r.streams = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(
+            !needs(&r, Source::Streams, language, &ch, 100 + 10 * REFRESH_S),
+            "once only, and never refreshed"
+        );
+        assert_eq!(r.cell_state(f("language"), 100, true), rows::CellState::Unknown);
+        assert!(r.note(f("language")).starts_with("Not known"));
+        let s = sound(&[("ja.4", "Japanese original")], &[], &[]);
+        assert_eq!(serde_json::from_str::<Streams>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
     #[test]

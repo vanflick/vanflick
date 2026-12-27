@@ -45,6 +45,8 @@ pub fn set_playing(id: Option<&str>) {
 /// Pseudo fields for `cell`: the whole row as one line (the plain lists), and the video id.
 const LINE: c_int = -1;
 const ID: c_int = -2;
+/// Added to a field: more about its cell (`Row::note`), for the tooltip and VoiceOver.
+const NOTE: c_int = 1000;
 /// A cell is drawn from at most this many characters (a description has thousands).
 const DRAWN: usize = 400;
 
@@ -105,6 +107,7 @@ extern "C" fn cell_fn(generation: u64, row: u32, field: c_int, out: *mut c_char,
         Some(r) => match field {
             LINE => (crate::app::row_text(r), 0),
             ID => (r.id.to_string(), 0),
+            f if (NOTE..NOTE + FIELDS.len() as c_int).contains(&f) => (r.note((f - NOTE) as usize).to_string(), 0),
             f if (0..FIELDS.len() as c_int).contains(&f) => {
                 let (f, now) = (f as usize, rows::now_unix());
                 match r.cell_state(f, now, t.fetching) {
@@ -141,7 +144,7 @@ fn state_json(t: &Table) -> Value {
         "arranged": t.arranged(),
         "sort": t.sort().iter().map(|k| json!({"f": k.field, "descending": k.descending})).collect::<Vec<_>>(),
         "columns": t.columns().iter().map(|c| json!({
-            "f": c.field, "title": FIELDS[c.field].title, "about": FIELDS[c.field].description, "right": rows::right_aligned(c.field),
+            "f": c.field, "title": FIELDS[c.field].title, "about": FIELDS[c.field].description, "right": rows::right_aligned(c.field), "note": rows::has_note(c.field),
             "width": c.width.unwrap_or_else(|| rows::default_width(c.field)),
         })).collect::<Vec<_>>(),
         "playing": playing().and_then(|id| t.row(&id).map(|r| r.rank)),

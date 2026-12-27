@@ -11,6 +11,7 @@ mod extractor;
 mod feeds;
 mod ffi;
 mod filter;
+mod lang;
 mod layout;
 mod link;
 mod locate;

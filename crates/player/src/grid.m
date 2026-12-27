@@ -67,6 +67,8 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 @property(readonly) int64_t playing;  // the index of the row whose video is in the video window, or -1
 - (int)textOf:(uint32_t)row field:(NSInteger)field into:(char *)buf;
 - (BOOL)isRight:(NSInteger)field;
+- (NSString *)noteOf:(uint32_t)row field:(NSInteger)field;  // nil when the cell has none
+- (uint64_t)noted;  // the columns whose cells can have one, a bit per field
 @end
 
 @interface VFGridRow : NSTableRowView {
@@ -78,6 +80,21 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 
 @implementation VFGridRow
 - (BOOL)isFlipped { return YES; }
+// A tooltip area over each cell that can say more; the text is read when the pointer rests there.
+- (void)placeTips {
+  [self removeAllToolTips];
+  NSTableView *t = grid.table;
+  uint64_t noted = [grid noted];
+  NSInteger i = 0;
+  for (NSTableColumn *c in noted ? t.tableColumns : @[]) {
+    NSRect r = [t rectOfColumn:i++];
+    NSInteger f = c.identifier.integerValue;
+    if (f >= 0 && (noted >> f & 1)) [self addToolTipRect:NSMakeRect(r.origin.x, 0, r.size.width, t.rowHeight) owner:self userData:(void *)f];
+  }
+}
+- (NSString *)view:(NSView *)v stringForToolTip:(NSToolTipTag)tag point:(NSPoint)p userData:(void *)field {
+  return [grid noteOf:row field:(NSInteger)field] ?: @"";
+}
 - (void)drawRect:(NSRect)dirty {
   [super drawRect:dirty];  // the selection
   NSTableView *t = (NSTableView *)self.superview;
@@ -138,6 +155,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 }
 - (NSRect)frameIn:(NSTableColumn *)c;
 - (NSString *)textIn:(NSTableColumn *)c;
+- (NSString *)noteIn:(NSTableColumn *)c;
 @end
 
 // A client may hold a cell after its list is gone, so everything here goes through messages, which a missing row
@@ -149,6 +167,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 - (id)accessibilityTopLevelUIElement { return [owner accessibilityWindow]; }
 - (NSString *)accessibilityLabel { return column.title; }
 - (id)accessibilityValue { return [owner textIn:column] ?: @""; }
+- (NSString *)accessibilityHelp { return [owner noteIn:column]; }
 - (NSArray *)accessibilityChildren { return @[]; }
 - (NSRange)accessibilityRowIndexRange { return NSMakeRange((NSUInteger)MAX(0, [owner accessibilityIndex]), 1); }
 - (NSRange)accessibilityColumnIndexRange {
@@ -207,6 +226,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
     default: return [NSString stringWithUTF8String:buf] ?: @"";
   }
 }
+- (NSString *)noteIn:(NSTableColumn *)c { return [table.grid noteOf:row field:c.identifier.integerValue]; }
 - (NSRect)accessibilityFrame { return [self frameIn:nil]; }
 - (BOOL)isAccessibilitySelected {
   NSInteger r = [table.grid positionOf:row];
@@ -307,7 +327,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   BOOL plain;       // a plain list: one line per row, no header
   BOOL applying;    // a change made here, not by the user: not reported back
   VFGridHeader *header;
-  uint64_t rightFields;
+  uint64_t rightFields, noteFields;
   int seenFirst, seenLast;
 }
 
@@ -373,6 +393,12 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 }
 - (int)textOf:(uint32_t)row field:(NSInteger)field into:(char *)buf { return src->cell(generation, row, (int)field, buf, CELL_BYTES); }
 - (BOOL)isRight:(NSInteger)f { return f >= 0 && (rightFields >> f & 1); }
+- (uint64_t)noted { return noteFields; }
+- (NSString *)noteOf:(uint32_t)row field:(NSInteger)f {
+  char buf[CELL_BYTES];
+  if (f < 0 || !(noteFields >> f & 1) || [self textOf:row field:VF_FIELD_NOTE + f into:buf] != 0 || !buf[0]) return nil;
+  return [NSString stringWithUTF8String:buf];
+}
 
 // ---- Reading the table again
 
@@ -408,6 +434,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 - (void)give:(VFGridRow *)v row:(NSInteger)r {
   v->row = order[r];
   v->grid = self;
+  [v placeTips];
   v.needsDisplay = YES;
 }
 
@@ -451,6 +478,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
         rightFields |= 1ull << ident.integerValue;
         c.headerCell.alignment = NSTextAlignmentRight;
       }
+      if ([w[@"note"] boolValue]) noteFields |= 1ull << ident.integerValue;
       [_table addTableColumn:c];
     }
     NSInteger at = [_table columnWithIdentifier:ident];
@@ -560,7 +588,10 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 - (void)tableViewColumnDidMove:(NSNotification *)n { [self columnsChanged]; }
 - (void)tableViewColumnDidResize:(NSNotification *)n { [self columnsChanged]; }
 - (void)columnsChanged {
-  [self redraw];
+  [_table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *v, NSInteger r) {
+    [(VFGridRow *)v placeTips];
+    v.needsDisplay = YES;
+  }];
   if (!applying && !plain) [self.owner gridColumnsChanged:self];
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)n {

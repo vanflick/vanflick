@@ -3610,7 +3610,7 @@
             "type": "array"
           },
           "fields": {
-            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description.",
+            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new table), description.",
             "type": "array"
           },
           "filter": {
@@ -3805,6 +3805,10 @@
                   "description": "The full description. [details]",
                   "type": "string"
                 },
+                "dubs": {
+                  "description": "How many other languages the video's sound comes in; fetched only while used. [streams]",
+                  "type": "number"
+                },
                 "duration_s": {
                   "description": "Length in seconds; unknown for a stream that is live now. [search]",
                   "type": "number"
@@ -3819,6 +3823,14 @@
                 },
                 "id": {
                   "description": "The video's id. [search]",
+                  "type": "string"
+                },
+                "language": {
+                  "description": "The language of the video's original sound, as a code (\"en-US\", \"ja\"): of the track YouTube marks as the original, else inferred from its automatic captions (language_source says which). Not known when neither says it. [streams]",
+                  "type": "string"
+                },
+                "language_source": {
+                  "description": "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all). [streams]",
                   "type": "string"
                 },
                 "likes": {

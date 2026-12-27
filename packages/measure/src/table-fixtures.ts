@@ -216,16 +216,29 @@ for (const [h, c] of [
 ] as const)
   formats.push({ mimeType: `video/mp4; codecs="${c}"`, height: h, fps: 30 });
 for (const c of ["mp4a.40.2", "opus"]) formats.push({ mimeType: `audio/mp4; codecs="${c}"` });
-writeFileSync(
-  join(enrich, "streams.json"),
-  JSON.stringify({
-    playabilityStatus: { status: "OK" },
-    streamingData: { adaptiveFormats: formats },
-    captions: {
-      playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "en" }, { languageCode: "ja", kind: "asr" }] },
-    },
-  }),
+// Every video in Japanese, as its automatic captions tell; video 2 has two dubs beside a marked original (and automatic
+// captions for each), video 3 is music without captions.
+const streams = (name: string, sound: object[], captionTracks: object[]) =>
+  writeFileSync(
+    join(enrich, `${name}.json`),
+    JSON.stringify({
+      playabilityStatus: { status: "OK" },
+      streamingData: { adaptiveFormats: [...formats, ...sound] },
+      captions: { playerCaptionsTracklistRenderer: { captionTracks } },
+    }),
+  );
+const auto = (languageCode: string) => ({ languageCode, kind: "asr" });
+streams("streams", [], [{ languageCode: "en" }, auto("ja")]);
+streams(
+  "streams-v0002aaaaaa",
+  [
+    ["de-DE.10", "German (DE)"],
+    ["en-US.4", "English (US) original"],
+    ["ja.10", "Japanese"],
+  ].map(([id, displayName]) => ({ mimeType: 'audio/webm; codecs="opus"', audioTrack: { id, displayName } })),
+  [auto("de"), auto("en"), auto("ja")],
 );
+streams("streams-v0003aaaaaa", [], []);
 // A channel's feed with 12 new videos, for <PREFIX>_FEED_REPLAY=<dir>/feed.
 const entry = (i: number) =>
   `<entry><yt:videoId>f${String(i).padStart(4, "0")}aaaaaa</yt:videoId><yt:channelId>UC${"f".repeat(22)}</yt:channelId>` +
