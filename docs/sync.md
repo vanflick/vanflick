@@ -13,7 +13,7 @@ A single file with both streams was not affected, which is why the tests on loca
 
 **2. The output device's own delay was left out.** Frames are timed by the audio sink's clock, and `osxaudiosink` counts a sample as played at the time stamp of Core Audio's render callback, which is when the data "will be passed to the hardware" (`AudioHardware.h`). It asks for the audio unit's latency and then does not use it (`gst_core_audio_get_samples_and_latency`, 1.28.10). What the device adds after that, 160 ms on the headphones in the report, made the sound late by just that much. The display layer's clock is now held behind the pipeline's by the device's delay: the device's latency plus its stream's, as `AudioHardwareBase.h` defines the total. The safety offset is not added: it lies before the time stamp. The delay is read when the output is chosen and again when Core Audio says it changed (property listeners, no timer), and follows the sound to another output.
 
-Not at fault, each measured on its own: scaletempo's delay (it takes it off its time stamps), pausing, moving to another output, the clock (`GstAudioSinkClock` in every phase), and the files' own start times.
+Not at fault, each measured on its own: scaletempo's delay (it takes it off its time stamps), pausing, the move to another output as such, the clock (`GstAudioSinkClock` in every phase), and the files' own start times.
 
 ## Seeing it
 
@@ -66,7 +66,9 @@ After:
 | H.264 60 fps, 1.25, 0 | -6 | 8 | 11 | -3 | 5 | -5 | -2 | |
 | VP9 30 fps, 2, 0 | 10 | 7 | 12 | 4 | 12 | 11 | 3 | 7 |
 | H.264 60 fps, 2, 160 | 2 | 6 | 4 | -18 | 5 | 4 | 2 | |
-| VP9 60 fps, file, 2, 160 | 7 | 23 | 12 | 4 | 4 | | STALL_CELL | 8 |
+| VP9 60 fps, file, 2, 160 | 7 | 23 | 12 | 4 | 4 | | see below | 8 |
+
+**Open: changing the output at a speed other than 1 can stop the player.** In the one cell marked "see below" the new sink took no sound and the picture stopped, or the player process crashed on memory that had been overwritten. Six tries each on that cell alone (speed 2): the build before this change failed 2 and the one after 3; without GStreamer's scaletempo 6 and 5. So it is older than this change, and is in moving the sound to another sink (`Session::reroute_audio`), or in the made-up second device: no real second output was available. A crash was also seen once on starting again at another speed after such a move at speed 1. When it did not fail, sound and picture were in step (-1 to 4 ms). Apple's guard allocator (`libgmalloc`) did not catch it in four runs. To be looked at on its own, with two real devices.
 
 At a speed other than 1 a single marker moves by some 10 ms: scaletempo joins pieces of 30 ms. The first frame after a seek is shown at once and then stands for the device's delay, until its sound is heard.
 
