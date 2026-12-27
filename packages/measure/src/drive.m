@@ -19,19 +19,38 @@
 //   axwalk                    walks every row and cell; how many, and what the walk cost
 //   shot PATH                 the window as drawn, as a PNG
 //   scroll SECONDS            scrolls the list down and up, a step per display refresh; CPU and missed refreshes
-//   resize W H | close | show
+//   resize W H | close | show | top (scrolls the list to its first row)
+//   use video|app             the window the commands above are for (at first the app's own)
+//   grab PATH                 the window as the window server shows it, picture and all, as a PNG
+//   windows                   the results' and the video's window: place, state, title; and the displays
+//   frame X Y W H             moves and resizes the window as if by hand (AppKit's coordinates)
+//   send SELECTOR             an action to the window (toggleFullScreen:, performMiniaturize:, performClose:, ...)
+//   front                     makes the app the active one, also when macOS would not let a background job do so
+//   reopen                    a click on the app's Dock icon
+//   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
 // # PROCESS-STORM-OK: one thread waits for one client at a time; nothing here starts a process.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 #include <libproc.h>
+#include <objc/runtime.h>
 #include <mach/mach_time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <stdatomic.h>
 
 static NSMenu *last_menu;
 static NSMutableArray *kept_cells;
 
+static BOOL use_video;
+
+static NSWindow *video_window(void) {
+  for (NSWindow *w in NSApp.windows)
+    if ([w.delegate isKindOfClass:NSClassFromString(@"VFVideoDelegate")]) return w;
+  return nil;
+}
 static NSWindow *main_window(void) {
+  if (use_video && video_window()) return video_window();
   for (NSWindow *w in NSApp.windows)
     if ([w.contentView.subviews.firstObject isKindOfClass:NSClassFromString(@"VFLibrary")]) return w;
   for (NSWindow *w in NSApp.windows)
@@ -102,6 +121,28 @@ static NSMenuItem *item_in(NSMenu *m, NSArray<NSString *> *path, NSUInteger at) 
   return nil;
 }
 
+static id window_state(NSWindow *w) {
+  if (!w) return NSNull.null;
+  NSRect f = w.frame, c = w.contentView.frame;
+  return @{
+    @"x" : @(f.origin.x), @"y" : @(f.origin.y), @"w" : @(f.size.width), @"h" : @(f.size.height), @"content_w" : @(c.size.width),
+    @"content_h" : @(c.size.height), @"visible" : @(w.visible), @"key" : @(w.keyWindow), @"minimised" : @(w.miniaturized),
+    @"full" : (w.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO, @"title" : w.title, @"number" : @(w.windowNumber)
+  };
+}
+
+static atomic_long draws;
+static void count_draws(NSString *name) {
+  Method m = class_getInstanceMethod(NSClassFromString(name), @selector(drawRect:));
+  void (*was)(id, SEL, NSRect) = (void (*)(id, SEL, NSRect))method_getImplementation(m);
+  IMP now = imp_implementationWithBlock(^(id v, NSRect r) {
+    draws++;
+    was(v, @selector(drawRect:), r);
+  });
+  // The class's own method, or one of its own for what it inherits.
+  if (!class_addMethod(NSClassFromString(name), @selector(drawRect:), now, method_getTypeEncoding(m))) method_setImplementation(m, now);
+}
+
 static uint64_t cpu_ns(void) {
   struct rusage_info_v4 u;
   if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&u) != 0) return 0;
@@ -169,7 +210,7 @@ static NSDictionary *views(void) {
     NSRect r = [v convertRect:v.bounds toView:nil];
     NSString *title = [v isKindOfClass:NSButton.class] ? ((NSButton *)v).title : value_of(v, @selector(placeholderString));
     [controls addObject:@{
-      @"class" : v.className, @"title" : title ?: @"", @"value" : ((NSControl *)v).stringValue ?: @"", @"enabled" : @(((NSControl *)v).enabled),
+      @"class" : v.className, @"title" : title ?: @"", @"label" : v.accessibilityLabel ?: @"", @"value" : ((NSControl *)v).stringValue ?: @"", @"enabled" : @(((NSControl *)v).enabled),
       @"x" : @(r.origin.x), @"y" : @(h - NSMaxY(r)), @"w" : @(r.size.width), @"h" : @(r.size.height)
     }];
   });
@@ -224,6 +265,8 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       @36 : @"\r", @53 : @"\x1b", @51 : @"\x7f", @48 : @"\t", @8 : @"c", @0 : @"a", @15 : @"r",
       @125 : [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], @126 : [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey],
       @121 : [NSString stringWithFormat:@"%C", (unichar)NSPageDownFunctionKey], @119 : [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey],
+      @123 : [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey], @124 : [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
+      @46 : @"m", @3 : @"f", @12 : @"q", @13 : @"w",
       @115 : [NSString stringWithFormat:@"%C", (unichar)NSHomeFunctionKey]
     };
     NSString *s = chars[@(k)] ?: @" ";
@@ -292,6 +335,57 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     NSView *f = (w.attachedSheet ?: w).contentView.superview;
     NSBitmapImageRep *b = [f bitmapImageRepForCachingDisplayInRect:f.bounds];
     [f cacheDisplayInRect:f.bounds toBitmapImageRep:b];
+    reply(@{@"ok" : @([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:rest atomically:YES])});
+  } else if ([cmd isEqualToString:@"top"]) {
+    [find_table() scrollRowToVisible:0];
+    after();
+  } else if ([cmd isEqualToString:@"windows"]) {
+    BOOL was = use_video;
+    use_video = NO;
+    NSMutableArray *screens = [NSMutableArray new];
+    for (NSScreen *s in NSScreen.screens) [screens addObject:@{@"visible" : NSStringFromRect(s.visibleFrame), @"scale" : @(s.backingScaleFactor)}];
+    reply(@{@"results" : window_state(main_window()), @"video" : window_state(video_window()), @"screens" : screens, @"active" : @(NSApp.active)});
+    use_video = was;
+  } else if ([cmd isEqualToString:@"frame"]) {
+    [w setFrame:NSMakeRect(num(1), num(2), num(3), num(4)) display:YES];
+    after();
+  } else if ([cmd isEqualToString:@"send"]) {
+    [NSApp sendAction:NSSelectorFromString(rest) to:w from:nil];
+    after();
+  } else if ([cmd isEqualToString:@"front"]) {
+    [w makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    // macOS refuses that to a background job while another app holds the front; full screen it grants, and that activates.
+    dispatch_time_t (^in)(double) = ^(double s) { return dispatch_time(DISPATCH_TIME_NOW, (int64_t)(s * NSEC_PER_SEC)); };
+    dispatch_after(in(0.5), dispatch_get_main_queue(), ^{
+      if (NSApp.active) return reply(@{@"active" : @YES});
+      [w toggleFullScreen:nil];
+      dispatch_after(in(2), dispatch_get_main_queue(), ^{
+        [w toggleFullScreen:nil];
+        dispatch_after(in(2), dispatch_get_main_queue(), ^{ reply(@{@"active" : @(NSApp.active)}); });
+      });
+    });
+  } else if ([cmd isEqualToString:@"reopen"]) {
+    [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:w.visible];
+    after();
+  } else if ([cmd isEqualToString:@"draws"]) {
+    static BOOL counting;
+    if (!counting) {
+      count_draws(@"VFGridRow");
+      count_draws(@"VFGridHeader");
+      counting = YES;
+    }
+    reply(@{@"draws" : @(atomic_exchange(&draws, 0))});
+  } else if ([cmd isEqualToString:@"use"]) {
+    use_video = [rest isEqualToString:@"video"];
+    reply(@{@"ok" : @(main_window() != nil)});
+  } else if ([cmd isEqualToString:@"grab"]) {
+    // A process may read its own windows without the screen-recording permission. Not in the SDK any more, still there.
+    CGImageRef (*image)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    CGImageRef i = image ? image(CGRectNull, 1 << 3 /* only this window */, (uint32_t)w.windowNumber, 1 /* no shadow */) : NULL;
+    if (!i) return reply(@{@"error" : @"no image"});
+    NSBitmapImageRep *b = [[NSBitmapImageRep alloc] initWithCGImage:i];
+    CGImageRelease(i);
     reply(@{@"ok" : @([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:rest atomically:YES])});
   } else if ([cmd isEqualToString:@"scroll"]) {
     Scroller *s = [Scroller new];

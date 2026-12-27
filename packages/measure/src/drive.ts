@@ -25,8 +25,11 @@ function library(scratch: string): string {
   return out;
 }
 
-/** `home`: the scratch folder of an app that `quit(true)` ended, to open it again with the same data and settings. */
-export async function start(bin: string, fixtures: string, home?: string) {
+/**
+ * `home`: the scratch folder of an app that `quit(true)` ended, to open it again with the same data and settings.
+ * `extractor`: a shell script to run in place of the extractor (its last argument is the link); without one it fails.
+ */
+export async function start(bin: string, fixtures: string, home?: string, extractor = "exit 1") {
   const brand = readFileSync(join(import.meta.dir, "../../../brand.toml"), "utf8");
   const prefix = (/^config_dir\s*=\s*"([^"]+)"/m.exec(brand)?.[1] ?? "").toUpperCase().replaceAll("-", "_");
   const scratch = home ?? mkdtempSync(join(tmpdir(), "drive-"));
@@ -40,7 +43,7 @@ export async function start(bin: string, fixtures: string, home?: string) {
   writeFileSync(asked, "");
   writeFileSync(
     fake,
-    `#!/bin/sh\n[ "$1" = --version ] && echo 2026.12.01 && exit 0\necho "$@" >> "${asked}"\nexit 1\n`,
+    `#!/bin/sh\n[ "$1" = --version ] && echo 2026.12.01 && exit 0\necho "$@" >> "${asked}"\n${extractor}\n`,
     { mode: 0o755 },
   );
   writeFileSync(
@@ -125,5 +128,6 @@ export async function start(bin: string, fixtures: string, home?: string) {
     await app.exited;
     if (!keep) rmSync(scratch, { recursive: true, force: true });
   };
-  return { cli, raw, drive: drive_, front, quit, scratch, pid: app.pid, asked: () => readFileSync(asked, "utf8") };
+  const asked_ = () => readFileSync(asked, "utf8");
+  return { cli, raw, where, drive: drive_, front, quit, scratch, pid: app.pid, asked: asked_ };
 }
