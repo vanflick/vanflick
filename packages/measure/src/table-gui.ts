@@ -6,7 +6,7 @@
 // The clipboard is put back at the end.
 // # PROCESS-STORM-OK: one app; every command is awaited before the next, one at a time.
 
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { opt, sleep, start } from "./drive.ts";
@@ -464,5 +464,6 @@ await until("a search again", async () => (await views()).columns.length === 7, 
 t = await table();
 check("with its sort and filter back", t.filter === "length>5m" && keys(t) === "-views", t);
 await app.quit();
+rmSync(fx, { recursive: true, force: true });
 console.log(failed ? `${failed} checks failed` : "all checks passed");
 process.exit(failed ? 1 : 0);

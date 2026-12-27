@@ -1,6 +1,6 @@
 // Starts a debug build on synthetic answers with drive.m loaded into it, and sends it commands: what table-gui.ts and
 // table-scroll.ts share. Everything (socket, settings, data, state) is in a scratch folder; nothing goes to YouTube.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isolateState } from "./proc.ts";
@@ -106,6 +106,7 @@ export async function start(bin: string, fixtures: string) {
     link.end();
     await cli("quit");
     await app.exited;
+    rmSync(scratch, { recursive: true, force: true });
   };
   return { cli, raw, drive: drive_, quit, pid: app.pid, asked: () => readFileSync(asked, "utf8") };
 }
