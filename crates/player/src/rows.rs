@@ -65,6 +65,15 @@ impl Source {
             Source::Computed => "computed",
         }
     }
+    /// A bit for `Row::unavailable` and `Row::failed` (only the fetched sources have one).
+    pub fn bit(self) -> u8 {
+        match self {
+            Source::Details => 1,
+            Source::Social => 2,
+            Source::Streams => 4,
+            Source::Search | Source::Computed => 0,
+        }
+    }
     /// Fetched only while something uses the field (a shown column, the filter or the sort).
     pub fn on_demand(self) -> bool {
         matches!(self, Source::Social | Source::Streams)
@@ -587,6 +596,33 @@ pub struct Row {
     pub details: Option<Box<Details>>,
     pub social: Option<Box<Social>>,
     pub streams: Option<Box<Streams>>,
+    /// Sources (`Source::bit`) YouTube answered with nothing for this video (removed, private): never known.
+    pub unavailable: u8,
+    /// Sources whose request failed this session: not known, and not asked again until `enrich start`.
+    pub failed: u8,
+}
+
+/// Why a cell shows what it shows: a value, or one of three kinds of no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellState {
+    Known = 0,
+    /// Its request is still to come.
+    Loading = 1,
+    /// Not known, and nothing is fetching it (the fetcher stopped, or its request failed).
+    Unknown = 2,
+    /// YouTube gives no such value for this video (hidden likes, a live stream's length).
+    Unavailable = 3,
+}
+
+impl CellState {
+    pub fn name(self) -> &'static str {
+        match self {
+            CellState::Known => "known",
+            CellState::Loading => "loading",
+            CellState::Unknown => "unknown",
+            CellState::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// From InnerTube `player` (WEB): everything a row needs beyond the search page, about 1.4 KB per video.
@@ -658,6 +694,32 @@ impl Row {
         (FIELDS[f].get)(self, now)
     }
 
+    /// Why the field's cell is empty, or that it is known. `fetching`: the fetcher runs or will (not stopped, not paused).
+    pub fn cell_state(&self, f: usize, now: i64, fetching: bool) -> CellState {
+        if self.get(f, now) != Val::Unknown {
+            return CellState::Known;
+        }
+        let source = match FIELDS[f].source {
+            Source::Computed => Source::Details,
+            // The details give these too when the list did not.
+            Source::Search if matches!(FIELDS[f].name, "duration_s" | "views" | "views_exact") => Source::Details,
+            s => s,
+        };
+        let fetched = match source {
+            Source::Details => self.details.is_some(),
+            Source::Social => self.social.as_ref().is_some_and(|s| s.fetched != 0),
+            Source::Streams => self.streams.is_some(),
+            Source::Search | Source::Computed => true,
+        };
+        if fetched || self.unavailable & source.bit() != 0 {
+            CellState::Unavailable
+        } else if fetching && self.failed & source.bit() == 0 {
+            CellState::Loading
+        } else {
+            CellState::Unknown
+        }
+    }
+
     /// The row as JSON: the given fields (all when None), unknown ones left out.
     pub fn to_json(&self, fields: Option<&[usize]>, now: i64) -> Value {
         let mut o = serde_json::Map::new();
@@ -705,6 +767,30 @@ pub fn cell_text(v: &Val, kind: Kind) -> String {
         Val::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
         Val::List(l) => l.join(", "),
     }
+}
+
+/// A column's width in points when nobody set one.
+pub fn default_width(f: usize) -> u32 {
+    match FIELDS[f].name {
+        "rank" => 40,
+        "title" | "title_search" => 290,
+        "channel" => 150,
+        "snippet" | "description" | "tags" | "chapters" | "url" => 260,
+        "likes_per_100_views" => 110,
+        "captions" | "category" | "handle" | "codecs" | "channel_id" => 140,
+        "comments" | "subscribers" | "resolution" => 95,
+        _ => match FIELDS[f].kind {
+            Kind::Date => 130,
+            Kind::Seconds | Kind::Bool => 75,
+            Kind::Text | Kind::List => 110,
+            Kind::Count | Kind::Number => 85,
+        },
+    }
+}
+
+/// Numbers and lengths line up on the right.
+pub fn right_aligned(f: usize) -> bool {
+    matches!(FIELDS[f].kind, Kind::Count | Kind::Number | Kind::Seconds)
 }
 
 /// "1:23:45" or "4:05".
@@ -920,6 +1006,48 @@ mod tests {
         assert_eq!(r.get(field("published").unwrap(), 0), Val::Date(start.0, 0));
         assert_eq!(r.title(), "Original");
         assert_eq!(r.get(field("title_search").unwrap(), 0), t("T"));
+    }
+
+    #[test]
+    fn an_empty_cell_says_why() {
+        let f = |n: &str| field(n).unwrap();
+        let mut r = Row {
+            id: "aaaaaaaaaaa".into(),
+            ..Default::default()
+        };
+        assert_eq!(r.cell_state(f("title"), 0, true), CellState::Known);
+        assert_eq!(r.cell_state(f("likes"), 0, true), CellState::Loading);
+        assert_eq!(r.cell_state(f("likes"), 0, false), CellState::Unknown, "the fetcher stopped");
+        assert_eq!(
+            r.cell_state(f("length"), 0, true),
+            CellState::Loading,
+            "the details give a length too"
+        );
+        assert_eq!(r.cell_state(f("handle"), 0, true), CellState::Unavailable, "only the list gives it");
+        assert_eq!(r.cell_state(f("vpd"), 0, true), CellState::Loading, "computed from the details");
+        r.failed = Source::Details.bit();
+        assert_eq!(
+            r.cell_state(f("likes"), 0, true),
+            CellState::Unknown,
+            "a failed request is not asked again"
+        );
+        r.failed = 0;
+        r.unavailable = Source::Details.bit();
+        assert_eq!(r.cell_state(f("likes"), 0, true), CellState::Unavailable);
+        assert_eq!(r.cell_state(f("captions"), 0, true), CellState::Loading, "another source");
+        r.unavailable = 0;
+        r.details = Some(Box::default());
+        assert_eq!(r.cell_state(f("likes"), 0, true), CellState::Unavailable, "hidden likes");
+        r.social = Some(Box::new(Social {
+            subscribers: Some(5),
+            ..Default::default()
+        }));
+        assert_eq!(r.cell_state(f("subs"), 0, true), CellState::Known);
+        assert_eq!(
+            r.cell_state(f("comments"), 0, true),
+            CellState::Loading,
+            "subscribers came from the channel"
+        );
     }
 
     #[test]

@@ -18,13 +18,17 @@ fn main() {
         println!("cargo:rustc-env=BRAND_{}={}", key.to_uppercase(), value);
     }
     println!("cargo:rerun-if-changed=../../brand.toml");
-    println!("cargo:rerun-if-changed=src/presenter.m");
+    for f in ["presenter.m", "presenter.h", "library.m", "grid.m", "grid.h"] {
+        println!("cargo:rerun-if-changed=src/{f}");
+    }
     println!("cargo:rerun-if-changed=src/keychain.m");
     println!("cargo:rerun-if-changed=src/proxy.m");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let mut b = cc::Build::new();
         b.file("src/presenter.m")
+            .file("src/library.m")
+            .file("src/grid.m")
             .file("src/keychain.m")
             .file("src/proxy.m")
             .flag("-fobjc-arc")

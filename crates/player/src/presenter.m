@@ -12,10 +12,9 @@
 #include <dlfcn.h>
 #include <malloc/malloc.h>
 #include <stdatomic.h>
+#import "presenter.h"
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11,
-       VF_EV_VIDEO_CLOSE = 12, VF_EV_VIDEO_VIEW = 13, VF_EV_MORE = 20 };
 // Menu commands (the Playback menu and the video's context menu) go to the app as text, e.g. "set:quality=720".
 typedef void (*vf_command_fn)(const char *cmd);
 static vf_command_fn on_command;
@@ -663,8 +662,10 @@ void vf_window_set_size(int w, int h) {
 void vf_window_message(const char *text) {
   NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
   on_main(^{
+    // Over listed rows a line in the middle could not be read: the library says it above the table instead.
+    BOOL elsewhere = vf_library_says(t);
     message.stringValue = t ?: @"";
-    message.hidden = (t == nil);
+    message.hidden = (t == nil) || elsewhere;
   });
 }
 
@@ -863,207 +864,16 @@ CVPixelBufferRef vf_pixelbuffer_from_nv12(int w, int h, const uint8_t *y, size_t
 
 int vf_pixelbuffer_has_iosurface(CVPixelBufferRef pb) { return CVPixelBufferGetIOSurface(pb) ? 1 : 0; }
 
-// ---- The app's own window: a search field and a list of videos (search results). The player process never builds it.
-
-static NSSearchField *search;
-static NSTableView *table;
-static NSArray<NSString *> *rows;
-// The video id of each row: a pick names the video, never a row number (the app's list may have changed meanwhile).
-static NSArray<NSString *> *rowIds;
-// The dim row under the list ("Loading more…", "End of results"), or nil; whether another page can be asked for, and
-// whether one is on its way.
-static NSString *footer;
-static BOOL canMore, loadingMore;
-static void vf_check_near_end(int rows_ahead);
-
-// Play the video of row r: the app gets "pick:<video id>" on its command handler.
-static void vf_pick_row(NSInteger r) {
-  if (r < 0 || r >= (NSInteger)rowIds.count || !on_command) return;
-  on_command([[@"pick:" stringByAppendingString:rowIds[(NSUInteger)r]] UTF8String]);
+// ---- For library.m: the app's own window and its ways back to Rust (presenter.h).
+NSWindow *vf_app_window(void) { return win; }
+NSView *vf_app_content(void) { return content; }
+void vf_app_message_hide(void) { message.hidden = YES; }
+void vf_send_event(int event, double value) {
+  if (on_event) on_event(event, value);
 }
-
-@interface VFTable : NSTableView
-@end
-@implementation VFTable
-- (void)keyDown:(NSEvent *)e {
-  if ((e.keyCode == 36 || e.keyCode == 76) && self.selectedRow >= 0) vf_pick_row(self.selectedRow);  // Return
-  else [super keyDown:e];
+void vf_send_command(NSString *cmd) {
+  if (on_command) on_command(cmd.UTF8String);
 }
-@end
-
-@interface VFList : NSObject <NSTableViewDataSource, NSTableViewDelegate>
-@end
-@implementation VFList
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
-  return (NSInteger)rows.count + (footer ? 1 : 0);
-}
-- (BOOL)tableView:(NSTableView *)t shouldSelectRow:(NSInteger)r {
-  return r < (NSInteger)rows.count;  // not the footer
-}
-- (void)scrolled:(NSNotification *)n {
-  vf_check_near_end(5);
-}
-- (NSView *)tableView:(NSTableView *)t viewForTableColumn:(NSTableColumn *)c row:(NSInteger)r {
-  NSTextField *f = [t makeViewWithIdentifier:@"row" owner:self];
-  if (!f) {
-    f = [NSTextField labelWithString:@""];
-    f.identifier = @"row";
-    f.lineBreakMode = NSLineBreakByTruncatingTail;
-  }
-  BOOL isRow = r < (NSInteger)rows.count;
-  f.textColor = [NSColor colorWithWhite:isRow ? 0.9 : 0.55 alpha:1];  // views are reused: set it every time
-  f.stringValue = isRow ? rows[(NSUInteger)r] : (footer ?: @"");
-  return f;
-}
-- (void)searchEntered:(NSSearchField *)s {
-  if (on_event && s.stringValue.length) on_event(VF_EV_SEARCH, 0);
-}
-- (void)rowPicked:(id)sender {
-  vf_pick_row(table.clickedRow);
-}
-- (void)showHistory:(id)sender {
-  if (on_event) on_event(VF_EV_HISTORY, 0);
-}
-- (void)showWatchLater:(id)sender {
-  if (on_event) on_event(VF_EV_WATCH_LATER, 0);
-}
-- (void)showFeed:(id)sender {
-  if (on_event) on_event(VF_EV_FEED, 0);
-}
-- (void)showSearch:(id)sender {
-  [win makeKeyAndOrderFront:nil];
-  [NSApp activateIgnoringOtherApps:YES];
-  [win makeFirstResponder:search];
-}
-@end
-static VFList *list;
-
-// Add the search field and the list to the window (the app process only, once, before the window is shown).
-void vf_library_enable(void) {
-  on_main_sync(^{
-    if (search) return;
-    list = [VFList new];
-    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    search = [NSSearchField new];
-    search.placeholderString = @"Search YouTube";
-    search.sendsWholeSearchString = YES;
-    search.target = list;
-    search.action = @selector(searchEntered:);
-    search.translatesAutoresizingMaskIntoConstraints = NO;
-    table = [VFTable new];
-    NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"video"];
-    col.resizingMask = NSTableColumnAutoresizingMask;
-    [table addTableColumn:col];
-    table.headerView = nil;
-    table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
-    table.backgroundColor = NSColor.clearColor;
-    table.rowHeight = 24;
-    table.dataSource = list;
-    table.delegate = list;
-    table.target = list;
-    table.doubleAction = @selector(rowPicked:);
-    NSScrollView *scroll = [NSScrollView new];
-    scroll.documentView = table;
-    scroll.hasVerticalScroller = YES;
-    scroll.drawsBackground = NO;
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.contentView.postsBoundsChangedNotifications = YES;
-    [NSNotificationCenter.defaultCenter addObserver:list selector:@selector(scrolled:) name:NSViewBoundsDidChangeNotification object:scroll.contentView];
-    [content addSubview:search];
-    [content addSubview:scroll positioned:NSWindowBelow relativeTo:message];
-    [NSLayoutConstraint activateConstraints:@[
-      [search.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
-      [search.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12],
-      [search.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12],
-      [scroll.topAnchor constraintEqualToAnchor:search.bottomAnchor constant:8],
-      [scroll.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
-      [scroll.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
-      [scroll.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
-    ]];
-    NSMenu *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
-    NSMenuItem *find = [[NSMenuItem alloc] initWithTitle:@"Search…" action:@selector(showSearch:) keyEquivalent:@"f"];
-    find.target = list;
-    [appMenu insertItem:find atIndex:2];  // after About and its separator
-    NSMenuItem *fresh = [[NSMenuItem alloc] initWithTitle:@"New Videos" action:@selector(showFeed:) keyEquivalent:@"n"];
-    fresh.target = list;
-    [appMenu insertItem:fresh atIndex:3];
-    NSMenuItem *hist = [[NSMenuItem alloc] initWithTitle:@"History (signed in)" action:@selector(showHistory:) keyEquivalent:@"y"];
-    hist.target = list;
-    [appMenu insertItem:hist atIndex:4];
-    NSMenuItem *later = [[NSMenuItem alloc] initWithTitle:@"Watch Later (signed in)" action:@selector(showWatchLater:) keyEquivalent:@"l"];
-    later.target = list;
-    [appMenu insertItem:later atIndex:5];
-    [appMenu insertItem:mitem(@"Clear Table Cache", @"cache:clear") atIndex:6];  // the fetched details (cache.rs)
-    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:7];
-  });
-}
-
-// The text in the search field, or NULL. The caller frees it with vf_free.
-char *vf_library_query(void) {
-  __block char *out = NULL;
-  on_main_sync(^{
-    if (search.stringValue.length) out = strdup(search.stringValue.UTF8String);
-  });
-  return out;
-}
-
-static NSArray<NSString *> *vf_strings(const char *const *s, int n) {
-  NSMutableArray<NSString *> *a = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(n, 0)];
-  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:s[i]] ?: @""];
-  return a;
-}
-
-// Show these lines as the list (n = 0 empties it), each with its video id; query, when given, goes into the search
-// field.
-void vf_library_set(const char *query, const char *const *lines, const char *const *ids, int n) {
-  NSArray<NSString *> *a = vf_strings(lines, n), *d = vf_strings(ids, n);
-  NSString *q = query ? [NSString stringWithUTF8String:query] : nil;
-  on_main(^{
-    rows = a;
-    rowIds = d;
-    footer = nil;
-    canMore = loadingMore = NO;
-    if (q) search.stringValue = q;
-    [table reloadData];
-    [table scrollRowToVisible:0];  // a new list starts at its top
-    if (n > 0) message.hidden = YES;
-  });
-}
-
-// When the end of the list is within `rows_ahead` rows of the view and another page can be loaded: show "Loading more…"
-// and ask once. The app answers with vf_library_append and vf_library_footer. Scrolling asks five rows ahead; a list
-// that arrives is checked with 0, so a page is loaded without scrolling only when the window shows the whole list.
-static void vf_check_near_end(int rows_ahead) {
-  if (!canMore || loadingMore || !rows.count || !table) return;
-  NSRect seen = table.visibleRect;
-  if (NSHeight(table.bounds) - NSMaxY(seen) > rows_ahead * (table.rowHeight + table.intercellSpacing.height) + 1) return;
-  loadingMore = YES;
-  BOOL had = footer != nil;
-  footer = @"Loading more…";
-  if (had) [table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndex:rows.count] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
-  else [table insertRowsAtIndexes:[NSIndexSet indexSetWithIndex:rows.count] withAnimation:NSTableViewAnimationEffectNone];
-  if (on_event) on_event(VF_EV_MORE, (double)rows.count);
-}
-
-// Add lines (and their video ids) at the end of the list, where the footer was; the scroll position stays.
-void vf_library_append(const char *const *lines, const char *const *ids, int n) {
-  NSArray<NSString *> *a = vf_strings(lines, n), *d = vf_strings(ids, n);
-  on_main(^{
-    NSUInteger at = rows.count;
-    rows = [rows ?: @[] arrayByAddingObjectsFromArray:a];
-    rowIds = [rowIds ?: @[] arrayByAddingObjectsFromArray:d];
-    if (a.count) [table insertRowsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, a.count)] withAnimation:NSTableViewAnimationEffectNone];
-  });
-}
-
-// The row under the list (text NULL: none), and whether scrolling near the end asks for another page.
-void vf_library_footer(const char *text, int more) {
-  NSString *t = text ? [NSString stringWithUTF8String:text] : nil;
-  on_main(^{
-    footer = t;
-    canMore = more != 0;
-    loadingMore = NO;
-    [table reloadData];
-    dispatch_async(dispatch_get_main_queue(), ^{ vf_check_near_end(0); });  // a tall window may already show the end
-  });
-}
+NSMenuItem *vf_menu_item(NSString *title, NSString *cmd) { return mitem(title, cmd); }
+void vf_on_main(dispatch_block_t b) { on_main(b); }
+void vf_on_main_sync(dispatch_block_t b) { on_main_sync(b); }

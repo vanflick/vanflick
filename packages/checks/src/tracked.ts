@@ -40,6 +40,7 @@ export const ALLOW: string[] = [
   "packages/*/CLAUDE.md",
   "packages/*/src/**/*.ts",
   "packages/*/src/**/*.swift",
+  "packages/*/src/**/*.m",
   "packages/*/test/**/*.ts",
   "schemas/**/*.json",
   "scripts/*.sh",

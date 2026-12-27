@@ -5,7 +5,11 @@
 // as ytsearch.rs replays them; every fourth page has a Shorts shelf), and <dir>/enrich: details.json, social.json and
 // streams.json, answers for every video (enrich.rs replaces TITLE with the video id). The sizes follow real masked
 // answers: a description of about 1.5 KB, 15 tags, 21 formats, 2 caption tracks.
-// Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search and <PREFIX>_ENRICH_REPLAY=<dir>/enrich.
+// --varied writes one details answer per video instead (dates, likes, lengths and views that differ, titles YouTube
+// translated, Chinese, Japanese and Korean text), so sorting and filtering have something to do: every ninth video hides
+// its likes, video 7 is private, and with --refuse <n> the answer for video n is a bot check.
+// Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search, <PREFIX>_ENRICH_REPLAY=<dir>/enrich and
+// <PREFIX>_FEED_REPLAY=<dir>/feed (one channel's feed with 12 videos).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -18,6 +22,8 @@ const opt = (n: string, d?: string): string => {
 };
 const out = opt("out");
 const rows = Number(opt("rows", "500"));
+const varied = argv.includes("--varied");
+const refuse = Number(opt("refuse", "-1"));
 const search = join(out, "search");
 const enrich = join(out, "enrich");
 mkdirSync(search, { recursive: true });
@@ -101,6 +107,34 @@ while (n < rows) {
   page++;
 }
 
+if (varied) {
+  const original = ["東京の夜を歩く", "서울 밤 산책", "雨夜漫步", "Night walk 🌃"];
+  for (let i = 0; i < rows; i++) {
+    const day = new Date(Date.UTC(2026, 11, 20) - ((i * 37) % 700) * 86400_000 - i * 60_000);
+    const full = {
+      playabilityStatus: { status: "OK" },
+      videoDetails: {
+        videoId: id(i),
+        title: i % 3 ? `Result ${i}: ${text(i, 50)}` : `${original[i % original.length]} ${i}`,
+        lengthSeconds: String(60 * (1 + (i % 59)) + (i % 60)),
+        keywords: [words[i % words.length], `tag${i % 4}`],
+        shortDescription: text(i, 200),
+        viewCount: String((i * 7919) % 1000000),
+      },
+      microformat: {
+        playerMicroformatRenderer: {
+          category: i % 2 ? "Travel & Events" : "Music",
+          publishDate: day.toISOString(),
+          ...(i % 9 ? { likeCount: String((i * 613) % 5000) } : {}),
+        },
+      },
+    };
+    const gone = { playabilityStatus: { status: "LOGIN_REQUIRED", reason: "This video is private" } };
+    const bot = { playabilityStatus: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" } };
+    writeFileSync(join(enrich, `details-${id(i)}.json`), JSON.stringify(i === refuse ? bot : i === 7 ? gone : full));
+  }
+}
+
 const tags = Array.from({ length: 15 }, (_, i) => `${words[i % words.length]}${i}`);
 writeFileSync(
   join(enrich, "details.json"),
@@ -175,5 +209,14 @@ writeFileSync(
       playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: "en" }, { languageCode: "ja", kind: "asr" }] },
     },
   }),
+);
+// A channel's feed with 12 new videos, for <PREFIX>_FEED_REPLAY=<dir>/feed.
+const entry = (i: number) =>
+  `<entry><yt:videoId>f${String(i).padStart(4, "0")}aaaaaa</yt:videoId><yt:channelId>UC${"f".repeat(22)}</yt:channelId>` +
+  `<title>New video ${i}: ${text(i, 40)}</title><published>${new Date(Date.now() - (i + 1) * 5 * 3600_000).toISOString()}</published></entry>`;
+mkdirSync(join(out, "feed"), { recursive: true });
+writeFileSync(
+  join(out, "feed", "feed.xml"),
+  `<feed><title>Some Channel</title>${Array.from({ length: 12 }, (_, i) => entry(i)).join("\n")}</feed>`,
 );
 console.log(JSON.stringify({ search, enrich, rows, pages: page }));

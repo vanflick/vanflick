@@ -725,7 +725,7 @@
             ]
           },
           "youtube_filter": {
-            "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words) and local_only (terms YouTube's search cannot take).",
+            "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words), local_only (the terms and sort keys YouTube's search cannot take, applied to the loaded rows only) and text (both as the window says them).",
             "type": [
               "object",
               "null"
@@ -3407,13 +3407,13 @@
       "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
     },
     {
-      "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns <field,field:width,...>] [--resort] [--visible <first>-<last>]",
+      "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns default|<field,field:width,...>] [--resort] [--visible <first>-<last>] [--select <id,...>]",
       "name": "table",
       "params": {
         "additionalProperties": false,
         "properties": {
           "columns": {
-            "description": "The shown columns in order: field names or {field, width}.",
+            "description": "The shown columns in order: field names or {field, width}. [] is the default columns.",
             "items": {
               "oneOf": [
                 {
@@ -3444,6 +3444,13 @@
           "resort": {
             "description": "Work the shown order out again from the filter and the sort (the Re-sort button).",
             "type": "boolean"
+          },
+          "select": {
+            "description": "The rows selected in the window, by video id ([] selects none); rows the table does not show are left out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "sort": {
             "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order.",
@@ -3526,6 +3533,13 @@
             },
             "type": "array"
           },
+          "selected": {
+            "description": "The video ids of the rows selected in the window, in the shown order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "sort": {
             "items": {
               "properties": {
@@ -3568,6 +3582,10 @@
                 "type": "integer"
               }
             },
+            "type": "object"
+          },
+          "window": {
+            "description": "What the window says under and beside the table: summary, out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
             "type": "object"
           }
         },
@@ -3795,6 +3813,21 @@
             },
             "type": "array"
           },
+          "states": {
+            "description": "With cells: for each row and field, why the cell shows what it shows: known, loading (its request is still to come), unknown (nothing is fetching it: the fetcher stopped, or the request failed) or unavailable (YouTube gives no such value for this video). The window draws the last three as …, ? and —.",
+            "items": {
+              "items": {
+                "enum": [
+                  "known",
+                  "loading",
+                  "unknown",
+                  "unavailable"
+                ]
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
           "summary": {
             "description": "Counts among the loaded rows: loaded, shown, matching, not_matching and unknown (the filter's three answers; a row whose value is not known yet is never a match), out_of_order (rows a Re-sort would move, add or take away: rows never move by themselves), full (500 rows), and text, the line under the table (\"12 match among 160 loaded results · 30 not known yet · 3 rows out of order · Re-sort\").",
             "properties": {
@@ -3831,7 +3864,7 @@
       "summary": "The window's table rows in the shown order (filtered and sorted), as values or as the text each cell shows."
     },
     {
-      "cli": "copy (--ids <id,...> | --all)",
+      "cli": "copy (--ids <id,...> | --selected | --all)",
       "name": "copy",
       "params": {
         "additionalProperties": false,
@@ -3846,6 +3879,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "selected": {
+            "description": "The rows selected in the window, as its Copy command does.",
+            "type": "boolean"
           }
         },
         "type": "object"

@@ -53,7 +53,19 @@ vanflick search big buck bunny --show     # also list them in the window; double
 vanflick search --more                    # the next page of the window's search, added to its list
 ```
 
-The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Scroll near the end of the results and the next page is added under them ("Loading more…"), without videos already listed, until YouTube has no more ("End of results") or the list holds 500 videos. Each page is one request to YouTube's own search API, sent with the system's curl; the next page continues the previous one with the token YouTube returns, so no page is fetched twice (yt-dlp is used only when YouTube's answer cannot be read, and then gives one page). Searching works while a video plays too: the pages are small requests, sent one at a time at background priority so they never slow the video. Only yt-dlp waits until no video plays, and the window says so when a search would need it. Over the socket and MCP the method is `search` with one of `query`, `cursor` (an answer's `next`) or `more`, and `limit` (fetch pages until this many videos, up to 100) and `show`. Shorts are results too. The results behind the window form a table that can be sorted, filtered (one line in the style of Everything: `tokyo length>20m views>1m !is:short`) and copied into a spreadsheet: `vanflick table`, `vanflick rows` and `vanflick copy` ([docs/table.md](docs/table.md)). [docs/search.md](docs/search.md) compares the ways to page and their cost.
+The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Scroll near the end of the results and the next page is added under them ("Loading more…"; while the table is sorted or filtered, the Load buttons do it instead), without videos already listed, until YouTube has no more ("End of results") or the list holds 500 videos. Each page is one request to YouTube's own search API, sent with the system's curl; the next page continues the previous one with the token YouTube returns, so no page is fetched twice (yt-dlp is used only when YouTube's answer cannot be read, and then gives one page). Searching works while a video plays too: the pages are small requests, sent one at a time at background priority so they never slow the video. Only yt-dlp waits until no video plays, and the window says so when a search would need it. Over the socket and MCP the method is `search` with one of `query`, `cursor` (an answer's `next`) or `more`, and `limit` (fetch pages until this many videos, up to 100) and `show`. Shorts are results too. [docs/search.md](docs/search.md) compares the ways to page and their cost.
+
+### The results table
+
+The window lists the results as a table. Each row's exact publish date, likes and other details fill in by themselves, the rows on screen first.
+
+- **Sort** by clicking a header; Shift-click adds a second key. Rows never move by themselves: when new values change their place, the window offers "3 rows out of order · Re-sort".
+- **Filter** the loaded results by typing one line in the style of Everything, such as `tokyo length>20m published:7days views>1m !is:short`. "Search YouTube with These Limits" sends YouTube the parts it understands and says which stayed on your Mac.
+- **Columns:** right-click a header to show, hide or filter by one; drag to move or resize.
+- **Copy** selected rows with ⌘C and paste them into Excel or Numbers. Return or a double-click plays a row.
+- **Save** the columns, sort and filter as a view with the Views button.
+
+The same from the command line: `vanflick table --sort -views --filter 'length>20m'`, `vanflick rows`, `vanflick copy --all`, `vanflick view save <name>`. [docs/table.md](docs/table.md) has every field, the filter language and what each part of the window does.
 
 ## Subscriptions, without an account
 

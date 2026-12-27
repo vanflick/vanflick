@@ -159,3 +159,44 @@ The table's rows, their fetched details and the fetcher (docs/table.md), measure
 - **No thread at idle:** the fetcher's thread ran only while there was work (8 threads at start, 9 while fetching, 6 once idle in a local run).
 - **During playback** the before build refused the search, so its app held no new list. The after build listed 500 new rows and fetched their details while the video played (at background priority), at 2.6 MB more for the app. The player process was within 1 MB.
 - The cache (SQLite) adds about 0.35 MB once opened, measured above.
+
+## The table view, 2026-12-27 (M1)
+
+The window's list became a table with columns, a header, a filter bar and buttons (docs/table.md). Six designs were measured first, as small prototypes on the same M1 Mac mini, 5 runs each. What the table alone added to an empty window, with 500 rows of 20 columns in a 1000×640 window at 1×:
+
+| Design                                                               | Memory added | CPU per scrolled frame | CPU per sort |
+| -------------------------------------------------------------------- | ------------ | ---------------------- | ------------ |
+| One text field per cell (the usual view-based table)                 | 15.1 MB      | 8.3 ms                 | 138 ms       |
+| Cell-based table                                                     | 13.1 MB      | 7.6 ms                 | 34 ms        |
+| Everything drawn in one view of our own, the window's size           | 10.5 MB      | 7.4 ms                 | 24 ms        |
+| The same in a view of the content's size                             | 10.3 MB      | 7.7 ms                 | 25 ms        |
+| **View-based table without cell views, rows draw their cells (chosen)** | **5.4 MB**   | **5.7 ms**             | 35 ms        |
+
+(The sixth was the empty window, the control.) Releasing the table when the window closes gave nothing back (37.6 MB released, 38.0 MB kept, measured on the first design) and made reopening cost 2.5 times the CPU, so the app keeps it.
+
+The app itself, before (main at 3925875, one line of text per row) and after, on the M1 Mac mini with `packages/measure/src/table.ts` as in the section above, with every row's details filled and 12 columns shown. Optimised builds with debug assertions, answering from synthetic files. Physical footprint of the app process in MB:
+
+|                                                            | Before | After |
+| ---------------------------------------------------------- | ------ | ----- |
+| Idle, no window                                            | 12.0   | 11.9  |
+| 20 rows                                                    | 19.3   | 23.0  |
+| 160 rows                                                   | 19.8   | 23.6  |
+| 500 rows                                                   | 20.6   | 24.6  |
+| Playing the local fixture while 500 rows are fetched: app  | 22.0   | 25.6  |
+| the same: player process                                   | 22.8   | 23.5  |
+| Largest while the rows were listed and filled              | 21.2   | 27.5  |
+
+Scrolling 500 filled rows with the default columns, 40 points per display refresh, in a 1000×640 window at 60 Hz (`table-scroll.ts`, 3 runs of 10 s, median):
+
+|                                           | Before | After |
+| ----------------------------------------- | ------ | ----- |
+| CPU per frame                             | 5.0 ms | 6.5 ms |
+| Refreshes missed, of 601 in each run      | 0      | 0     |
+| Idle CPU, window open, everything fetched | 0.02 % | 0.02 % |
+| Threads, idle                             | 7      | 7     |
+
+- **The table costs about 4 MB, nearly all of it fixed:** 20 rows cost as much more as 500 do. Taking parts away one at a time (20 rows) put 1.6 MB on the buttons, 1.5 MB on drawing the cells (the row views' surfaces and the Chinese and Japanese fonts), 0.4 MB on the header and 0.2 MB on the filter field. Buttons that are rarely needed are made when they first are, which saved 0.3 MB.
+- **Rows are not held twice:** the view keeps 4 bytes per row and reads each cell's text when it draws it.
+- **Nothing runs while nothing changes:** no timer and no thread were added.
+- "Missed" counts display-link callbacks that came late in the app. Frames the window server dropped later are not visible to an app.
+- Raw numbers: [memory-2026-12-27-table-view.json](memory-2026-12-27-table-view.json).

@@ -1,6 +1,23 @@
-# The search results table: data side
+# The search results table
 
-The window's list of videos is becoming a table you can sort, filter and copy like a spreadsheet. This page describes the data behind it: the rows, the filter language, sorting, and the interface the table view uses. The view itself comes later.
+The window lists search results as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
+
+## In the window
+
+- **Columns:** at first #, title, channel, length, views, publish date and time, and likes. Right-click a header (or use the Table menu) to show any other field, hide one, or go back to the default columns; drag a header to move its column, drag its edge to resize it.
+- **Sorting:** click a header. The first click sorts in the column's usual direction (most, newest or longest first; text from A), the second the other way, the third goes back to YouTube's order. Shift or Command and a click adds the column as one more key; small numbers after the titles say which key decides first.
+- **Rows never move by themselves.** When details arrive or a page is added, "3 rows out of order · Re-sort" appears under the table; the button (⌘R) puts them in place.
+- **Filter bar:** one line (⌥⌘F), applied while you type (see "Filter" below). A mistake is marked where it is, and the last filter that made sense stays. A header's menu writes terms for its column into the bar, in place of that column's earlier ones. Return or ↓ goes on to the rows.
+- **Search YouTube with These Limits** searches again and sends YouTube what it understands of the filter and the sort. The line under the bar then says what YouTube was asked for and what is applied here only.
+- **More results:** in YouTube's order, scrolling to the end loads the next page. While the table is sorted or filtered it does not, and "Load 20 More" and "Load up to 100 More" are there instead (also after a page that failed). A list holds 500 videos, and the window says so when it is full.
+- **Rows:** click, Shift-click, Command-click and ⌘A select whole rows. ⌘C copies them with a header line, as cells for Excel or Numbers. Return or a double-click plays the row's video.
+- **Views:** the button beside the filter bar (or the Table menu) saves the columns, the sort and the filter under a name, loads one, or deletes one.
+- **Cells without a value:** `…` is still loading, `?` is not known (the fetching stopped, or this request failed), `—` is not available (YouTube gives no such value, such as hidden likes).
+- **Under the table:** how many rows match among the loaded results, how many details are still to come, and why the fetching stopped if it did, with a button to start it again.
+
+New Videos, History and Watch Later are listed as before, one line per video in their own order, without the filter bar. The search's sort and filter wait until the next search.
+
+The columns, the sort and the filter are not kept when the app quits; save them as a view.
 
 ## Rows
 
@@ -18,21 +35,21 @@ A field gets its value from one of these sources:
 
 The title column shows the original title once the details are fetched, and the title as listed (which YouTube may have translated) until then. The listed title, when it differs, is the optional column `title_search`.
 
-A value that is not known yet is left out of a row's JSON and shows as an empty cell.
+A value that is not known yet is left out of a row's JSON. `rows --cells` gives the cells' texts and, in `states`, why each shows what it shows: known, loading, unknown or unavailable.
 
 ## Fetching the details
 
 `crates/player/src/enrich.rs` fetches the details through the system's curl, routed like every other network child (docs/network.md), and never through yt-dlp. Each request asks only for the fields it reads (an `X-Goog-FieldMask` header): the `player` answer is about 1.4 KB instead of about 13 KB. The IOS `player` mask asks for no stream address.
 
-- **When:** by itself, as soon as rows are listed: first the rows on screen (the view reports them with `set_visible`, or `table --visible`), then every loaded row. The shown rows come first, in their order, then the filtered-out ones (whose unknown values may decide whether they match). Details first, then what is fetched only while used.
+- **When:** by itself, as soon as rows are listed: first the rows on screen (the window reports them as it scrolls), then every loaded row. The shown rows come first, in their order, then the filtered-out ones (whose unknown values may decide whether they match). Details first, then what is fetched only while used.
 - **How fast:** one request at a time, about 500 an hour for the three requests together. That is a burst of up to 30 (a screenful), then one every 7.2 s, and never two within a second. The lane is shared with search pages.
 - **During playback:** it keeps going, at Darwin's background priority (low CPU, disk and network priority). Anything that needs yt-dlp waits until no video plays.
 - **Threads:** there is no worker thread at start. One starts when there is something to fetch and ends when nothing is left, so an idle app has none. It has its own stop flag, not the one-slot flag of the extractor's jobs.
-- **Refusals:** an HTTP 429 or 403, or a bot check ("confirm you're not a bot", Google's "sorry" page) stops all fetching. The fetcher says why in `enrich`, in the window's footer ("Details stopped: …") and in app.log, and stays stopped until `enrich start`. It never retries around a refusal and never switches to another client to get past it. Three failed requests in a row (the network, an unreadable answer) stop it the same way. A video YouTube has nothing for (removed, private, members only, behind an age gate) is skipped for the session; it does not stop the rest.
+- **Refusals:** an HTTP 429 or 403, or a bot check ("confirm you're not a bot", Google's "sorry" page) stops all fetching. The fetcher says why in `enrich`, in the window's footer ("Details stopped: …") and in app.log, and stays stopped until `enrich start` or the window's button. It never retries around a refusal and never switches to another client to get past it. Three failed requests in a row (the network, an unreadable answer) stop it the same way. A video YouTube has nothing for (removed, private, members only, behind an age gate) is skipped for the session; it does not stop the rest.
 - **Refresh:** views and likes are fetched again when the details are more than a day old.
 - **Plays:** the answer yt-dlp already gives for a played video (its JSON) fills that video's details, exact comment and subscriber counts, captions and formats, in its row and in the cache, at no request of its own.
 
-`enrich status` gives the progress: state, the current request, what is still pending per source, what was done this session, requests in the last hour, and seconds until the budget allows the next. The socket has no push, so clients poll it.
+`enrich status` gives the progress: state, the current request, what is still pending per source, what was done this session, requests in the last hour, and seconds until the budget allows the next. The socket has no push, so clients poll it; the window gets each change as it happens and has no timer.
 
 Checked against YouTube on 2026-12-26 with a debug build, 9 requests spaced 4.5 s apart. The three masked requests filled published, likes, comments, subscribers, captions, resolution, frame rate and codecs for the first three results of a search.
 
@@ -63,7 +80,7 @@ The search button beside the filter bar (`search <query> --youtube-filter`) send
 - live, HD, 4K, and subtitles for `badge:cc` (not for `has:captions`, which also matches automatic captions that YouTube's filter leaves out);
 - newest first or most viewed first.
 
-YouTube's groups are coarser, so the local filter still applies to what comes back. The answer's `youtube_filter` gives what was sent, in words, and the terms only the local filter can apply: OR groups, NOT terms, views, likes. On 2026-12-26 YouTube took `length>20m published:1year` as "over 20 minutes, uploaded this year", and all 20 results fitted it.
+YouTube's groups are coarser, so the local filter still applies to what comes back. The answer's `youtube_filter` gives what was sent, in words, and what is applied here only: plain words, OR groups, NOT terms, views, likes, and any other sort. On 2026-12-26 YouTube took `length>20m published:1year` as "over 20 minutes, uploaded this year", and all 20 results fitted it.
 
 ## Filter
 
@@ -86,7 +103,7 @@ One line, in the style of the Everything search tool, applied to the loaded rows
 
 A plain word searches the titles (the original and the listed one) and the channel's name. A word with a colon that is not a field (`re:zero`) is an error; put it in quotes to search for the text.
 
-**Unknown values.** A row whose value is not known yet is never counted as a match, not even under `!`. Every row is a match, not a match, or unknown, and the summary gives all three counts: "12 match among 160 loaded results · 30 not known yet".
+**Unknown values.** A row whose value is not known yet is never counted as a match, not even under `!`. Every row is a match, not a match, or unknown, and the summary counts them: "12 match among 160 loaded results · 30 not known yet".
 
 **Errors.** A filter that does not parse is refused with what is wrong and where, and nothing changes: `filter: views takes a count like 500, 10k or 1.5m, not lots (at character 7)`.
 
@@ -104,15 +121,15 @@ A plain word searches the titles (the original and the listed one) and the chann
 
 The summary's `out_of_order` counts what a Re-sort would change: the rows it would move (counted as the fewest rows to pick up and put back), plus those it would add or take away. The window shows it as "3 rows out of order · Re-sort".
 
-While the table is sorted or filtered, scrolling to the end no longer loads the next page: the new rows would land out of order. The view's "Load 20 more" and "Load up to 100 more" buttons send `search` with `more` and `limit` 20 or 100.
+While the table is sorted or filtered, scrolling to the end no longer loads the next page: the new rows would land out of order. The window's "Load 20 More" and "Load up to 100 More" buttons send `search` with `more` and `limit` 20 or 100.
 
 ## Control protocol and command line
 
 | Method  | Command line                                                                                                           | What it does                                                                                                                                                                        |
 | ------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `table` | `vanflick table [--sort views,-published] [--filter '…'] [--columns title,views:90,likes] [--resort] [--visible 0-24]` | Sets up the table: the shown columns (with widths), the sort and the filter. Every value is checked before anything changes. Prints the table's state, its summary and every field. |
+| `table` | `vanflick table [--sort views,-published] [--filter '…'] [--columns title,views:90,likes] [--resort] [--visible 0-24] [--select id,id]` | Sets up the table: the shown columns (with widths; `default` for the usual ones), the sort, the filter and the selected rows. Every value is checked before anything changes. Prints the table's state, its summary, what the window says (`window`) and every field. |
 | `rows`  | `vanflick rows [--offset n] [--limit n] [--fields a,b] [--cells]`                                                      | The rows in the shown order, as JSON values or as the text each cell shows.                                                                                                         |
-| `copy`  | `vanflick copy --ids a,b \| --all`                                                                                     | Rows as tab-separated text with a header line, which Excel and Numbers paste as cells.                                                                                              |
+| `copy`  | `vanflick copy --ids a,b \| --selected \| --all`                                                                                     | Rows as tab-separated text with a header line, which Excel and Numbers paste as cells.                                                                                              |
 | `enrich` | `vanflick enrich [start\|stop\|status]` | The fetcher's progress; start (also after a refusal), stop. |
 | `cache` | `vanflick cache [status\|clear]` | The cache's size; clear it. |
 | `view` | `vanflick view save\|load\|delete <name>`, `view list`, `view export <name>` | Saved views. |
@@ -120,23 +137,32 @@ While the table is sorted or filtered, scrolling to the end no longer loads the 
 
 MCP has the same tools, since the MCP adapter generates its tools from the protocol's schema.
 
-## The interface for the table view
+The window and these methods work on the same table, so a change from either shows in both: a filter set from the command line appears in the filter bar, and a column dragged in the window is in `vanflick table`.
 
-The view, whichever macOS control it uses, needs these from `Table` (`crates/player/src/table.rs`). All of them run in the app process, on any thread, under the controller's lock.
+| In the window                               | From the command line, the socket or MCP                     |
+| ------------------------------------------- | ------------------------------------------------------------ |
+| A click on a header                         | `table --sort`                                               |
+| The filter bar and the headers' terms       | `table --filter`                                             |
+| Columns shown, hidden, moved, resized       | `table --columns`                                            |
+| Re-sort                                     | `table --resort`                                             |
+| Selected rows, ⌘C                           | `table --select`, `copy --selected`                          |
+| Return or a double-click                    | `play` with the row's `url`                                  |
+| Search YouTube with These Limits            | `search <query> --youtube-filter --show`                     |
+| Load 20 More, Load up to 100 More           | `search --more --limit 20`, `--limit 100`                    |
+| Views                                       | `view save`, `load`, `list`, `delete`                        |
+| Fetch Details Again                         | `enrich start`                                               |
+| Clear Table Cache (the app's menu)          | `cache clear`                                                |
 
-| Need                                    | Call                                                                                                                       |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Columns: field, title, kind, width      | `columns()`, and `rows::FIELDS[field]` for the title, kind and description                                                 |
-| Number of shown rows                    | `len()`                                                                                                                    |
-| What a row is                           | `id_at(pos)` gives the video id, `row_at(pos)` the typed row                                                               |
-| A cell's text                           | `cell(pos, field, now)`: dates as 2026-12-08 14:13 in this Mac's time zone, lengths as 1:02:03, numbers without separators |
-| A click on a header                     | `set_sort(keys)`; a header menu writes `field:…` terms into the filter bar and calls `set_filter(text)`                    |
-| The filter bar                          | `set_filter(text)` returns the parse error with its position                                                               |
-| Columns resized, moved, shown or hidden | `set_columns(columns)`                                                                                                     |
-| The Re-sort button                      | `resort()`                                                                                                                 |
-| The line under the table                | `summary()` (counts, `out_of_order`, text)                                                                                 |
-| Scrolling                               | `set_visible(first, last)`, so the details of the rows on screen are fetched first                                         |
-| Copy                                    | `copy(ids)` with the selected rows' ids                                                                                    |
-| Double-click or Return                  | the app's command handler gets `pick:<video id>`, as the current list sends it                                             |
+## The view
 
-A saved view is `view_json()` and `apply_view(v)`: the columns, the sort and the filter. The fetcher's state for a progress line is `enrich status`. The view should poll it about once a second while it is running, and show `stopped.reason` when the fetcher stops.
+`crates/player/src/grid.m` is the table control and `library.m` the window's content around it. The control is AppKit's view-based `NSTableView` with no cell views: each `NSTableRowView` draws its row's cells with Core Text. That was the lightest of the designs measured (docs/memory.md), and it keeps AppKit's header, column moves, selection, keyboard and scrolling.
+
+- **It holds no rows.** It keeps the shown order as row indexes (4 bytes each) and asks for a cell's text when it draws that cell (`crates/player/src/tableview.rs`). An index names the same video for as long as the list is the same, so opening, copying and selecting go by video id even when the order changed a moment ago.
+- **When a value arrives, only its cell is redrawn** (`Table::update_cells` says which cells look different). A sort or a filter gives the row views on screen their new rows instead of reloading the table.
+- **Locks:** the table has a lock of its own, taken after the controller's and held for moments. The main thread takes only that one: the controller's can be held for seconds while a video starts.
+- **Accessibility:** AppKit's own rows for such a table have cells without text, so the table gives its own elements, one per row and per cell with no view behind them, made when a client such as VoiceOver asks. A cell's label is its column and its value is its text, or "loading", "not known" or "not available". Pressing a row opens it.
+- **Closing the window keeps the table:** releasing it gave nothing back when measured, and building it again cost more.
+
+The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`) and shows either a table or a plain list of lines, which is how the feed, history and Watch Later use it.
+
+`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-scroll.ts` measures scrolling.

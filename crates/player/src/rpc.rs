@@ -123,7 +123,9 @@ fn table_state_schema() -> Value {
         "sort": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}}},
         "filter": {"type": "string"},
         "on_demand": {"type": "array", "items": {"enum": ["social", "streams"]}, "description": "Sources fetched only while used that a shown column, the filter or the sort uses now."},
+        "selected": {"type": "array", "items": {"type": "string"}, "description": "The video ids of the rows selected in the window, in the shown order."},
         "summary": summary_schema(),
+        "window": {"type": "object", "description": "What the window says under and beside the table: summary, out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only)."},
         "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description."}}})
 }
 
@@ -135,13 +137,14 @@ fn summary_schema() -> Value {
 
 fn table_method() -> Value {
     json!({"name": "table", "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. With no params it changes nothing.",
-        "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns <field,field:width,...>] [--resort] [--visible <first>-<last>]",
+        "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns default|<field,field:width,...>] [--resort] [--visible <first>-<last>] [--select <id,...>]",
         "params": {"type": "object", "additionalProperties": false, "properties": {
             "sort": {"type": "array", "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}, "required": ["field"]}]}},
             "filter": {"type": "string", "description": "The filter line (filter.rs): space AND, | OR (binds before AND), ! NOT, \"phrases\", field:value, field>v, field:a..b, units by field (length:>20m, views>1m, published:7days), field:unknown, is:short, has:captions. A parse error says where, and changes nothing."},
-            "columns": {"type": "array", "description": "The shown columns in order: field names or {field, width}.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "width": {"type": "integer"}}, "required": ["field"]}]}},
+            "columns": {"type": "array", "description": "The shown columns in order: field names or {field, width}. [] is the default columns.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "width": {"type": "integer"}}, "required": ["field"]}]}},
             "resort": {"type": "boolean", "description": "Work the shown order out again from the filter and the sort (the Re-sort button)."},
-            "visible": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2, "description": "The first and last shown positions the window shows now: their details are fetched first."}}},
+            "visible": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2, "description": "The first and last shown positions the window shows now: their details are fetched first."},
+            "select": {"type": "array", "items": {"type": "string"}, "description": "The rows selected in the window, by video id ([] selects none); rows the table does not show are left out."}}},
         "result": table_state_schema()})
 }
 
@@ -156,14 +159,16 @@ fn rows_method() -> Value {
         "result": {"type": "object", "properties": {
             "rows": {"type": "array", "items": crate::rows::row_schema(None)},
             "offset": {"type": "integer"}, "fields": {"type": "array", "items": {"type": "string"}},
+            "states": {"type": "array", "description": "With cells: for each row and field, why the cell shows what it shows: known, loading (its request is still to come), unknown (nothing is fetching it: the fetcher stopped, or the request failed) or unavailable (YouTube gives no such value for this video). The window draws the last three as …, ? and —.", "items": {"type": "array", "items": {"enum": ["known", "loading", "unknown", "unavailable"]}}},
             "summary": summary_schema()}}})
 }
 
 fn copy_method() -> Value {
     json!({"name": "copy", "summary": "Rows of the window's table as tab-separated text with a header line, the shown columns in their order, as a spreadsheet such as Excel pastes them.",
-        "cli": "copy (--ids <id,...> | --all)",
+        "cli": "copy (--ids <id,...> | --selected | --all)",
         "params": {"type": "object", "additionalProperties": false, "properties": {
             "ids": {"type": "array", "items": {"type": "string"}, "description": "The selected rows' video ids (whole-row selection); they come out in the shown order."},
+            "selected": {"type": "boolean", "description": "The rows selected in the window, as its Copy command does."},
             "all": {"type": "boolean", "description": "Every shown row."}}},
         "result": {"type": "object", "properties": {"text": {"type": "string"}, "rows": {"type": "integer"}}}})
 }
@@ -229,7 +234,7 @@ pub fn schema() -> Value {
                 "show": {"type": "boolean", "default": false, "description": "Also list the results in the app's window and bring it forward."},
                 "youtube_filter": {"type": "boolean", "default": false, "description": "With query: send YouTube the limits of the table's filter and sort that its own search understands (upload date within an hour, day, week, month or year; under 4, 4 to 20 or over 20 minutes; live, HD, 4K, subtitles; newest or most viewed first): the button beside the filter bar. The local filter still applies to what comes back."}}},
              "result": {"type": "object", "required": ["results", "next"], "properties": {
-                "youtube_filter": {"type": ["object", "null"], "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words) and local_only (terms YouTube's search cannot take)."},
+                "youtube_filter": {"type": ["object", "null"], "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words), local_only (the terms and sort keys YouTube's search cannot take, applied to the loaded rows only) and text (both as the window says them)."},
                 "query": {"type": ["string", "null"], "description": "Null when a cursor continued a search the app did not list."},
                 "results": {"type": "array", "items": list_row.clone()},
                 "next": {"type": ["string", "null"], "description": "The cursor for the following page; null at the end of the results, or when the window's list is full."},
