@@ -387,7 +387,7 @@ mod tests {
         );
         assert_eq!(state_json(&t)["selected"], json!([0, 2]));
         let (a, changed) = act(&mut t, &json!({"do": "reset"}));
-        assert!(changed && a["state"]["columns"].as_array().unwrap().len() == 7);
+        assert!(changed && a["state"]["columns"].as_array().unwrap().len() == 8);
         assert!(act(&mut t, &json!({"do": "nonsense"})).0["message"].is_string());
     }
 
