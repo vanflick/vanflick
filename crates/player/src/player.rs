@@ -161,6 +161,11 @@ pub fn sound_track(has: bool) {
     sound(|s| s.track = Some(has));
 }
 
+/// Tell the app where the video is, so it can go on from there should this process die (app.rs `Place`).
+pub fn at(position_s: f64) {
+    emit(json!({"event": "at", "position_s": position_s}));
+}
+
 /// What to pick for this video: the play request's codec, else the chosen codec, else the settings order (auto).
 fn want_codecs(settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) -> Vec<String> {
     codec_order(settings, play_codec.or(Some(prefs.codec.as_str())))
@@ -345,6 +350,7 @@ fn play(params: &Value) -> Result<Value, String> {
         c.url = Some(url.clone());
         let (volume, muted) = (c.volume, c.mute);
         sound(|s| (s.track, s.volume, s.muted, s.said) = (None, volume, muted, Some(""))); // said again in any case
+        at(start_s); // after the last word of the video before
         emit(json!({"event": "notice", "text": null})); // a new video: also forgets a line the person closed
         gen_now = c.generation;
         (c.settings.clone(), c.prefs.clone())

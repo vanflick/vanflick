@@ -17,7 +17,7 @@ use gstreamer_video::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// GStreamer's applemedia plugin attaches this meta to VideoToolbox output (sys/applemedia/corevideobuffer.h). The
@@ -433,6 +433,8 @@ impl Session {
                 watch: watch.clone(),
                 lose_clock_at: test_clock_lost(),
                 sync: sync::Reporter::default(),
+                audio_only: o.audio_only,
+                told_s: None,
             };
             let start_s = o.start_s;
             let audio_only = o.audio_only;
@@ -467,7 +469,7 @@ impl Session {
                                 && (w.counters.enqueued.load(Relaxed) > 0 || w.counters.audio_buffers.load(Relaxed) > 0)
                             {
                                 start_check = None;
-                                let pos = p.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9);
+                                let pos = position_of(&p).map(|t| t.nseconds() as f64 / 1e9);
                                 if pos.is_some_and(|x| x + 5.0 < target) {
                                     log(&format!(
                                         "the start position {target:.1} s was not taken (at {:.1} s); seeking again",
@@ -558,7 +560,7 @@ impl Session {
                                 "kind": "clock_lost",
                                 "trigger": "pipeline",
                                 "unix_s": unix_now(),
-                                "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+                                "position_s": position_of(&p).map(|t| secs(t.nseconds() as i64)),
                                 "clock": clock_facts(&p),
                                 "source": msg.src().map(|s| s.name().to_string()),
                                 "restarted_clock": resume,
@@ -618,7 +620,7 @@ impl Session {
                                         crate::player::message("Loading…");
                                     }
                                     // Going to NULL also drops the failed attempt's other messages from the bus.
-                                    let _ = p.set_state(gst::State::Null);
+                                    close(&p);
                                     let until = Instant::now() + Duration::from_secs_f64(pause);
                                     while Instant::now() < until && !stopping.load(Relaxed) {
                                         std::thread::sleep(Duration::from_millis(20));
@@ -777,7 +779,7 @@ impl Session {
     }
 
     pub fn position(&self) -> Option<f64> {
-        self.pipeline.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9)
+        position_of(&self.pipeline).map(|t| t.nseconds() as f64 / 1e9)
     }
 
     pub fn duration(&self) -> Option<f64> {
@@ -868,6 +870,10 @@ impl Session {
         let before = self.counters.audio_buffers.load(Relaxed);
         // The new sink opens its device before the swap, and the old one closes after it, so the gap is only the swap.
         let new = osx_sink(Some(device)).ok_or("osxaudiosink is missing")?;
+        // It joins without a preroll. A sink that prerolls takes the whole playing pipeline to PAUSED and back by itself,
+        // and that way the pipeline does not note how far it had come: it then took the new sink's clock with the running
+        // time of the last real pause, so sound and picture stood still for as long as had been played since.
+        new.set_property("async", false);
         new.set_state(gst::State::Ready)
             .map_err(|e| format!("the new output did not open: {e}"))?;
         let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -883,6 +889,7 @@ impl Session {
                     bin.add(&new).map_err(|e| e.to_string())?;
                     ghost.set_target(new.static_pad("sink").as_ref()).map_err(|e| e.to_string())?;
                     new.sync_state_with_parent().map_err(|e| e.to_string())?;
+                    new.set_property("async", true); // for every later pause, as any sink
                     Ok((old, at))
                 })();
                 if let Some(tx) = tx.lock().unwrap().take() {
@@ -907,9 +914,8 @@ impl Session {
                 return Err(e);
             }
         };
-        std::thread::spawn(move || {
-            let _ = old.set_state(gst::State::Null); // closes the old device, off the streaming path
-        });
+        let (pl, paused, waiting) = (self.pipeline.downgrade(), self.user_paused.clone(), self.buffering.clone());
+        std::thread::spawn(move || retire(old, pl, paused, waiting));
         ffi::output_follow(Some(device)); // the picture waits for the new device's delay from here on
         let v = json!({
             "from": from, "to": device.to_string(), "name": ffi::audio_device_name(device), "unix_s": unix_now(),
@@ -1009,6 +1015,47 @@ impl Session {
     }
 }
 
+/// How long a pipeline may keep the clock of a sink that has left it before it is paused and played to take another.
+const CLOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// Close an audio sink that another has replaced, once nothing times itself by its clock any more.
+///
+/// The pipeline's clock is the audio sink's own, and it stays the old one's for a moment after the swap: the new sink
+/// waits on it for its first sample, and the picture is timed by it. Closing the old sink then frees what that clock
+/// reads (see `CLOCK`): the player crashed on overwritten memory, or the clock stood still and with it sound and picture.
+/// So the old sink stays open, playing silence, until the pipeline has another clock and the last holder of the old one
+/// has let go. The pipeline changes its clock when it hears that the sink left (ClockLost, on the bus thread); when it
+/// has not, it is paused and played here.
+fn retire(old: gst::Element, pl: gst::glib::WeakRef<gst::Element>, paused: Arc<AtomicBool>, buffering: Arc<AtomicBool>) {
+    if let Some(clock) = old.provide_clock() {
+        let started = Instant::now();
+        let mut since = started;
+        // The sink's own reference and this one.
+        while clock.ref_count() > 2 {
+            if since.elapsed() > CLOCK_WAIT
+                && let Some(p) = pl.upgrade()
+                && p.clock().as_ref() == Some(&clock)
+                && !paused.load(Relaxed)
+                && !buffering.load(Relaxed)
+            {
+                log("sound: the pipeline still ran on the old output's clock; selecting the new one's");
+                let _ = p.set_state(gst::State::Paused);
+                let _ = p.set_state(gst::State::Playing);
+                if paused.load(Relaxed) || buffering.load(Relaxed) {
+                    let _ = p.set_state(gst::State::Paused); // asked for meanwhile
+                }
+                since = Instant::now();
+            }
+            // Some 20 ms while playing; when paused right after the move, until playback goes on.
+            let held = started.elapsed() > Duration::from_secs(2);
+            std::thread::sleep(Duration::from_millis(if held { 250 } else { 10 }));
+        }
+        // GStreamer's sinks look at their clock for a moment without holding it.
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = old.set_state(gst::State::Null); // closes the old device
+}
+
 /// The audio sink's output device, when it says (osxaudiosink: the Core Audio id of the device it opened).
 fn device_of(sink: &gst::Element) -> Option<String> {
     let p = sink.find_property("device")?;
@@ -1051,7 +1098,7 @@ impl Drop for Session {
     /// Memory GStreamer keeps for the life of a process is given back when the player process exits (app.rs).
     fn drop(&mut self) {
         self.stopping.store(true, Relaxed);
-        let _ = self.pipeline.set_state(gst::State::Null);
+        close(&self.pipeline);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -1126,12 +1173,30 @@ fn sync_reading(p: &gst::Element, c: &Counters) -> Option<sync::Reading> {
     (running > ffi::output_delay_ns()).then(|| sync::read(sound, picture, s(running), s(layer), s(ffi::output_delay_ns()), &clock))
 }
 
+/// Held for reading by whoever reads the pipeline's clock, for writing while a pipeline closes (`close`). The clock is
+/// the audio sink's, and reading it looks into the sink's ring buffer with no lock and no reference
+/// (`gst_audio_base_sink_get_time`), which the sink frees on its way to NULL: a reading at that moment uses freed memory
+/// (docs/sync.md). A position is a reading too.
+static CLOCK: RwLock<()> = RwLock::new(());
+
+/// Close a pipeline while nobody reads its clock.
+fn close(p: &gst::Element) {
+    let _closed = CLOCK.write().unwrap();
+    let _ = p.set_state(gst::State::Null);
+}
+
+fn position_of(p: &gst::Element) -> Option<gst::ClockTime> {
+    let _open = CLOCK.read().unwrap();
+    p.query_position::<gst::ClockTime>()
+}
+
 fn running_now(p: &gst::Element) -> Option<i64> {
     raw_running(p).map(|r| r.max(0))
 }
 
 /// The pipeline clock minus its base time in ns: negative while the clock is behind its base time.
 fn raw_running(p: &gst::Element) -> Option<i64> {
+    let _open = CLOCK.read().unwrap();
     let clock = p.clock()?;
     let base = p.base_time()?;
     Some(clock.time().nseconds() as i64 - base.nseconds() as i64)
@@ -1139,6 +1204,7 @@ fn raw_running(p: &gst::Element) -> Option<i64> {
 
 /// The raw pipeline clock, for the record: its name, time and the pipeline's base time.
 fn clock_facts(p: &gst::Element) -> Value {
+    let _open = CLOCK.read().unwrap();
     match p.clock() {
         Some(c) => json!({
             "name": c.name().to_string(),
@@ -1233,7 +1299,7 @@ impl Pull {
                     "kind": "clock",
                     "trigger": "pull_thread",
                     "unix_s": unix_now(),
-                    "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+                    "position_s": position_of(p).map(|t| secs(t.nseconds() as i64)),
                     "clock_running_s": clock_s,
                     "clock": clock_facts(p),
                     "layer_clock_s": secs(ffi::presenter_time_ns()),
@@ -1295,7 +1361,7 @@ impl Pull {
             "kind": kind,
             "trigger": if requested { "watchdog" } else { "pull_thread" },
             "unix_s": unix_now(),
-            "position_s": p.query_position::<gst::ClockTime>().map(|t| secs(t.nseconds() as i64)),
+            "position_s": position_of(p).map(|t| secs(t.nseconds() as i64)),
             "running_time_s": running_now(p).map(secs),
             "last_frame_s": (last_rt >= 0).then(|| secs(last_rt)),
             "layer": layer,
@@ -1543,6 +1609,9 @@ struct WatchCtx {
     /// Test only: the audio sink reports its clock lost at this running time (test_clock_lost), once.
     lose_clock_at: Option<i64>,
     sync: sync::Reporter,
+    audio_only: bool,
+    /// The position the app was last told (player.rs `at`).
+    told_s: Option<f64>,
 }
 
 impl WatchCtx {
@@ -1587,16 +1656,25 @@ impl WatchCtx {
         let (on_screen, age_ms) = ffi::presenter_watch();
         let (total, dropped, _) = ffi::presenter_metrics();
         let shown = (on_screen && total >= 0 && (0..5000).contains(&age_ms)).then(|| total - dropped.max(0));
+        // Where the video is, for the app to go on from should this process die. Not before a start position or a seek
+        // has been reached, when the position says something else.
+        let there = match self.audio_only {
+            true => c.audio_buffers.load(Relaxed) > 0 && self.playing.load(Relaxed),
+            false => enqueued > 0 && !self.seeking.load(Relaxed),
+        };
+        let position_s = there.then(|| position_of(p)).flatten().map(|t| t.nseconds() as f64 / 1e9);
+        if let Some(at_s) = position_s
+            && self.told_s.is_none_or(|t| (t - at_s).abs() >= 1.0)
+        {
+            self.told_s = Some(at_s);
+            crate::player::at(at_s);
+        }
         let s = watchdog::Sample {
             at,
             expected,
             enqueued,
             shown,
-            position_s: if expected {
-                p.query_position::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9)
-            } else {
-                None
-            },
+            position_s: position_s.filter(|_| expected),
             audio_buffers: c.audio_buffers.load(Relaxed),
             layer_clock_ns: ffi::presenter_time_ns(),
         };
