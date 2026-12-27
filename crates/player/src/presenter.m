@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 
 typedef void (*vf_event_fn)(int event, double value);
-enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_PICK = 8, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11,
+enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11,
        VF_EV_VIDEO_CLOSE = 12, VF_EV_VIDEO_VIEW = 13, VF_EV_MORE = 20 };
 // Menu commands (the Playback menu and the video's context menu) go to the app as text, e.g. "set:quality=720".
 typedef void (*vf_command_fn)(const char *cmd);
@@ -868,17 +868,25 @@ int vf_pixelbuffer_has_iosurface(CVPixelBufferRef pb) { return CVPixelBufferGetI
 static NSSearchField *search;
 static NSTableView *table;
 static NSArray<NSString *> *rows;
+// The video id of each row: a pick names the video, never a row number (the app's list may have changed meanwhile).
+static NSArray<NSString *> *rowIds;
 // The dim row under the list ("Loading more…", "End of results"), or nil; whether another page can be asked for, and
 // whether one is on its way.
 static NSString *footer;
 static BOOL canMore, loadingMore;
 static void vf_check_near_end(int rows_ahead);
 
+// Play the video of row r: the app gets "pick:<video id>" on its command handler.
+static void vf_pick_row(NSInteger r) {
+  if (r < 0 || r >= (NSInteger)rowIds.count || !on_command) return;
+  on_command([[@"pick:" stringByAppendingString:rowIds[(NSUInteger)r]] UTF8String]);
+}
+
 @interface VFTable : NSTableView
 @end
 @implementation VFTable
 - (void)keyDown:(NSEvent *)e {
-  if ((e.keyCode == 36 || e.keyCode == 76) && self.selectedRow >= 0 && on_event) on_event(VF_EV_PICK, (double)self.selectedRow);  // Return
+  if ((e.keyCode == 36 || e.keyCode == 76) && self.selectedRow >= 0) vf_pick_row(self.selectedRow);  // Return
   else [super keyDown:e];
 }
 @end
@@ -911,8 +919,7 @@ static void vf_check_near_end(int rows_ahead);
   if (on_event && s.stringValue.length) on_event(VF_EV_SEARCH, 0);
 }
 - (void)rowPicked:(id)sender {
-  NSInteger r = table.clickedRow;
-  if (r >= 0 && on_event) on_event(VF_EV_PICK, (double)r);
+  vf_pick_row(table.clickedRow);
 }
 - (void)showHistory:(id)sender {
   if (on_event) on_event(VF_EV_HISTORY, 0);
@@ -999,13 +1006,20 @@ char *vf_library_query(void) {
   return out;
 }
 
-// Show these lines as the list (n = 0 empties it); query, when given, goes into the search field.
-void vf_library_set(const char *query, const char *const *lines, int n) {
+static NSArray<NSString *> *vf_strings(const char *const *s, int n) {
   NSMutableArray<NSString *> *a = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(n, 0)];
-  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:lines[i]] ?: @""];
+  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:s[i]] ?: @""];
+  return a;
+}
+
+// Show these lines as the list (n = 0 empties it), each with its video id; query, when given, goes into the search
+// field.
+void vf_library_set(const char *query, const char *const *lines, const char *const *ids, int n) {
+  NSArray<NSString *> *a = vf_strings(lines, n), *d = vf_strings(ids, n);
   NSString *q = query ? [NSString stringWithUTF8String:query] : nil;
   on_main(^{
     rows = a;
+    rowIds = d;
     footer = nil;
     canMore = loadingMore = NO;
     if (q) search.stringValue = q;
@@ -1030,13 +1044,13 @@ static void vf_check_near_end(int rows_ahead) {
   if (on_event) on_event(VF_EV_MORE, (double)rows.count);
 }
 
-// Add lines at the end of the list, where the footer was; the scroll position stays.
-void vf_library_append(const char *const *lines, int n) {
-  NSMutableArray<NSString *> *a = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(n, 0)];
-  for (int i = 0; i < n; i++) [a addObject:[NSString stringWithUTF8String:lines[i]] ?: @""];
+// Add lines (and their video ids) at the end of the list, where the footer was; the scroll position stays.
+void vf_library_append(const char *const *lines, const char *const *ids, int n) {
+  NSArray<NSString *> *a = vf_strings(lines, n), *d = vf_strings(ids, n);
   on_main(^{
     NSUInteger at = rows.count;
     rows = [rows ?: @[] arrayByAddingObjectsFromArray:a];
+    rowIds = [rowIds ?: @[] arrayByAddingObjectsFromArray:d];
     if (a.count) [table insertRowsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, a.count)] withAnimation:NSTableViewAnimationEffectNone];
   });
 }

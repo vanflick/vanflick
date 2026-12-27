@@ -1,0 +1,879 @@
+//! The table's filter: one line typed in the style of the Everything search tool, applied locally to the loaded rows.
+//!
+//! - A space between terms means AND; `|` means OR and binds before AND (`a b|c` is a AND (b OR c)); `!` negates a
+//!   term; a lone `and` between terms is ignored.
+//! - A plain word or a "quoted phrase" searches the titles (the original and the listed one) and the channel's name.
+//! - `field:value` (or `field=value`) compares one field: text and list fields contain the value; numbers, counts,
+//!   lengths and dates compare with `field:>v`, `field>v`, `>=`, `<`, `<=`, or a range `a..b` (either end may be left
+//!   out). `field:unknown` matches rows whose value is not known yet; `is:live` is `live:yes`; `has:captions` matches
+//!   rows where the field is known and not empty.
+//! - Units follow the field: lengths take h, m and s (`20m`, `1h30m`, `1:30:00`; a bare number is minutes); counts take
+//!   k, m and b (`1m` is a million); dates are `2026`, `2026-12`, `2026-12-08`, `today`, `yesterday`, or relative
+//!   (`7days`, `2weeks`, `3months`, `1year`, `24h`): `published:7days` and `published>7days` are the last seven days,
+//!   `published<7days` older than that. Resolution takes 1080, 1080p and 4k.
+//!
+//! A row whose value is not known yet is never counted as a match, not even under `!`: each row is a match, not a
+//! match, or unknown (three-valued logic), and the counts say how many of each.
+use crate::rows::{self, FIELDS, Kind, Row, Val};
+
+/// A filter that did not parse: where (in characters from 0) and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub position: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} (at character {})", self.message, self.position + 1)
+    }
+}
+
+/// The answer for one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Truth {
+    Yes,
+    No,
+    Unknown,
+}
+
+impl Truth {
+    fn not(self) -> Truth {
+        match self {
+            Truth::Yes => Truth::No,
+            Truth::No => Truth::Yes,
+            Truth::Unknown => Truth::Unknown,
+        }
+    }
+    fn of(b: bool) -> Truth {
+        if b { Truth::Yes } else { Truth::No }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Op {
+    /// Contains (text, list) or equals (numbers, bools, a date's day or month).
+    Is,
+    Eq,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Range(Option<Bound>, Option<Bound>),
+}
+
+/// A compared value, already in the field's unit. A date is an interval [from, to).
+#[derive(Debug, Clone, PartialEq)]
+enum Bound {
+    Num(f64),
+    Interval(i64, i64),
+    /// A time ago ("7days"): from then until now. `>` and `:` mean since then, `<` before then.
+    Since(i64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Test {
+    /// Free text: the titles and the channel contain it (already in lower case).
+    Text(String),
+    Unknown(usize),
+    Has(usize),
+    Str(usize, Op, String),
+    Num(usize, Op, Bound),
+    /// A list's number of entries.
+    Count(usize, Op, Bound),
+    Bool(usize, bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Term {
+    negated: bool,
+    test: Test,
+}
+
+/// A parsed filter: AND of ORs of terms.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Filter {
+    all: Vec<Vec<Term>>,
+}
+
+/// How many rows match, do not match, and are not known yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Counts {
+    pub matching: usize,
+    pub not_matching: usize,
+    pub unknown: usize,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// The fields the filter reads (so the fetcher fills the ones fetched only while used).
+    pub fn fields(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self
+            .all
+            .iter()
+            .flatten()
+            .filter_map(|t| match &t.test {
+                Test::Text(_) => None,
+                Test::Unknown(f) | Test::Has(f) | Test::Str(f, ..) | Test::Num(f, ..) | Test::Count(f, ..) | Test::Bool(f, _) => Some(*f),
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn eval(&self, r: &Row, now: i64) -> Truth {
+        let mut out = Truth::Yes;
+        for group in &self.all {
+            let mut g = Truth::No;
+            for t in group {
+                let mut v = t.test.eval(r, now);
+                if t.negated {
+                    v = v.not();
+                }
+                if v == Truth::Yes {
+                    g = Truth::Yes;
+                    break;
+                }
+                if v == Truth::Unknown {
+                    g = Truth::Unknown;
+                }
+            }
+            match g {
+                Truth::No => return Truth::No,
+                Truth::Unknown => out = Truth::Unknown,
+                Truth::Yes => {}
+            }
+        }
+        out
+    }
+
+    pub fn counts<'a>(&self, rows: impl IntoIterator<Item = &'a Row>, now: i64) -> Counts {
+        let mut c = Counts::default();
+        for r in rows {
+            match self.eval(r, now) {
+                Truth::Yes => c.matching += 1,
+                Truth::No => c.not_matching += 1,
+                Truth::Unknown => c.unknown += 1,
+            }
+        }
+        c
+    }
+}
+
+fn contains_ci(hay: &str, needle_lower: &str) -> bool {
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        return hay.to_ascii_lowercase().contains(needle_lower);
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+fn cmp_num(op: &Op, x: f64, b: &Bound) -> bool {
+    let n = match b {
+        Bound::Num(n) => *n,
+        Bound::Interval(..) | Bound::Since(_) => return false,
+    };
+    match op {
+        Op::Is | Op::Eq => x == n,
+        Op::Gt => x > n,
+        Op::Ge => x >= n,
+        Op::Lt => x < n,
+        Op::Le => x <= n,
+        Op::Range(..) => false,
+    }
+}
+
+fn cmp_date(op: &Op, x: i64, b: &Bound) -> bool {
+    let (from, to) = match b {
+        Bound::Interval(a, z) => (*a, *z),
+        Bound::Since(a) => return if matches!(op, Op::Lt | Op::Le) { x < *a } else { x >= *a },
+        Bound::Num(_) => return false,
+    };
+    match op {
+        Op::Is | Op::Eq => x >= from && x < to,
+        Op::Gt => x >= to,
+        Op::Ge => x >= from,
+        Op::Lt => x < from,
+        Op::Le => x < to,
+        Op::Range(..) => false,
+    }
+}
+
+fn in_range(lo: &Option<Bound>, hi: &Option<Bound>, x: f64) -> bool {
+    let low = match lo {
+        Some(Bound::Num(n)) => x >= *n,
+        Some(Bound::Interval(a, _)) | Some(Bound::Since(a)) => x >= *a as f64,
+        None => true,
+    };
+    let high = match hi {
+        Some(Bound::Num(n)) => x <= *n,
+        Some(Bound::Interval(_, z)) => x < *z as f64,
+        Some(Bound::Since(a)) => x <= *a as f64,
+        None => true,
+    };
+    low && high
+}
+
+impl Test {
+    fn eval(&self, r: &Row, now: i64) -> Truth {
+        match self {
+            Test::Text(n) => {
+                Truth::of(contains_ci(r.title(), n) || contains_ci(&r.title, n) || r.channel.as_deref().is_some_and(|c| contains_ci(c, n)))
+            }
+            Test::Unknown(f) => Truth::of(r.get(*f, now) == Val::Unknown),
+            Test::Has(f) => match r.get(*f, now) {
+                Val::Unknown => Truth::Unknown,
+                Val::Text(s) => Truth::of(!s.is_empty()),
+                Val::List(l) => Truth::of(!l.is_empty()),
+                Val::Bool(b) => Truth::of(b),
+                Val::Num(n) => Truth::of(n != 0.0),
+                Val::Date(..) => Truth::Yes,
+            },
+            Test::Str(f, op, needle) => match r.get(*f, now) {
+                Val::Unknown => Truth::Unknown,
+                Val::Text(s) => Truth::of(match op {
+                    Op::Eq => s.to_lowercase() == *needle,
+                    _ => contains_ci(&s, needle),
+                }),
+                Val::List(l) => Truth::of(l.iter().any(|s| match op {
+                    Op::Eq => s.to_lowercase() == *needle,
+                    _ => contains_ci(s, needle),
+                })),
+                _ => Truth::No,
+            },
+            Test::Count(f, op, b) => match r.get(*f, now) {
+                Val::List(l) => {
+                    let n = l.len() as f64;
+                    Truth::of(match op {
+                        Op::Range(lo, hi) => in_range(lo, hi, n),
+                        _ => cmp_num(op, n, b),
+                    })
+                }
+                _ => Truth::Unknown,
+            },
+            Test::Num(f, op, b) => match r.get(*f, now) {
+                Val::Unknown => Truth::Unknown,
+                Val::Num(x) => Truth::of(match op {
+                    Op::Range(lo, hi) => in_range(lo, hi, x),
+                    _ => cmp_num(op, x, b),
+                }),
+                Val::Date(x, _) => Truth::of(match op {
+                    Op::Range(lo, hi) => in_range(lo, hi, x as f64),
+                    _ => cmp_date(op, x, b),
+                }),
+                _ => Truth::No,
+            },
+            Test::Bool(f, want) => match r.get(*f, now) {
+                Val::Bool(b) => Truth::of(b == *want),
+                Val::Unknown => Truth::Unknown,
+                _ => Truth::No,
+            },
+        }
+    }
+}
+
+// ---- Parsing
+
+/// One whitespace-separated piece of the input: its start (in characters) and text, or a `|`.
+#[derive(Debug)]
+enum Tok {
+    Bar(usize),
+    Word { pos: usize, raw: String, quoted_all: bool },
+}
+
+fn tokenize(input: &str) -> Result<Vec<Tok>, ParseError> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '|' {
+            out.push(Tok::Bar(i));
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut raw = String::new();
+        let mut in_quote: Option<usize> = None;
+        let mut quoted_all = c == '"';
+        while i < chars.len() {
+            let c = chars[i];
+            if in_quote.is_some() {
+                if c == '"' {
+                    in_quote = None;
+                } else {
+                    raw.push(c);
+                }
+                i += 1;
+                continue;
+            }
+            if c.is_whitespace() || c == '|' {
+                break;
+            }
+            if c == '"' {
+                in_quote = Some(i);
+                if i != start && !(i == start + 1 && chars[start] == '!') {
+                    quoted_all = false;
+                }
+                // A quote marks where text ends and operators can no longer start: keep a marker.
+                raw.push('\u{1}');
+            } else {
+                raw.push(c);
+            }
+            i += 1;
+        }
+        if let Some(q) = in_quote {
+            return Err(ParseError {
+                position: q,
+                message: "this quote is not closed".into(),
+            });
+        }
+        if quoted_all && chars[start] == '!' {
+            quoted_all = true;
+        }
+        out.push(Tok::Word {
+            pos: start,
+            raw,
+            quoted_all,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse a filter. An empty or blank filter matches every row.
+pub fn parse(input: &str) -> Result<Filter, ParseError> {
+    let toks = tokenize(input)?;
+    let mut all: Vec<Vec<Term>> = vec![];
+    let mut group: Vec<Term> = vec![];
+    let mut want_term = false; // after a `|`
+    let mut last_bar = 0;
+    for tok in toks {
+        match tok {
+            Tok::Bar(p) => {
+                if group.is_empty() {
+                    return Err(ParseError {
+                        position: p,
+                        message: "| needs a term on its left".into(),
+                    });
+                }
+                if want_term {
+                    return Err(ParseError {
+                        position: p,
+                        message: "two | in a row".into(),
+                    });
+                }
+                want_term = true;
+                last_bar = p;
+            }
+            Tok::Word { pos, raw, quoted_all } => {
+                if !want_term && !quoted_all && raw.eq_ignore_ascii_case("and") {
+                    continue; // "a and b" is "a b"
+                }
+                let term = parse_term(pos, &raw, quoted_all)?;
+                if !want_term && !group.is_empty() {
+                    all.push(std::mem::take(&mut group));
+                }
+                group.push(term);
+                want_term = false;
+            }
+        }
+    }
+    if want_term {
+        return Err(ParseError {
+            position: last_bar,
+            message: "| needs a term on its right".into(),
+        });
+    }
+    if !group.is_empty() {
+        all.push(group);
+    }
+    Ok(Filter { all })
+}
+
+fn parse_term(pos: usize, raw: &str, quoted_all: bool) -> Result<Term, ParseError> {
+    let mut negated = false;
+    let mut s = raw;
+    let mut p = pos;
+    while let Some(r) = s.strip_prefix('!') {
+        negated = !negated;
+        s = r;
+        p += 1;
+    }
+    let err = |at: usize, m: String| ParseError { position: at, message: m };
+    if s.is_empty() {
+        return Err(err(pos, "! needs a term after it".into()));
+    }
+    let text = |x: &str| x.replace('\u{1}', "").to_lowercase();
+    if quoted_all {
+        let t = text(s);
+        if t.is_empty() {
+            return Err(err(p, "an empty phrase".into()));
+        }
+        return Ok(Term {
+            negated,
+            test: Test::Text(t),
+        });
+    }
+    // field, then an operator: ':' and/or one of > >= < <= =
+    let name_end = s.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#')).unwrap_or(s.len());
+    let rest = &s[name_end..];
+    let starts_op = rest.starts_with([':', '>', '<', '=']);
+    if name_end == 0 || !starts_op {
+        return Ok(Term {
+            negated,
+            test: Test::Text(text(s)),
+        });
+    }
+    let name = &s[..name_end];
+    let value_at = |consumed: usize| p + s[..consumed].chars().count();
+    let lname = name.to_ascii_lowercase();
+    if lname == "is" || lname == "has" {
+        let Some(v) = rest.strip_prefix(':') else {
+            return Err(err(value_at(name_end), format!("{lname} takes a field: {lname}:live")));
+        };
+        let f = rows::field(v).ok_or_else(|| err(value_at(name_end + 1), format!("unknown field {v}")))?;
+        if lname == "is" {
+            if FIELDS[f].kind != Kind::Bool {
+                return Err(err(
+                    value_at(name_end + 1),
+                    format!("is: takes a yes-or-no field ({} is not one)", FIELDS[f].name),
+                ));
+            }
+            return Ok(Term {
+                negated,
+                test: Test::Bool(f, true),
+            });
+        }
+        return Ok(Term {
+            negated,
+            test: Test::Has(f),
+        });
+    }
+    let Some(f) = rows::field(name) else {
+        return Err(err(
+            p,
+            format!("unknown field {name} (put the term in quotes to search for the text)"),
+        ));
+    };
+    let mut r = rest.strip_prefix(':').unwrap_or(rest);
+    let op = if let Some(x) = r.strip_prefix(">=") {
+        r = x;
+        Op::Ge
+    } else if let Some(x) = r.strip_prefix("<=") {
+        r = x;
+        Op::Le
+    } else if let Some(x) = r.strip_prefix('>') {
+        r = x;
+        Op::Gt
+    } else if let Some(x) = r.strip_prefix('<') {
+        r = x;
+        Op::Lt
+    } else if let Some(x) = r.strip_prefix('=') {
+        r = x;
+        Op::Eq
+    } else {
+        Op::Is
+    };
+    let at = value_at(s.len() - r.len()); // r is the end of s
+    let value = r.replace('\u{1}', "");
+    if value.is_empty() {
+        return Err(err(at, format!("{} needs a value", FIELDS[f].name)));
+    }
+    if value.eq_ignore_ascii_case("unknown") && !r.contains('\u{1}') {
+        return Ok(Term {
+            negated,
+            test: Test::Unknown(f),
+        });
+    }
+    let kind = FIELDS[f].kind;
+    let fname = FIELDS[f].name;
+    // A range a..b (numbers, counts, lengths and dates; list fields compare their count).
+    if let Some((a, b)) = value.split_once("..") {
+        if op != Op::Is {
+            return Err(err(at, "a range takes no other operator".into()));
+        }
+        if matches!(kind, Kind::Text | Kind::Bool) {
+            return Err(err(at, format!("{fname} is not a number or a date, so it takes no range")));
+        }
+        let one = |x: &str, at: usize| -> Result<Option<Bound>, ParseError> {
+            if x.is_empty() {
+                return Ok(None);
+            }
+            bound(f, x).map(Some).map_err(|m| err(at, m))
+        };
+        let lo = one(a, at)?;
+        let hi = one(b, at + a.chars().count() + 2)?;
+        if lo.is_none() && hi.is_none() {
+            return Err(err(at, "a range needs at least one end".into()));
+        }
+        let range = Op::Range(lo, hi);
+        let test = if kind == Kind::List {
+            Test::Count(f, range, Bound::Num(0.0))
+        } else {
+            Test::Num(f, range, Bound::Num(0.0))
+        };
+        return Ok(Term { negated, test });
+    }
+    let test = match kind {
+        Kind::Text => {
+            if !matches!(op, Op::Is | Op::Eq) {
+                return Err(err(at, format!("{fname} is text: use {fname}:word")));
+            }
+            Test::Str(f, op, value.to_lowercase())
+        }
+        Kind::List => {
+            if matches!(op, Op::Is | Op::Eq) {
+                Test::Str(f, op, value.to_lowercase())
+            } else {
+                let n: f64 = value
+                    .parse()
+                    .map_err(|_| err(at, format!("{fname} compares its number of entries: {fname}:>3")))?;
+                Test::Count(f, op, Bound::Num(n))
+            }
+        }
+        Kind::Bool => {
+            if !matches!(op, Op::Is | Op::Eq) {
+                return Err(err(at, format!("{fname} is yes or no")));
+            }
+            let b = match value.to_ascii_lowercase().as_str() {
+                "yes" | "true" | "1" | "y" => true,
+                "no" | "false" | "0" | "n" => false,
+                _ => return Err(err(at, format!("{fname} takes yes or no, not {value}"))),
+            };
+            Test::Bool(f, b)
+        }
+        Kind::Count | Kind::Number | Kind::Seconds | Kind::Date => Test::Num(f, op, bound(f, &value).map_err(|m| err(at, m))?),
+    };
+    Ok(Term { negated, test })
+}
+
+/// A value in a field's unit.
+fn bound(f: usize, v: &str) -> Result<Bound, String> {
+    let fd = &FIELDS[f];
+    let bad = |what: &str| format!("{} takes {what}, not {v}", fd.name);
+    match fd.kind {
+        Kind::Count => count(v).map(Bound::Num).ok_or_else(|| bad("a count like 500, 10k or 1.5m")),
+        Kind::Number if fd.name == "resolution" => resolution(v).map(Bound::Num).ok_or_else(|| bad("a height like 1080, 1080p or 4k")),
+        Kind::Number => number(v).map(Bound::Num).ok_or_else(|| bad("a number")),
+        Kind::Seconds => length(v)
+            .map(Bound::Num)
+            .ok_or_else(|| bad("a length like 20m, 1h30m, 90s or 1:30:00")),
+        Kind::Date => date(v, rows::now_unix()).ok_or_else(|| bad("a date like 2026-12-08, 2026-12, today, or a time ago like 7days")),
+        Kind::List => number(v).map(Bound::Num).ok_or_else(|| bad("a number of entries")),
+        Kind::Text | Kind::Bool => Err(format!("{} takes no range", fd.name)),
+    }
+}
+
+fn number(v: &str) -> Option<f64> {
+    let n: f64 = v.parse().ok()?;
+    n.is_finite().then_some(n)
+}
+
+/// "500", "10k", "1.5m", "2b".
+fn count(v: &str) -> Option<f64> {
+    let l = v.to_ascii_lowercase();
+    let (num, mult) = match l.chars().last()? {
+        'k' => (&l[..l.len() - 1], 1e3),
+        'm' => (&l[..l.len() - 1], 1e6),
+        'b' => (&l[..l.len() - 1], 1e9),
+        _ => (&l[..], 1.0),
+    };
+    Some(number(&num.replace(',', ""))? * mult)
+}
+
+fn resolution(v: &str) -> Option<f64> {
+    match v.to_ascii_lowercase().as_str() {
+        "4k" | "uhd" => Some(2160.0),
+        "8k" => Some(4320.0),
+        "hd" => Some(720.0),
+        "fullhd" | "fhd" => Some(1080.0),
+        s => number(s.trim_end_matches('p')),
+    }
+}
+
+/// "20m", "1h30m", "90s", "1:30", "1:02:03", or a bare number of minutes; in seconds.
+fn length(v: &str) -> Option<f64> {
+    let l = v.to_ascii_lowercase();
+    if l.contains(':') {
+        let mut s = 0.0;
+        for part in l.split(':') {
+            s = s * 60.0 + number(part)?;
+        }
+        return Some(s);
+    }
+    if let Some(n) = number(&l) {
+        return Some(n * 60.0);
+    }
+    let mut total = 0.0;
+    let mut num = String::new();
+    let mut any = false;
+    for c in l.chars() {
+        if c.is_ascii_digit() || c == '.' {
+            num.push(c);
+            continue;
+        }
+        let n = number(&num)?;
+        num.clear();
+        total += n * match c {
+            'h' => 3600.0,
+            'm' => 60.0,
+            's' => 1.0,
+            _ => return None,
+        };
+        any = true;
+    }
+    if !num.is_empty() || !any {
+        return None;
+    }
+    Some(total)
+}
+
+/// A date as an interval [from, to) in seconds: "2026", "2026-12", "2026-12-08" (days in this Mac's time zone),
+/// "today", "yesterday"; or a time ago ("7days", "2weeks", "3months", "1year", "24h", "30min").
+fn date(v: &str, now: i64) -> Option<Bound> {
+    let iv = |a: i64, z: i64| Some(Bound::Interval(a, z));
+    let l = v.to_ascii_lowercase();
+    let today = rows::local_day_start(now);
+    match l.as_str() {
+        "today" => return iv(today, today + 86400),
+        "yesterday" => return iv(rows::local_day_start(today - 43200), today),
+        _ => {}
+    }
+    let digits_end = l.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(l.len());
+    if digits_end > 0 && digits_end < l.len() && !l[digits_end..].starts_with('-') {
+        let n = number(&l[..digits_end])?;
+        let unit = match &l[digits_end..] {
+            "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+            "min" | "mins" | "minute" | "minutes" => 60.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+            "d" | "day" | "days" => 86400.0,
+            "w" | "wk" | "week" | "weeks" => 7.0 * 86400.0,
+            "mo" | "month" | "months" => 30.0 * 86400.0,
+            "y" | "yr" | "year" | "years" => 365.0 * 86400.0,
+            _ => return None,
+        };
+        return Some(Bound::Since(now - (n * unit) as i64));
+    }
+    let parts: Vec<&str> = l.split('-').collect();
+    let local = |y: i64, m: u32, d: u32| {
+        let midnight_utc = rows::days_from_civil(y, m, d) * 86400;
+        midnight_utc - rows::local_offset(midnight_utc)
+    };
+    match parts.as_slice() {
+        [y] if y.len() == 4 => {
+            let y: i64 = y.parse().ok()?;
+            iv(local(y, 1, 1), local(y + 1, 1, 1))
+        }
+        [y, m] if y.len() == 4 => {
+            let (y, m): (i64, u32) = (y.parse().ok()?, m.parse().ok()?);
+            if !(1..=12).contains(&m) {
+                return None;
+            }
+            let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            iv(local(y, m, 1), local(ny, nm, 1))
+        }
+        [y, m, d] if y.len() == 4 => {
+            let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+            if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+                return None;
+            }
+            let a = local(y, m, d);
+            iv(a, a + 86400 + (rows::local_offset(a) - rows::local_offset(a + 86400)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::{Details, Row, Social};
+
+    fn row(id: &str, title: &str) -> Row {
+        Row {
+            id: id.into(),
+            title: title.into(),
+            channel: Some("Some Channel".into()),
+            ..Default::default()
+        }
+    }
+
+    fn eval(f: &str, r: &Row) -> Truth {
+        parse(f).unwrap_or_else(|e| panic!("{f}: {e}")).eval(r, rows::now_unix())
+    }
+
+    #[test]
+    fn and_or_not_and_phrases() {
+        let r = row("aaaaaaaaaaa", "Tokyo night walk in Shinjuku");
+        assert_eq!(eval("tokyo walk", &r), Truth::Yes);
+        assert_eq!(eval("tokyo osaka", &r), Truth::No);
+        assert_eq!(eval("osaka|tokyo walk", &r), Truth::Yes);
+        assert_eq!(eval("tokyo and walk", &r), Truth::Yes, "a lone and is ignored");
+        assert_eq!(eval("!osaka", &r), Truth::Yes);
+        assert_eq!(eval("!tokyo", &r), Truth::No);
+        assert_eq!(eval("\"night walk\"", &r), Truth::Yes);
+        assert_eq!(eval("\"walk night\"", &r), Truth::No);
+        assert_eq!(eval("SOME", &r), Truth::Yes, "the channel too, any case");
+        assert_eq!(eval("", &r), Truth::Yes);
+        // | binds before AND: a b|c is a AND (b OR c)
+        assert_eq!(eval("osaka walk|tokyo", &r), Truth::No);
+    }
+
+    #[test]
+    fn unknown_is_never_a_match_even_negated() {
+        let r = row("aaaaaaaaaaa", "x");
+        assert_eq!(eval("likes>100", &r), Truth::Unknown);
+        assert_eq!(eval("!likes>100", &r), Truth::Unknown);
+        assert_eq!(eval("likes:unknown", &r), Truth::Yes);
+        assert_eq!(eval("!likes:unknown", &r), Truth::No);
+        assert_eq!(eval("likes>100 | x", &r), Truth::Yes, "an OR with a match is a match");
+        assert_eq!(eval("likes>100 nothere", &r), Truth::No, "an AND with a no is a no");
+        let rows = vec![
+            Row {
+                details: Some(Box::new(Details {
+                    likes: Some(500),
+                    title: "a".into(),
+                    ..Default::default()
+                })),
+                ..row("aaaaaaaaaaa", "a")
+            },
+            Row {
+                details: Some(Box::new(Details {
+                    likes: Some(5),
+                    title: "b".into(),
+                    ..Default::default()
+                })),
+                ..row("bbbbbbbbbbb", "b")
+            },
+            row("ccccccccccc", "c"),
+        ];
+        let c = parse("likes>100").unwrap().counts(&rows, 0);
+        assert_eq!(
+            c,
+            Counts {
+                matching: 1,
+                not_matching: 1,
+                unknown: 1
+            }
+        );
+        let c = parse("!likes>100").unwrap().counts(&rows, 0);
+        assert_eq!(
+            c,
+            Counts {
+                matching: 1,
+                not_matching: 1,
+                unknown: 1
+            }
+        );
+    }
+
+    #[test]
+    fn units_follow_the_field() {
+        let r = Row {
+            duration_s: Some(25 * 60),
+            views: Some(1_500_000),
+            ..row("aaaaaaaaaaa", "x")
+        };
+        assert_eq!(eval("length>20m", &r), Truth::Yes);
+        assert_eq!(eval("length:>20", &r), Truth::Yes, "a bare length is minutes");
+        assert_eq!(eval("len<1h", &r), Truth::Yes);
+        assert_eq!(eval("duration:20m..30m", &r), Truth::Yes);
+        assert_eq!(eval("length:0:30:00..", &r), Truth::No);
+        assert_eq!(eval("views>1m", &r), Truth::Yes, "1m is a million for views");
+        assert_eq!(eval("views:1m..2m", &r), Truth::Yes);
+        assert_eq!(eval("views<=1.5m", &r), Truth::Yes);
+        assert_eq!(eval("views>1.5m", &r), Truth::No);
+        assert_eq!(eval("views:..10k", &r), Truth::No);
+    }
+
+    #[test]
+    fn dates_and_relative_dates() {
+        let now = rows::now_unix();
+        let mut d = Details {
+            title: "x".into(),
+            ..Default::default()
+        };
+        d.published = Some((now - 3 * 86400, 0));
+        let r = Row {
+            details: Some(Box::new(d)),
+            ..row("aaaaaaaaaaa", "x")
+        };
+        assert_eq!(eval("published:7days", &r), Truth::Yes);
+        assert_eq!(eval("published>7days", &r), Truth::Yes);
+        assert_eq!(eval("published<7days", &r), Truth::No);
+        assert_eq!(eval("date<2days", &r), Truth::Yes);
+        let year = rows::civil((now + rows::local_offset(now)).div_euclid(86400)).0;
+        let Some(Bound::Interval(jan1, _)) = date(&year.to_string(), now) else {
+            panic!("a year is an interval")
+        };
+        assert_eq!(
+            eval(&format!("published:{year}"), &r),
+            if now - 3 * 86400 >= jan1 { Truth::Yes } else { Truth::No }
+        );
+        assert_eq!(eval("published>2000-01-01", &r), Truth::Yes);
+        assert_eq!(eval("published:2000..2001", &r), Truth::No);
+        assert_eq!(eval("published:unknown", &row("bbbbbbbbbbb", "y")), Truth::Yes);
+    }
+
+    #[test]
+    fn lists_bools_and_has() {
+        let r = Row {
+            badges: "New\n4K".into(),
+            chapters: "0:00 Intro\n1:00 Walk\n9:00 End".into(),
+            live: false,
+            short: true,
+            social: Some(Box::new(Social {
+                comments: Some(10),
+                ..Default::default()
+            })),
+            ..row("aaaaaaaaaaa", "x")
+        };
+        assert_eq!(eval("badge:4k", &r), Truth::Yes);
+        assert_eq!(eval("badges=new", &r), Truth::Yes);
+        assert_eq!(eval("chapters:>2", &r), Truth::Yes);
+        assert_eq!(eval("chapters:walk", &r), Truth::Yes);
+        assert_eq!(eval("is:short", &r), Truth::Yes);
+        assert_eq!(eval("!is:live", &r), Truth::Yes);
+        assert_eq!(eval("short:no", &r), Truth::No);
+        assert_eq!(eval("has:chapters", &r), Truth::Yes);
+        assert_eq!(eval("has:captions", &r), Truth::Unknown);
+        assert_eq!(eval("tags:tokyo", &r), Truth::Unknown);
+        assert_eq!(eval("comments>=10", &r), Truth::Yes);
+    }
+
+    #[test]
+    fn resolution_and_fields_read() {
+        let f = parse("res>=4k fps:60 subs>1m tokyo").unwrap();
+        let names: Vec<&str> = f.fields().iter().map(|&i| FIELDS[i].name).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.contains(&"resolution") && names.contains(&"fps") && names.contains(&"subscribers"));
+    }
+
+    #[test]
+    fn errors_say_where() {
+        let e = |s: &str| parse(s).unwrap_err();
+        assert_eq!(e("tokyo \"night").position, 6);
+        assert!(e("tokyo \"night").message.contains("not closed"));
+        assert_eq!(e("views>lots").position, 6);
+        assert!(e("views>lots").message.contains("views takes a count"));
+        assert_eq!(e("a | | b").position, 4);
+        assert_eq!(e("| a").position, 0);
+        assert_eq!(e("a |").position, 2);
+        assert_eq!(e("!").position, 0);
+        assert!(e("nosuch:1").message.contains("unknown field nosuch"));
+        assert_eq!(e("x length:").position, 9);
+        assert!(e("title>3").message.contains("text"));
+        assert!(e("live:maybe").message.contains("yes or no"));
+        assert!(e("is:title").message.contains("yes-or-no"));
+        assert_eq!(e("views:1m..lots").position, 10);
+        // A colon in quotes is text, not a field.
+        assert!(parse("\"re:zero\"").is_ok());
+    }
+}
