@@ -106,10 +106,10 @@ check(
   "and the window shows it",
   same(
     v.columns.map((c) => c.title),
-    ["#", "Title", "Views", "Channel", "Length", "Published", "Likes"],
+    ["#", "Title", "Views", "Channel", "Length", "Language", "Published", "Likes"],
   ) &&
     v.columns.some((c) => c.arrow.length > 0) &&
-    Math.abs(col("Title").w - 210) <= 4,
+    Math.abs(col("Title").w - 150) <= 4,
   v.columns,
 );
 const hidden = after.summary.loaded - after.summary.shown;
@@ -139,7 +139,7 @@ check("saving the playback options loses nothing", readFileSync(file, "utf8").in
 
 // ---- Reset, from the menu and from the command line
 await app.drive("mainmenu Table|Reset Table Layout");
-const plain = { columns: 7, sort: [], filter: "" };
+const plain = { columns: 8, sort: [], filter: "" };
 const short = (t: Table) => ({
   columns: t.columns.length,
   sort: t.sort,

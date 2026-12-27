@@ -130,7 +130,7 @@ fn table_state_schema() -> Value {
         "playing": {"type": ["string", "null"], "description": "The id of the video in the video window, whose row is marked in whichever list has it; null when none is loaded, it could not be played, or it is not a YouTube video."},
         "summary": summary_schema(),
         "window": {"type": "object", "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only)."},
-        "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description."}}})
+        "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new table), description."}}})
 }
 
 fn summary_schema() -> Value {

@@ -4,7 +4,7 @@ The window lists search results as a table you can sort, filter and copy like a 
 
 ## In the window
 
-- **Columns:** at first #, title, channel, length, views, publish date and time, and likes. Right-click a header (or use the Table menu) to show any other field, hide one, or go back to the default columns; drag a header to move its column, drag its edge to resize it.
+- **Columns:** at first #, title, channel, length, language, views, publish date and time, and likes. Right-click a header (or use the Table menu) to show any other field, hide one, or go back to the default columns; drag a header to move its column, drag its edge to resize it.
 - **Sorting:** click a header. The first click sorts in the column's usual direction (most, newest or longest first; text from A), the second the other way, the third goes back to YouTube's order. Shift or Command and a click adds the column as one more key; small numbers after the titles say which key decides first.
 - **Rows never move by themselves.** When details arrive or a page is added, "3 rows out of order · Re-sort" appears under the table; the button (⌘R) puts them in place.
 - **Filter bar:** one line (⌥⌘F), applied while you type (see "Filter" below). A mistake is marked where it is, and the last filter that made sense stays. A header's menu writes terms for its column into the bar, in place of that column's earlier ones. Return or ↓ goes on to the rows.
@@ -13,7 +13,7 @@ The window lists search results as a table you can sort, filter and copy like a 
 - **Rows:** click, Shift-click, Command-click and ⌘A select whole rows. ⌘C copies them with a header line, as cells for Excel or Numbers. Return or a double-click plays the row's video in a window of its own; the results stay as they are ([windows.md](windows.md)).
 - **The playing row** has a triangle (▶) in its first column, in whichever list has the video.
 - **Views:** the button beside the filter bar (or the Table menu) saves the columns, the sort and the filter under a name, loads one, or deletes one.
-- **Cells without a value:** `…` is still loading, `?` is not known (the fetching stopped, or this request failed), `—` is not available (YouTube gives no such value, such as hidden likes).
+- **Cells without a value:** `…` is still loading, `?` is not known (the fetching stopped, this request failed, or the answer does not say it, as with the language), `—` is not available (YouTube gives no such value, such as hidden likes).
 - **Under the table:** how many rows match among the loaded results, how many details are still to come, and why the fetching stopped if it did, with a button to start it again.
 
 New Videos, History and Watch Later are listed as before, one line per video in their own order, without the filter bar. The search's sort and filter wait until the next search.
@@ -39,12 +39,26 @@ A field gets its value from one of these sources:
 - **search:** YouTube's search page, known as soon as the row is listed. Besides title, channel, length and views, the page also gives the exact view count (a Short's is rounded, "7.5K"), people watching a live stream, the age text ("3 days ago"), the description snippet, the badges (New, 4K, CC, LIVE), the verified badge, the channel's @handle, chapters, and an upcoming stream's start. Shorts are results too: search no longer asks YouTube for videos only, and a Shorts shelf's Shorts are listed where the shelf stands. A Shorts shelf gives a Short's title, rounded views and age only, never its channel or length. Channels, playlists and "People also watched" shelves are left out.
 - **details:** InnerTube `player`, WEB client. Gives the publish date and time to the second, likes, category, live start and end, whether it is a Short, tags, the original title and the full description, and the channel's name, id and @handle for a row whose list did not give them (a Short). A name the list gave stays, since it can name several collaborating channels. Fetched for every loaded row.
 - **social:** InnerTube `next`. Gives the comment count and the channel's subscribers, both rounded as YouTube shows them. Fetched only while a column, the filter or the sort uses them. A channel's subscribers are kept per channel, so other videos of that channel need no request for them. The same answer says whether the channel is verified, which is fetched only for rows whose list does not say (Shorts, the feed) and only while the verified field is used.
-- **streams:** InnerTube `player`, IOS client, metadata only. Gives the caption languages and the highest resolution, frame rate and the codecs. Fetched only while used.
+- **streams:** InnerTube `player`, IOS client, metadata only. Gives the caption languages, the highest resolution, frame rate and the codecs, and the language of the sound with the number of dubs (see "Language" below). Fetched only while used, which the language column, shown at first, is.
 - **computed:** views per day and likes per 100 views.
 
 The title column shows the original title once the details are fetched, and the title as listed (which YouTube may have translated) until then. The listed title, when it differs, is the optional column `title_search`.
 
 A value that is not known yet is left out of a row's JSON. `rows --cells` gives the cells' texts and, in `states`, why each shows what it shows: known, loading, unknown or unavailable.
+
+## Language
+
+The Language column is the language of the video's original sound. `language` holds a code (`en-US`, `ja`), which JSON gives; a cell, a copy and the sort use its name in the system's language. `language_source` says how it is known, and the cell's tooltip and VoiceOver's help text say it in words:
+
+| `language_source`    | When                                                                                                       | Certainty                                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `original track`     | The sound comes in several languages and YouTube marks one as the original (track id `en-US.4`, a dub's is `ja.10`) | Known                                                                                                   |
+| `automatic captions` | One sound track, which carries no language, and automatic captions in exactly one language                 | Inferred: they follow what YouTube hears, which can be wrong, above all for music                       |
+| (none)               | Anything else: music without captions, only uploaded captions, dubs with no original marked                | Not known (`?`, `language:unknown`). The title, the channel and the country are never used for a guess. |
+
+A dubbed video has automatic captions in the language of every dub, so for those only the mark counts. Uploaded captions are often translations and say nothing. The optional column `dubs` counts the other languages the sound comes in.
+
+**What it costs.** Seen in real answers on 2026-12-27: the WEB `player` answer that every row gets has neither formats nor captions, so the language needs the IOS one, a second small request per row while the column, the filter or the sort uses it. Hide the column to go without. The rows on screen get their details first, then their language, then the other rows the same way. The two added mask fields (`audioTrack.id`, `audioTrack.displayName`) add nothing to the answer of a video with one sound track (about 0.35 KB compressed) and about 0.5 KB to one with 20 dubs (0.45 to 0.95 KB). A language does not change, so it is never refreshed within the cache's 30 days. Streams cached by a version that did not ask for it are fetched once more (`language_asked` in the cached entry), within the same budget, whatever the answer says. A played video's language comes from yt-dlp's answer, at no request. With 500 synthetic rows filled, the app's footprint was 25.6 MB instead of 25.1 MB, and scrolling took 6.5 ms of CPU per frame instead of 6.3 (`table-scroll.ts`, one run each, on an M1 Mac mini with 16 GB).
 
 ## Fetching the details
 
@@ -106,6 +120,7 @@ One line, in the style of the Everything search tool, applied to the loaded rows
 | `published:2026-12`, `published>2026-12-08` | that month; after that day (days in this Mac's time zone)     |
 | `resolution>=4k`, `chapters:>5`             | heights take 1080p and 4k; a number compares a list's count   |
 | `is:short`, `live:no`, `has:captions`       | yes-or-no fields; a known, non-empty field                    |
+| `language:ja`, `language:japanese`          | a code or a name; `en` is every English, `en-us` only that    |
 | `likes:unknown`                             | rows whose value is not known yet                             |
 
 A plain word searches the titles (the original and the listed one) and the channel's name. While a Short's channel is not known, a word its titles lack leaves it unknown rather than not a match. A word with a colon that is not a field (`re:zero`) is an error; put it in quotes to search for the text.

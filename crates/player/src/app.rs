@@ -1542,6 +1542,17 @@ struct Fetcher {
 /// After this many failed requests in a row (not refusals: the network, unreadable answers) the fetcher stops too.
 const FAILURES_TO_STOP: u32 = 3;
 
+/// The original sound's language and the number of dubs in yt-dlp's answer: the original track, else the automatic
+/// captions (yt-dlp gives a lone track their language, unmarked). A described track ("en-desc") is no language of its
+/// own.
+fn spoken_in(formats: &[crate::extractor::Format], captions: &[String]) -> (Option<(Box<str>, crate::rows::LanguageFrom)>, u32) {
+    let tracks = formats.iter().filter(|f| f.has_audio()).filter_map(|f| {
+        let l = f.language.as_deref()?;
+        (!l.ends_with("-desc")).then_some((l, f.language_preference == Some(crate::extractor::ORIGINAL)))
+    });
+    crate::rows::spoken(tracks, captions.iter().filter_map(|c| c.strip_suffix(" (auto)")))
+}
+
 /// What yt-dlp's answer for a played video already says goes into the table's cache, and into its row when listed:
 /// the details, exact comment and subscriber counts, captions and the formats. No request of its own.
 fn seed_from_play(r: &crate::extractor::Resolved) {
@@ -1594,7 +1605,12 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
             }
         }
     }
-    let streams = Streams {
+    let (language, dubs) = spoken_in(&r.formats, &m.captions);
+    let mut streams = Streams {
+        // An answer that does not say it leaves the language to the table's own request.
+        language_asked: language.is_some(),
+        language,
+        dubs: Some(dubs),
         fetched: now,
         captions: m.captions.join("\n").into(),
         height: r.formats.iter().filter_map(|f| f.height).max(),
@@ -1608,6 +1624,11 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
                 .and_then(|()| k.put_social(&r.id, &social))
                 .inspect_err(|e| log(e));
             if !r.formats.is_empty() {
+                if !streams.language_asked
+                    && let Some(old) = k.get(&r.id, now).ok().and_then(|e| e.streams).filter(|s| s.language_asked)
+                {
+                    (streams.language, streams.dubs, streams.language_asked) = (old.language, old.dubs, true);
+                }
                 let _ = k.put_streams(&r.id, &streams).inspect_err(|e| log(e));
             }
         }
@@ -2470,6 +2491,31 @@ mod tests {
             assert_eq!(table().row("sssssssss04").unwrap().verified(), Some(true));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_played_video_gives_its_language() {
+        use crate::rows::LanguageFrom::{Captions, Original};
+        let f = |language: &str, preference: i64| crate::extractor::Format {
+            acodec: "opus".into(),
+            vcodec: "none".into(),
+            language: (!language.is_empty()).then(|| language.to_string()),
+            language_preference: Some(preference),
+            ..Default::default()
+        };
+        let auto = |l: &[&str]| l.iter().map(|l| format!("{l} (auto)")).collect::<Vec<_>>();
+        let dubbed = [f("de-DE", -1), f("en-US", 10), f("en-US-desc", -10), f("ja", -1)];
+        assert_eq!(
+            spoken_in(&dubbed, &auto(&["de", "en", "ja"])),
+            (Some(("en-US".into(), Original)), 2)
+        );
+        // yt-dlp itself takes a lone track's language from the automatic captions: still an inference.
+        assert_eq!(spoken_in(&[f("ja", -1)], &auto(&["ja"])), (Some(("ja".into(), Captions)), 0));
+        assert_eq!(
+            spoken_in(&[f("", -1)], &["en".to_string()]),
+            (None, 0),
+            "uploaded captions say nothing"
+        );
     }
 
     fn result(id: &str) -> Row {

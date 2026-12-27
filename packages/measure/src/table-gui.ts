@@ -115,7 +115,7 @@ check(
   "default columns",
   same(
     v.columns.map((c) => c.title),
-    ["#", "Title", "Channel", "Length", "Views", "Published", "Likes"],
+    ["#", "Title", "Channel", "Length", "Language", "Views", "Published", "Likes"],
   ),
   v.columns,
 );
@@ -126,6 +126,20 @@ const cells = (await cli("rows", "--cells", "--fields", "published,likes,duratio
 };
 check("a date to the minute", /^20\d\d-\d\d-\d\d \d\d:\d\d$/.test(cells.rows[1]?.[0] ?? ""), cells.rows[1]);
 check("a private video's likes are not available", cells.states[7]?.[1] === "unavailable", cells.states[7]);
+const languages = (await cli("rows", "--fields", "id,language,language_source,dubs")) as {
+  rows: Record<string, unknown>[];
+};
+const told = languages.rows.map((r) => [r.language, r.language_source, r.dubs]);
+check("an inferred language", same(told[1], ["ja", "automatic captions", 0]), told[1]);
+check("a dubbed video's original", same(told[2], ["en-US", "original track", 2]), told[2]);
+check("music: not known", same(told[3], [undefined, undefined, 0]), told[3]);
+const spoken = (await cli("rows", "--cells", "--fields", "language")) as { rows: string[][]; states: string[][] };
+check("as a name, or not known", (spoken.rows[1]?.[0]?.length ?? 0) > 2 && spoken.states[3]?.[0] === "unknown", spoken);
+await cli("table", "--filter", "language:en");
+check("the filter takes a code", same(await ids(), [languages.rows[2]?.id]), await ids());
+await cli("table", "--filter", "language:japanese");
+check("and a name", (await ids()).length > 10 && !(await ids()).includes(String(languages.rows[2]?.id)));
+await cli("table", "--filter", "");
 await shot("02-filled");
 
 // ---- Scrolling in YouTube's order loads the next page
@@ -140,7 +154,7 @@ await header("Views");
 let t = await table();
 check("a click sorts by views, most first", keys(t) === "-views", t.sort);
 v = await views();
-check("its arrow", v.columns[4]?.arrow === "NSDescendingSortIndicator", v.columns[4]);
+check("its arrow", v.columns[5]?.arrow === "NSDescendingSortIndicator", v.columns[5]);
 await header("Views");
 check("a second click turns it round", (await table()).sort[0]?.descending === false);
 await header("Views");
@@ -218,7 +232,7 @@ check(
 );
 check(
   "tab-separated with a header",
-  pasted.startsWith("#\tTitle\tChannel\tLength\tViews\tPublished\tLikes\n"),
+  pasted.startsWith("#\tTitle\tChannel\tLength\tLanguage\tViews\tPublished\tLikes\n"),
   pasted.slice(0, 80),
 );
 Bun.spawnSync(["pbcopy"], { env: utf8, stdin: clip });
@@ -290,7 +304,7 @@ await sleep(0.3);
 t = await table();
 check(
   "dragging an edge resizes it",
-  Math.abs((t.columns.find((c) => c.field === "title")?.width ?? 0) - 210) <= 4,
+  Math.abs((t.columns.find((c) => c.field === "title")?.width ?? 0) - 150) <= 4,
   t.columns,
 );
 v = await views();
@@ -310,7 +324,7 @@ check(
 await drive("resize 1250 520");
 await shot("07-more-columns");
 await drive("mainmenu Table|Columns|Default Columns");
-check("the default columns come back", (await table()).columns.length === 7);
+check("the default columns come back", (await table()).columns.length === 8);
 
 // ---- Each header menu's terms
 const chosen = (await ids())[1] ?? "";
@@ -405,20 +419,30 @@ await cli("table", "--columns", "default", "--filter", "", "--sort", "");
 const ax = (await drive("ax")) as unknown as {
   table: string;
   rows: number;
-  first: { role: string; cells: { role: string; label: string; value: string }[] }[];
+  first: { role: string; cells: { role: string; label: string; value: string; help: string }[] }[];
 };
 const one = ax.first[1];
 check("accessibility: a table of every row", ax.table === "AXTable" && ax.rows === (await views()).rows, ax);
-check("each row has its cells", one?.cells.length === 7 && one.cells.every((c) => c.role === "AXCell"), one);
+check("each row has its cells", one?.cells.length === 8 && one.cells.every((c) => c.role === "AXCell"), one);
 check(
   "with their column and text",
   one?.cells[1]?.label === "Title" && (one.cells[1]?.value.length ?? 0) > 5,
   one?.cells,
 );
+const language = (n: number) => ax.first[n]?.cells.find((c) => c.label === "Language");
+check("a language says that it is inferred", language(1)?.help.startsWith("Inferred") === true, language(1));
+check("or that the original track gives it", language(2)?.help.includes("original") === true, language(2));
+check("a cell with nothing more to say has no help", one?.cells[1]?.help === "", one?.cells[1]);
+v = await views();
+const cell = v.columns.find((c) => c.title === "Language") ?? { x: 0, w: 0 };
+const tipAt = async (c: { x: number }) => String((await drive(`tip ${c.x + 20} ${v.row0_y + v.row_h}`)).text);
+const tip = await tipAt(cell);
+check("the tooltip says it too", tip.startsWith("Inferred"), tip);
+check("other cells have none", (await tipAt(v.columns[1] ?? { x: 0 })) === "");
 await drive("ax");
 await cli("search", "tokyo", "--show");
 const old = await drive("axkept");
-check("cells held from the list before answer with nothing", old.cells === 35 && old.with_text === 0, old);
+check("cells held from the list before answer with nothing", old.cells === 40 && old.with_text === 0, old);
 await cli("table", "--columns", "title");
 v = await views();
 const alone = (await drive(`menu 40 ${v.header_y}`)) as unknown as { items: { title: string; enabled: boolean }[] };
@@ -460,7 +484,7 @@ await until("a row opens its own video", async () => app.asked().includes(feed[3
 await cli("stop");
 await app.front();
 await cli("search", "tokyo", "--show");
-await until("a search again", async () => (await views()).columns.length === 7, 5);
+await until("a search again", async () => (await views()).columns.length === 8, 5);
 t = await table();
 check("with its sort and filter back", t.filter === "length>5m" && keys(t) === "-views", t);
 await app.quit();

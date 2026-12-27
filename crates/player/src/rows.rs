@@ -24,6 +24,9 @@ pub enum Kind {
     Bool,
     /// Several texts (tags, badges, caption languages): a filter term matches when one of them does.
     List,
+    /// A language code ("en-US") in JSON; its name in the system's language in a cell, a copy and the sort. The filter
+    /// takes either (lang.rs).
+    Language,
 }
 
 impl Kind {
@@ -36,6 +39,7 @@ impl Kind {
             Kind::Seconds => "seconds",
             Kind::Bool => "bool",
             Kind::List => "list",
+            Kind::Language => "language",
         }
     }
 }
@@ -202,6 +206,36 @@ pub const FIELDS: &[Field] = &[
         description: "Length in seconds; unknown for a stream that is live now.",
         shown: true,
         get: |r, _| opt_n(r.duration_s.or(r.details.as_ref().and_then(|d| d.duration_s))),
+    },
+    Field {
+        name: "language",
+        aliases: &["lang", "audio"],
+        title: "Language",
+        kind: Kind::Language,
+        source: Source::Streams,
+        description: "The language of the video's original sound, as a code (\"en-US\", \"ja\"): of the track YouTube marks as the original, else inferred from its automatic captions (language_source says which). Not known when neither says it.",
+        shown: true,
+        get: |r, _| r.language().map_or(Val::Unknown, |(l, _)| t(l)),
+    },
+    Field {
+        name: "language_source",
+        aliases: &["lang_source"],
+        title: "Language from",
+        kind: Kind::Text,
+        source: Source::Streams,
+        description: "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all).",
+        shown: false,
+        get: |r, _| r.language().map_or(Val::Unknown, |(_, from)| t(from.name())),
+    },
+    Field {
+        name: "dubs",
+        aliases: &["dubbed"],
+        title: "Dubs",
+        kind: Kind::Number,
+        source: Source::Streams,
+        description: "How many other languages the video's sound comes in; fetched only while used.",
+        shown: false,
+        get: |r, _| opt_n(r.streams.as_ref().and_then(|s| s.dubs)),
     },
     Field {
         name: "views",
@@ -511,7 +545,7 @@ pub const FIELDS: &[Field] = &[
 /// The JSON type of a field's value.
 fn json_type(k: Kind) -> Value {
     match k {
-        Kind::Text => json!({"type": "string"}),
+        Kind::Text | Kind::Language => json!({"type": "string"}),
         Kind::Count => json!({"type": "integer", "minimum": 0}),
         Kind::Number | Kind::Seconds => json!({"type": "number"}),
         Kind::Date => json!({"type": "string", "format": "date-time"}),
@@ -608,7 +642,7 @@ pub enum CellState {
     Known = 0,
     /// Its request is still to come.
     Loading = 1,
-    /// Not known, and nothing is fetching it (the fetcher stopped, or its request failed).
+    /// Not known, and nothing is fetching it (the fetcher stopped, its request failed, or the answer does not say it).
     Unknown = 2,
     /// YouTube gives no such value for this video (hidden likes, a live stream's length).
     Unavailable = 3,
@@ -678,6 +712,62 @@ pub struct Streams {
     pub fps: Option<u32>,
     /// One codec per line.
     pub codecs: Box<str>,
+    /// The original sound's language, and how it is known.
+    pub language: Option<(Box<str>, LanguageFrom)>,
+    /// How many other languages the sound comes in.
+    pub dubs: Option<u32>,
+    /// The request asked for the sound tracks. False in entries cached by versions that did not: they are fetched once
+    /// more while the language is used.
+    pub language_asked: bool,
+}
+
+/// How a video's language is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LanguageFrom {
+    /// YouTube marks the original sound track.
+    Original,
+    /// Inferred from the automatic captions, which follow what is spoken.
+    Captions,
+}
+
+impl LanguageFrom {
+    pub fn name(self) -> &'static str {
+        match self {
+            LanguageFrom::Original => "original track",
+            LanguageFrom::Captions => "automatic captions",
+        }
+    }
+}
+
+/// The original sound's language and the number of dubs, from the sound tracks (language, marked as the original) and
+/// the automatic captions' languages. A dubbed video has automatic captions for every dub, so captions say something
+/// only when they are in one language and the sound is too. Uploaded captions say nothing: they are often translations.
+pub fn spoken<'a>(
+    tracks: impl IntoIterator<Item = (&'a str, bool)>,
+    auto_captions: impl IntoIterator<Item = &'a str>,
+) -> (Option<(Box<str>, LanguageFrom)>, u32) {
+    let mut langs: Vec<String> = vec![];
+    let mut original = None;
+    for (l, marked) in tracks {
+        let Some(l) = crate::lang::canonical(l) else { continue };
+        if marked && original.is_none() {
+            original = Some((l.as_str().into(), LanguageFrom::Original));
+        }
+        if !langs.contains(&l) {
+            langs.push(l);
+        }
+    }
+    let dubs = langs.len().saturating_sub(1) as u32;
+    if original.is_none() && dubs == 0 {
+        let mut auto: Vec<&str> = auto_captions.into_iter().collect();
+        auto.sort();
+        auto.dedup();
+        if let [one] = auto.as_slice() {
+            original = crate::lang::canonical(one).map(|l| (l.into(), LanguageFrom::Captions));
+        }
+    }
+    (original, dubs)
 }
 
 impl Row {
@@ -716,6 +806,24 @@ impl Row {
     pub fn channel_to_come(&self) -> bool {
         self.details.as_ref().is_some_and(|d| !d.channel_asked) && (self.channel().is_none() || self.channel_id().is_none())
     }
+    /// The original sound's language, and how it is known.
+    pub fn language(&self) -> Option<(&str, LanguageFrom)> {
+        self.streams.as_ref()?.language.as_ref().map(|(l, from)| (&**l, *from))
+    }
+    /// More about a cell, for its tooltip and VoiceOver: how sure the language is. Only `has_note` fields have one.
+    pub fn note(&self, f: usize) -> &'static str {
+        if !has_note(f) {
+            return "";
+        }
+        match self.language() {
+            Some((_, LanguageFrom::Original)) => "YouTube marks this as the original sound track",
+            Some((_, LanguageFrom::Captions)) => "Inferred from YouTube's automatic captions, which can be wrong",
+            None if self.streams.as_ref().is_some_and(|s| s.language_asked) => {
+                "Not known: YouTube marks no original sound track, and no automatic captions tell the language"
+            }
+            None => "",
+        }
+    }
     pub fn views(&self) -> Option<u64> {
         self.details.as_ref().and_then(|d| d.views).or(self.views)
     }
@@ -752,6 +860,7 @@ impl Row {
             Source::Search if FIELDS[f].name == "verified" => Source::Social,
             s => s,
         };
+        let sound = matches!(FIELDS[f].name, "language" | "language_source" | "dubs");
         let fetched = match source {
             Source::Details if matches!(FIELDS[f].name, "channel" | "channel_id" | "handle") => {
                 self.details.is_some() && !self.channel_to_come()
@@ -759,10 +868,13 @@ impl Row {
             Source::Details => self.details.is_some(),
             Source::Social if FIELDS[f].name == "verified" => self.social.as_ref().is_some_and(|s| s.verified_asked),
             Source::Social => self.social.as_ref().is_some_and(|s| s.fetched != 0),
-            Source::Streams => self.streams.is_some(),
+            Source::Streams => self.streams.as_ref().is_some_and(|s| s.language_asked || !sound),
             Source::Search | Source::Computed => true,
         };
-        if fetched || self.unavailable & source.bit() != 0 {
+        if fetched && sound && FIELDS[f].name != "dubs" {
+            // The video has a language; YouTube's answer just does not say which.
+            CellState::Unknown
+        } else if fetched || self.unavailable & source.bit() != 0 {
             CellState::Unavailable
         } else if fetching && self.failed & source.bit() == 0 {
             CellState::Loading
@@ -810,6 +922,7 @@ pub fn json_value(v: &Val) -> Value {
 pub fn cell_text(v: &Val, kind: Kind) -> String {
     match v {
         Val::Unknown => String::new(),
+        Val::Text(s) if kind == Kind::Language => crate::lang::name(s).to_string(),
         Val::Text(s) => s.to_string(),
         Val::Num(n) if kind == Kind::Seconds => clock(*n),
         Val::Num(n) if n.fract() == 0.0 => format!("{}", *n as i64),
@@ -824,8 +937,11 @@ pub fn cell_text(v: &Val, kind: Kind) -> String {
 pub fn default_width(f: usize) -> u32 {
     match FIELDS[f].name {
         "rank" => 40,
-        "title" | "title_search" => 290,
-        "channel" => 150,
+        // The columns shown at first fit the window's first width together (855 points).
+        "title" => 230,
+        "channel" => 120,
+        "language" => 90,
+        "title_search" => 290,
         "snippet" | "description" | "tags" | "chapters" | "url" => 260,
         "likes_per_100_views" => 110,
         "captions" | "category" | "handle" | "codecs" | "channel_id" => 140,
@@ -833,10 +949,15 @@ pub fn default_width(f: usize) -> u32 {
         _ => match FIELDS[f].kind {
             Kind::Date => 130,
             Kind::Seconds | Kind::Bool => 75,
-            Kind::Text | Kind::List => 110,
+            Kind::Text | Kind::List | Kind::Language => 110,
             Kind::Count | Kind::Number => 85,
         },
     }
+}
+
+/// Whether a field's cells can say more (`Row::note`).
+pub fn has_note(f: usize) -> bool {
+    FIELDS[f].kind == Kind::Language
 }
 
 /// Numbers and lengths line up on the right.
@@ -1164,6 +1285,44 @@ mod tests {
             ..Default::default()
         }));
         assert_eq!(r.get(f("verified"), 0), Val::Bool(true));
+    }
+
+    #[test]
+    fn a_language_is_a_code_in_json_and_a_name_in_a_cell() {
+        let f = |n: &str| field(n).unwrap();
+        let mut r = Row {
+            streams: Some(Box::new(Streams {
+                language: Some(("ja".into(), LanguageFrom::Captions)),
+                dubs: Some(0),
+                language_asked: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let j = r.to_json(None, 0);
+        assert_eq!(
+            (&j["language"], &j["language_source"], &j["dubs"]),
+            (&json!("ja"), &json!("automatic captions"), &json!(0))
+        );
+        assert_eq!(cell_text(&r.get(f("language"), 0), Kind::Language), crate::lang::name("ja"));
+        assert!(r.note(f("language")).starts_with("Inferred"));
+        assert_eq!(r.note(f("title")), "");
+        r.streams = Some(Box::new(Streams {
+            language: Some(("en-US".into(), LanguageFrom::Original)),
+            ..Default::default()
+        }));
+        assert_eq!(r.to_json(None, 0)["language_source"], "original track");
+        assert!(r.note(f("language")).contains("original"));
+        r.streams = None;
+        assert_eq!(
+            (r.note(f("language")), r.cell_state(f("language"), 0, true)),
+            ("", CellState::Loading)
+        );
+        let at = |n: &str| FIELDS.iter().filter(|f| f.shown).position(|f| f.name == n).unwrap();
+        assert_eq!(at("language"), at("duration_s") + 1, "shown beside the length");
+        let first: u32 = (0..FIELDS.len()).filter(|&i| FIELDS[i].shown).map(default_width).sum();
+        assert!(first <= 855, "the columns shown at first fit the window: {first}");
+        assert!(FIELDS.len() < 63, "the window keeps a bit per field");
     }
 
     #[test]

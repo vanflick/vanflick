@@ -360,13 +360,13 @@ impl Table {
             .sort
             .iter()
             .map(|k| {
-                if matches!(FIELDS[k.field].kind, Kind::Text | Kind::List) {
+                if matches!(FIELDS[k.field].kind, Kind::Text | Kind::List | Kind::Language) {
+                    // By what the cell shows: a language's name, not its code.
                     self.rows
                         .iter()
                         .map(|r| match r.get(k.field, now) {
-                            Val::Text(s) => Some(coll.key(&s)),
-                            Val::List(l) => Some(coll.key(&l.join(", "))),
-                            _ => None,
+                            Val::Unknown => None,
+                            v => Some(coll.key(&rows::cell_text(&v, FIELDS[k.field].kind))),
                         })
                         .collect()
                 } else {
@@ -756,6 +756,27 @@ mod tests {
     }
 
     #[test]
+    fn languages_sort_and_copy_by_name() {
+        let mut t = table();
+        // By name: Chinese, German, Spanish (in English); by code it would be de, es, zh.
+        for (id, l) in [("a", "es"), ("b", "zh"), ("c", "de")] {
+            t.update(id, |r| {
+                r.streams = Some(Box::new(crate::rows::Streams {
+                    language: Some((l.into(), crate::rows::LanguageFrom::Original)),
+                    ..Default::default()
+                }))
+            });
+        }
+        t.set_sort(parse_sort(&json!(["language"])).unwrap());
+        let coll = Collator::new();
+        let mut want = ["a", "b", "c"].map(|id| (crate::lang::name(t.row(id).unwrap().language().unwrap().0), id));
+        want.sort_by(|x, y| coll.cmp_str(x.0, y.0));
+        assert_eq!(ids(&t), [want[0].1, want[1].1, want[2].1, "d"], "the unknown one last");
+        t.set_columns(parse_columns(&json!(["title", "language"])).unwrap());
+        assert_eq!(t.copy(&["c"]), format!("Title\tLanguage\nApple\t{}\n", crate::lang::name("de")));
+    }
+
+    #[test]
     fn rows_never_move_by_themselves() {
         let mut t = table();
         t.set_sort(parse_sort(&json!(["-views"])).unwrap());
@@ -952,6 +973,8 @@ mod tests {
     #[test]
     fn on_demand_fields_follow_columns_filter_and_sort() {
         let mut t = table();
+        assert_eq!(t.on_demand_sources(), [Source::Streams], "the language, shown at first");
+        t.set_columns(parse_columns(&json!(["title", "views"])).unwrap());
         assert!(t.on_demand_sources().is_empty());
         t.set_filter("subs>1m").unwrap();
         assert_eq!(t.on_demand_sources(), [Source::Social]);

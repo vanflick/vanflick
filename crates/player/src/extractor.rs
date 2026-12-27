@@ -87,13 +87,13 @@ pub struct Format {
 }
 
 /// The `language_preference` of the original track.
-const ORIGINAL: i64 = 10;
+pub const ORIGINAL: i64 = 10;
 
 impl Format {
     fn has_video(&self) -> bool {
         !self.vcodec.is_empty() && self.vcodec != "none"
     }
-    fn has_audio(&self) -> bool {
+    pub fn has_audio(&self) -> bool {
         !self.acodec.is_empty() && self.acodec != "none"
     }
     /// How much this sound track is wanted; no mark counts as -1, as in yt-dlp's own order.

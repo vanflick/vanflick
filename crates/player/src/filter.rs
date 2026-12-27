@@ -7,6 +7,8 @@
 //!   lengths and dates compare with `field:>v`, `field>v`, `>=`, `<`, `<=`, or a range `a..b` (either end may be left
 //!   out). `field:unknown` matches rows whose value is not known yet; `is:live` is `live:yes`; `has:captions` matches
 //!   rows where the field is known and not empty.
+//! - A language is a code or a name: `language:en` is every English, `language:en-us` one, `language:japanese` a name in
+//!   the system's language or in English.
 //! - Units follow the field: lengths take h, m and s (`20m`, `1h30m`, `1:30:00`; a bare number is minutes); counts take
 //!   k, m and b (`1m` is a million); dates are `2026`, `2026-12`, `2026-12-08`, `today`, `yesterday`, or relative
 //!   (`7days`, `2weeks`, `3months`, `1year`, `24h`): `published:7days` and `published>7days` are the last seven days,
@@ -78,6 +80,8 @@ enum Test {
     Unknown(usize),
     Has(usize),
     Str(usize, Op, String),
+    /// A language by its code or (part of) its name; true: the whole of it.
+    Language(usize, bool, String),
     Num(usize, Op, Bound),
     /// A list's number of entries.
     Count(usize, Op, Bound),
@@ -117,7 +121,13 @@ impl Filter {
             .flatten()
             .filter_map(|t| match &t.test {
                 Test::Text(_) => None,
-                Test::Unknown(f) | Test::Has(f) | Test::Str(f, ..) | Test::Num(f, ..) | Test::Count(f, ..) | Test::Bool(f, _) => Some(*f),
+                Test::Unknown(f)
+                | Test::Has(f)
+                | Test::Str(f, ..)
+                | Test::Language(f, ..)
+                | Test::Num(f, ..)
+                | Test::Count(f, ..)
+                | Test::Bool(f, _) => Some(*f),
             })
             .collect();
         v.sort();
@@ -246,6 +256,10 @@ impl Test {
                     _ => contains_ci(s, needle),
                 })),
                 _ => Truth::No,
+            },
+            Test::Language(f, exact, word) => match r.get(*f, now) {
+                Val::Text(code) => Truth::of(crate::lang::matches(&code, word, *exact)),
+                _ => Truth::Unknown,
             },
             Test::Count(f, op, b) => match r.get(*f, now) {
                 Val::List(l) => {
@@ -461,7 +475,13 @@ impl Test {
     fn field(&self) -> Option<usize> {
         match self {
             Test::Text(_) => None,
-            Test::Unknown(f) | Test::Has(f) | Test::Str(f, ..) | Test::Num(f, ..) | Test::Count(f, ..) | Test::Bool(f, _) => Some(*f),
+            Test::Unknown(f)
+            | Test::Has(f)
+            | Test::Str(f, ..)
+            | Test::Language(f, ..)
+            | Test::Num(f, ..)
+            | Test::Count(f, ..)
+            | Test::Bool(f, _) => Some(*f),
         }
     }
 }
@@ -713,7 +733,7 @@ fn parse_term(pos: usize, raw: &str, quoted_all: bool) -> Result<Term, ParseErro
         if op != Op::Is {
             return Err(err(at, "a range takes no other operator".into()));
         }
-        if matches!(kind, Kind::Text | Kind::Bool) {
+        if matches!(kind, Kind::Text | Kind::Bool | Kind::Language) {
             return Err(err(at, format!("{fname} is not a number or a date, so it takes no range")));
         }
         let one = |x: &str, at: usize| -> Result<Option<Bound>, ParseError> {
@@ -741,6 +761,12 @@ fn parse_term(pos: usize, raw: &str, quoted_all: bool) -> Result<Term, ParseErro
                 return Err(err(at, format!("{fname} is text: use {fname}:word")));
             }
             Test::Str(f, op, value.to_lowercase())
+        }
+        Kind::Language => {
+            if !matches!(op, Op::Is | Op::Eq) {
+                return Err(err(at, format!("{fname} is a code or a name: use {fname}:ja or {fname}:japanese")));
+            }
+            Test::Language(f, op == Op::Eq, value.to_lowercase())
         }
         Kind::List => {
             if matches!(op, Op::Is | Op::Eq) {
@@ -860,6 +886,17 @@ pub fn presets(field: usize, value: Option<&Val>) -> Vec<(String, String)> {
             }),
             _ => vec![],
         },
+        // The language in every region: "en" from captions and "en-US" from a track belong together.
+        Kind::Language => match value {
+            Some(Val::Text(code)) if crate::lang::canonical(code).is_some() => {
+                let (base, name) = (crate::lang::base(code), crate::lang::name(crate::lang::base(code)));
+                vec![
+                    (format!("Only {name}"), format!("{n}:{base}")),
+                    (format!("Not {name}"), format!("!{n}:{base}")),
+                ]
+            }
+            _ => vec![],
+        },
         Kind::List => {
             let mut v = vec![
                 ("Has Any".to_string(), format!("has:{n}")),
@@ -895,7 +932,7 @@ fn bound(f: usize, v: &str) -> Result<Bound, String> {
             .ok_or_else(|| bad("a length like 20m, 1h30m, 90s or 1:30:00")),
         Kind::Date => date(v, rows::now_unix()).ok_or_else(|| bad("a date like 2026-12-08, 2026-12, today, or a time ago like 7days")),
         Kind::List => number(v).map(Bound::Num).ok_or_else(|| bad("a number of entries")),
-        Kind::Text | Kind::Bool => Err(format!("{} takes no range", fd.name)),
+        Kind::Text | Kind::Bool | Kind::Language => Err(format!("{} takes no range", fd.name)),
     }
 }
 
@@ -1119,6 +1156,51 @@ mod tests {
                 unknown: 1
             }
         );
+    }
+
+    #[test]
+    fn a_language_by_its_code_or_its_name() {
+        use crate::rows::{LanguageFrom, Streams};
+        let r = |l: Option<&str>| Row {
+            streams: Some(Box::new(Streams {
+                language: l.map(|l| (l.into(), LanguageFrom::Original)),
+                language_asked: true,
+                ..Default::default()
+            })),
+            ..row("aaaaaaaaaaa", "x")
+        };
+        let (ja, us, none) = (r(Some("ja")), r(Some("en-US")), r(None));
+        for f in [
+            "language:ja",
+            "language:japanese",
+            "language=Japanese",
+            "lang:JA",
+            "!language:en",
+            "has:language",
+        ] {
+            assert_eq!(eval(f, &ja), Truth::Yes, "{f}");
+        }
+        for f in [
+            "language:en",
+            "language:english",
+            "language:en-us",
+            "language=\"english (united states)\"",
+        ] {
+            assert_eq!(
+                (eval(f, &us), eval(f, &ja), eval(f, &none)),
+                (Truth::Yes, Truth::No, Truth::Unknown),
+                "{f}"
+            );
+        }
+        assert_eq!(
+            (eval("language:unknown", &none), eval("language:unknown", &ja)),
+            (Truth::Yes, Truth::No)
+        );
+        assert!(parse("language>en").is_err() && parse("language:a..b").is_err());
+        let f = rows::field("language").unwrap();
+        assert_eq!(parse("language:ja").unwrap().fields(), [f]);
+        let terms: Vec<String> = presets(f, Some(&us.get(f, 0))).into_iter().map(|t| t.1).collect();
+        assert_eq!(terms, ["language:en", "!language:en", "language:unknown"]);
     }
 
     #[test]
