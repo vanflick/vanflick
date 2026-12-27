@@ -327,6 +327,7 @@ mod tests {
                     fetched: now,
                     comments: Some(3),
                     subscribers: Some(9),
+                    ..Default::default()
                 },
             )
             .unwrap();

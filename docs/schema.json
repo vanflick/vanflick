@@ -638,11 +638,11 @@
                   "type": "array"
                 },
                 "channel": {
-                  "description": "The channel's name. [search]",
+                  "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
                   "type": "string"
                 },
                 "channel_id": {
-                  "description": "The channel's id. [search]",
+                  "description": "The channel's id, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "chapters": {
@@ -657,7 +657,7 @@
                   "type": "number"
                 },
                 "handle": {
-                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "description": "The channel's @handle, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "id": {
@@ -689,7 +689,7 @@
                   "type": "string"
                 },
                 "verified": {
-                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "description": "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used. [search]",
                   "type": "boolean"
                 },
                 "views": {
@@ -881,11 +881,11 @@
                   "type": "array"
                 },
                 "channel": {
-                  "description": "The channel's name. [search]",
+                  "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
                   "type": "string"
                 },
                 "channel_id": {
-                  "description": "The channel's id. [search]",
+                  "description": "The channel's id, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "chapters": {
@@ -900,7 +900,7 @@
                   "type": "number"
                 },
                 "handle": {
-                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "description": "The channel's @handle, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "id": {
@@ -932,7 +932,7 @@
                   "type": "string"
                 },
                 "verified": {
-                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "description": "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used. [search]",
                   "type": "boolean"
                 },
                 "views": {
@@ -1010,11 +1010,11 @@
                   "type": "array"
                 },
                 "channel": {
-                  "description": "The channel's name. [search]",
+                  "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
                   "type": "string"
                 },
                 "channel_id": {
-                  "description": "The channel's id. [search]",
+                  "description": "The channel's id, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "chapters": {
@@ -1029,7 +1029,7 @@
                   "type": "number"
                 },
                 "handle": {
-                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "description": "The channel's @handle, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "id": {
@@ -1061,7 +1061,7 @@
                   "type": "string"
                 },
                 "verified": {
-                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "description": "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used. [search]",
                   "type": "boolean"
                 },
                 "views": {
@@ -3663,11 +3663,11 @@
                   "type": "string"
                 },
                 "channel": {
-                  "description": "The channel's name. [search]",
+                  "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
                   "type": "string"
                 },
                 "channel_id": {
-                  "description": "The channel's id. [search]",
+                  "description": "The channel's id, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "chapters": {
@@ -3707,7 +3707,7 @@
                   "type": "number"
                 },
                 "handle": {
-                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "description": "The channel's @handle, from the list or from the details. [search]",
                   "type": "string"
                 },
                 "id": {
@@ -3783,7 +3783,7 @@
                   "type": "string"
                 },
                 "verified": {
-                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "description": "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used. [search]",
                   "type": "boolean"
                 },
                 "views": {

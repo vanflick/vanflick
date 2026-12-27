@@ -784,6 +784,36 @@ mod tests {
     }
 
     #[test]
+    fn a_shorts_channel_sorts_filters_and_copies() {
+        let mut t = Table::new();
+        let listed = |id: &str, ch: &str| Row {
+            channel: Some(ch.into()),
+            ..row(id, "T", None)
+        };
+        t.replace(
+            ListKind::Search("q".into()),
+            vec![row("s", "Short", None), listed("a", "Alpha"), listed("z", "Zeta")],
+        );
+        t.set_columns(parse_columns(&json!(["title", "channel"])).unwrap());
+        let (_, mask) = t
+            .update_cells("s", |r| {
+                r.details = Some(Box::new(Details {
+                    title: "Short".into(),
+                    channel: Some("Middle".into()),
+                    channel_asked: true,
+                    ..Default::default()
+                }))
+            })
+            .unwrap();
+        assert_eq!(mask, 1u64 << rows::field("channel").unwrap(), "its cell is drawn again");
+        t.set_sort(parse_sort(&json!(["channel"])).unwrap());
+        assert_eq!(ids(&t), ["a", "s", "z"]);
+        t.set_filter("channel:middle").unwrap();
+        assert_eq!(ids(&t), ["s"]);
+        assert_eq!(t.copy(&["s"]), "Title\tChannel\nShort\tMiddle\n");
+    }
+
+    #[test]
     fn copy_is_tab_separated_with_a_header() {
         let mut t = table();
         t.set_columns(parse_columns(&json!(["title", {"field": "views", "width": 90}, "likes"])).unwrap());

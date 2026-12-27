@@ -50,6 +50,12 @@ pub struct Meta {
     pub like_count: Option<u64>,
     pub comment_count: Option<u64>,
     pub channel_follower_count: Option<u64>,
+    pub channel: Option<String>,
+    pub channel_id: Option<String>,
+    /// The channel's @handle (yt-dlp's `uploader_id`).
+    pub handle: Option<String>,
+    /// Said only when it is (yt-dlp leaves the field out otherwise).
+    pub channel_is_verified: Option<bool>,
     pub category: Option<String>,
     pub tags: Vec<String>,
     pub description: String,
@@ -512,6 +518,7 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
 fn parse_meta(info: &Value) -> Meta {
     let n = |k: &str| info.get(k).and_then(Value::as_u64);
     let i = |k: &str| info.get(k).and_then(Value::as_i64);
+    let text = |k: &str| info.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     let keys = |k: &str| -> Vec<String> {
         info.get(k)
             .and_then(Value::as_object)
@@ -533,6 +540,10 @@ fn parse_meta(info: &Value) -> Meta {
         like_count: n("like_count"),
         comment_count: n("comment_count"),
         channel_follower_count: n("channel_follower_count"),
+        channel: text("channel").or_else(|| text("uploader")),
+        channel_id: text("channel_id"),
+        handle: text("uploader_id").filter(|h| h.starts_with('@')),
+        channel_is_verified: info.get("channel_is_verified").and_then(Value::as_bool),
         category: info.pointer("/categories/0").and_then(Value::as_str).map(str::to_string),
         tags: info
             .get("tags")
@@ -712,6 +723,20 @@ mod tests {
             max_fps: None,
             audio_only: false
         }));
+    }
+
+    #[test]
+    fn a_played_videos_answer_names_its_channel() {
+        let m = parse_meta(
+            &serde_json::json!({"channel": "A Channel", "channel_id": "UCa", "uploader_id": "@AChannel", "channel_is_verified": true}),
+        );
+        assert_eq!((m.channel.as_deref(), m.channel_id.as_deref()), (Some("A Channel"), Some("UCa")));
+        assert_eq!((m.handle.as_deref(), m.channel_is_verified), (Some("@AChannel"), Some(true)));
+        let m = parse_meta(&serde_json::json!({"uploader": "Someone", "uploader_id": "UCb"}));
+        assert_eq!(
+            (m.channel.as_deref(), m.handle, m.channel_is_verified),
+            (Some("Someone"), None, None)
+        );
     }
 
     #[test]

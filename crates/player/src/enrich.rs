@@ -2,8 +2,10 @@
 //! curl, each asking only for the fields it reads (an `X-Goog-FieldMask` header), never through yt-dlp.
 //!
 //! - **details:** `player` with the WEB client: publish date and time to the second, likes, category, live start and
-//!   end, Shorts, tags, the original title and the full description (about 1.4 KB).
-//! - **social:** `next`: the comment count and the channel's subscribers, both rounded as YouTube shows them.
+//!   end, Shorts, tags, the original title, the full description, and the channel, which a Shorts shelf does not give
+//!   (about 1.4 KB).
+//! - **social:** `next`: the comment count and the channel's subscribers, both rounded as YouTube shows them, and
+//!   whether the channel is verified.
 //! - **streams:** `player` with the IOS client: caption languages and the formats' heights, frame rates and codecs.
 //!   Only metadata is read: no stream address is asked for or kept.
 //!
@@ -29,12 +31,14 @@ const TIMEOUT_S: u64 = 20;
 
 const DETAILS_MASK: &str = "playabilityStatus.status,playabilityStatus.reason,videoDetails.videoId,videoDetails.title,\
 videoDetails.lengthSeconds,videoDetails.keywords,videoDetails.shortDescription,videoDetails.viewCount,\
-videoDetails.isLiveContent,videoDetails.isLive,microformat.playerMicroformatRenderer.publishDate,\
+videoDetails.isLiveContent,videoDetails.isLive,videoDetails.author,videoDetails.channelId,\
+microformat.playerMicroformatRenderer.ownerProfileUrl,microformat.playerMicroformatRenderer.publishDate,\
 microformat.playerMicroformatRenderer.uploadDate,microformat.playerMicroformatRenderer.likeCount,\
 microformat.playerMicroformatRenderer.category,microformat.playerMicroformatRenderer.isShortsEligible,\
 microformat.playerMicroformatRenderer.liveBroadcastDetails";
 const SOCIAL_MASK: &str = "contents.twoColumnWatchNextResults.results.results.contents.videoSecondaryInfoRenderer.owner.\
-videoOwnerRenderer.subscriberCountText,engagementPanels.engagementPanelSectionListRenderer.panelIdentifier,\
+videoOwnerRenderer.subscriberCountText,contents.twoColumnWatchNextResults.results.results.contents.\
+videoSecondaryInfoRenderer.owner.videoOwnerRenderer.badges.metadataBadgeRenderer.style,engagementPanels.engagementPanelSectionListRenderer.panelIdentifier,\
 engagementPanels.engagementPanelSectionListRenderer.header.engagementPanelTitleHeaderRenderer.contextualInfo";
 const STREAMS_MASK: &str = "playabilityStatus.status,playabilityStatus.reason,streamingData.adaptiveFormats.mimeType,\
 streamingData.adaptiveFormats.height,streamingData.adaptiveFormats.fps,streamingData.formats.mimeType,\
@@ -267,6 +271,8 @@ struct VideoDetails {
     short_description: String,
     view_count: Option<String>,
     is_live: bool,
+    author: Option<String>,
+    channel_id: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -281,6 +287,8 @@ struct MicroRenderer {
     like_count: Option<String>,
     category: Option<String>,
     is_shorts_eligible: bool,
+    /// The channel's page, "http://www.youtube.com/@handle".
+    owner_profile_url: Option<String>,
     live_broadcast_details: Option<LiveDetails>,
 }
 #[derive(Deserialize, Default)]
@@ -356,6 +364,12 @@ impl PlayerAnswer {
             live_end: date(&live.end_timestamp),
             live_now: live.is_live_now || v.is_live,
             short: m.is_shorts_eligible,
+            channel: v.author.filter(|a| !a.trim().is_empty()).map(Into::into),
+            channel_id: v.channel_id.filter(|c| !c.is_empty()).map(Into::into),
+            handle: m
+                .owner_profile_url
+                .and_then(|u| u.rsplit('/').next().filter(|h| h.len() > 1 && h.starts_with('@')).map(Into::into)),
+            channel_asked: true,
         }
     }
 
@@ -454,6 +468,17 @@ struct Owner {
 #[serde(rename_all = "camelCase", default)]
 struct OwnerRenderer {
     subscriber_count_text: Option<SimpleText>,
+    badges: Vec<Badge>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Badge {
+    metadata_badge_renderer: BadgeStyle,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct BadgeStyle {
+    style: String,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -509,23 +534,29 @@ impl SimpleText {
 
 impl NextAnswer {
     fn into_social(self, now: i64) -> Social {
-        let subs = self
+        let owner = self
             .contents
             .two_column_watch_next_results
             .results
             .results
             .contents
             .into_iter()
-            .find_map(|i| i.video_secondary_info_renderer?.owner.video_owner_renderer.subscriber_count_text)
-            .and_then(|t| {
-                // The spoken label ("1.66 million subscribers") is more precise than "1.66M" when both are there.
-                let label = t
-                    .accessibility
-                    .as_ref()
-                    .map(|a| a.accessibility_data.label.clone())
-                    .unwrap_or_default();
-                parse_count(&label).or_else(|| parse_count(&t.text())).map(|c| c.0)
-            });
+            .find_map(|i| Some(i.video_secondary_info_renderer?.owner.video_owner_renderer));
+        // No badge means not verified, as in the search page; no owner in the answer means it does not say.
+        let verified = owner.as_ref().map(|o| {
+            o.badges
+                .iter()
+                .any(|b| b.metadata_badge_renderer.style.starts_with("BADGE_STYLE_TYPE_VERIFIED"))
+        });
+        let subs = owner.and_then(|o| o.subscriber_count_text).and_then(|t| {
+            // The spoken label ("1.66 million subscribers") is more precise than "1.66M" when both are there.
+            let label = t
+                .accessibility
+                .as_ref()
+                .map(|a| a.accessibility_data.label.clone())
+                .unwrap_or_default();
+            parse_count(&label).or_else(|| parse_count(&t.text())).map(|c| c.0)
+        });
         let comments = self
             .engagement_panels
             .into_iter()
@@ -541,6 +572,8 @@ impl NextAnswer {
             fetched: now,
             comments,
             subscribers: subs,
+            verified,
+            verified_asked: true,
         }
     }
 }
@@ -652,6 +685,8 @@ pub const REFRESH_S: i64 = 86400;
 pub struct Wants {
     pub comments: bool,
     pub subscribers: bool,
+    /// Asked only for rows whose list does not say.
+    pub verified: bool,
     pub streams: bool,
 }
 
@@ -661,12 +696,13 @@ impl Wants {
         Wants {
             comments: has("comments"),
             subscribers: has("subscribers"),
+            verified: has("verified"),
             streams: fields.iter().any(|&f| rows::FIELDS[f].source == Source::Streams),
         }
     }
     pub fn sources(&self) -> Vec<Source> {
         let mut v = vec![];
-        if self.comments || self.subscribers {
+        if self.comments || self.subscribers || self.verified {
             v.push(Source::Social);
         }
         if self.streams {
@@ -679,12 +715,13 @@ impl Wants {
 /// Whether a row needs this source fetched now. A channel's subscribers already known (`channels`) need no request.
 pub fn needs(r: &Row, s: Source, w: Wants, channels: &HashMap<Box<str>, u64>, now: i64) -> bool {
     match s {
-        Source::Details => r.details.as_ref().is_none_or(|d| now - d.fetched > REFRESH_S),
+        Source::Details => r.details.as_ref().is_none_or(|d| now - d.fetched > REFRESH_S) || r.channel_to_come(),
         Source::Social => {
             let comments_missing = r.social.as_ref().is_none_or(|x| x.fetched == 0);
-            let subs_missing = r.social.as_ref().is_none_or(|x| x.subscribers.is_none())
-                && r.channel_id.as_ref().is_none_or(|c| !channels.contains_key(c));
-            (w.comments && comments_missing) || (w.subscribers && subs_missing && comments_missing)
+            let subs_missing =
+                r.social.as_ref().is_none_or(|x| x.subscribers.is_none()) && r.channel_id().is_none_or(|c| !channels.contains_key(c));
+            let badge_missing = r.verified().is_none() && r.social.as_ref().is_none_or(|x| !x.verified_asked);
+            (w.comments && comments_missing) || (w.subscribers && subs_missing && comments_missing) || (w.verified && badge_missing)
         }
         Source::Streams => w.streams && r.streams.is_none(),
         _ => false,
@@ -781,6 +818,97 @@ mod tests {
             panic!("details")
         };
         assert!(d.short);
+    }
+
+    #[test]
+    fn the_details_give_the_channel() {
+        let (_, _, h) = request(Source::Details, "aaaaaaaaaaa", None);
+        let mask = h.iter().find_map(|x| x.strip_prefix("X-Goog-FieldMask: ")).unwrap();
+        for f in [
+            "videoDetails.author",
+            "videoDetails.channelId",
+            "microformat.playerMicroformatRenderer.ownerProfileUrl",
+        ] {
+            assert!(mask.split(',').any(|m| m == f), "{f} is not asked for");
+        }
+        let a = r#"{"videoDetails": {"title": "S", "lengthSeconds": "59", "viewCount": "7512", "author": "A Channel", "channelId": "UCaaaaaaaaaaaaaaaaaaaaaa"},
+            "microformat": {"playerMicroformatRenderer": {"isShortsEligible": true, "ownerProfileUrl": "http://www.youtube.com/@AChannel"}}}"#;
+        let Ok(Outcome::Details(d)) = parse(Source::Details, 200, a, 0) else {
+            panic!("details")
+        };
+        assert_eq!(d.channel.as_deref(), Some("A Channel"));
+        assert_eq!(d.channel_id.as_deref(), Some("UCaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(d.handle.as_deref(), Some("@AChannel"));
+        let none = r#"{"videoDetails": {"title": "S", "author": ""},
+            "microformat": {"playerMicroformatRenderer": {"ownerProfileUrl": "http://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa"}}}"#;
+        let Ok(Outcome::Details(d)) = parse(Source::Details, 200, none, 0) else {
+            panic!("details")
+        };
+        assert!(d.channel.is_none() && d.channel_id.is_none() && d.handle.is_none() && d.channel_asked);
+    }
+
+    #[test]
+    fn details_cached_without_a_channel_are_fetched_once_more() {
+        // A cache entry as earlier versions wrote it.
+        let old: Details = serde_json::from_str(r#"{"fetched": 100, "title": "S", "likes": 5, "short": true}"#).unwrap();
+        let mut r = Row {
+            id: "sssssssss01".into(),
+            short: true,
+            details: Some(Box::new(old)),
+            ..Default::default()
+        };
+        let (w, ch) = (Wants::default(), HashMap::new());
+        let state = |r: &Row| r.cell_state(rows::field("channel").unwrap(), 100, true);
+        assert!(needs(&r, Source::Details, w, &ch, 100));
+        assert_eq!(state(&r), rows::CellState::Loading);
+        // The new answer names no channel either: not asked again, after a restart (through the cache's JSON) too.
+        let Ok(Outcome::Details(d)) = parse(Source::Details, 200, r#"{"videoDetails": {"title": "S"}}"#, 100) else {
+            panic!("details")
+        };
+        r.details = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert!(!needs(&r, Source::Details, w, &ch, 100), "once only");
+        assert_eq!(state(&r), rows::CellState::Unavailable);
+        // A row whose list gave the channel keeps its cached details.
+        let listed = Row {
+            channel: Some("A".into()),
+            channel_id: Some("UCa".into()),
+            details: Some(Box::new(Details {
+                fetched: 100,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(!needs(&listed, Source::Details, w, &ch, 100));
+    }
+
+    #[test]
+    fn the_verified_badge_is_asked_for_only_where_the_list_does_not_say() {
+        let badge = |style: &str| {
+            format!(
+                r#"{{"contents": {{"twoColumnWatchNextResults": {{"results": {{"results": {{"contents": [{{"videoSecondaryInfoRenderer": {{"owner":
+                {{"videoOwnerRenderer": {{"badges": [{{"metadataBadgeRenderer": {{"style": "{style}"}}}}]}}}}}}}}]}}}}}}}}}}"#
+            )
+        };
+        let social = |a: &str| match parse(Source::Social, 200, a, 7) {
+            Ok(Outcome::Social(s)) => s,
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(social(&badge("BADGE_STYLE_TYPE_VERIFIED_ARTIST")).verified, Some(true));
+        assert_eq!(social(&badge("BADGE_STYLE_TYPE_OTHER")).verified, Some(false));
+        assert_eq!(social("{}").verified, None);
+        let w = Wants::of(&[rows::field("verified").unwrap()]);
+        assert_eq!(w.sources(), [Source::Social]);
+        let ch = HashMap::new();
+        let mut r = Row {
+            verified: Some(false),
+            ..Default::default()
+        };
+        assert!(!needs(&r, Source::Social, w, &ch, 0), "the search page said");
+        r.verified = None;
+        assert!(needs(&r, Source::Social, w, &ch, 0));
+        assert!(!needs(&r, Source::Social, Wants::default(), &ch, 0), "only while used");
+        r.social = Some(Box::new(social("{}")));
+        assert!(!needs(&r, Source::Social, w, &ch, 0), "once only");
     }
 
     #[test]
@@ -926,6 +1054,7 @@ mod tests {
         t.update("v00aaaaaaaa", |r| {
             r.details = Some(Box::new(Details {
                 fetched: 0,
+                channel_asked: true,
                 ..Default::default()
             }))
         });

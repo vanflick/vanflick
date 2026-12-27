@@ -221,7 +221,10 @@ impl Test {
     fn eval(&self, r: &Row, now: i64) -> Truth {
         match self {
             Test::Text(n) => {
-                Truth::of(contains_ci(r.title(), n) || contains_ci(&r.title, n) || r.channel.as_deref().is_some_and(|c| contains_ci(c, n)))
+                if contains_ci(r.title(), n) || contains_ci(&r.title, n) {
+                    return Truth::Yes;
+                }
+                r.channel().map_or(Truth::Unknown, |c| Truth::of(contains_ci(c, n)))
             }
             Test::Unknown(f) => Truth::of(r.get(*f, now) == Val::Unknown),
             Test::Has(f) => match r.get(*f, now) {
@@ -1049,6 +1052,25 @@ mod tests {
         assert_eq!(eval("", &r), Truth::Yes);
         // | binds before AND: a b|c is a AND (b OR c)
         assert_eq!(eval("osaka walk|tokyo", &r), Truth::No);
+    }
+
+    #[test]
+    fn a_shorts_channel_is_searched_once_its_details_give_it() {
+        let mut r = Row {
+            channel: None,
+            ..row("sssssssss01", "Short one")
+        };
+        assert_eq!(eval("short", &r), Truth::Yes);
+        assert_eq!(eval("fetched", &r), Truth::Unknown, "its channel may still contain it");
+        assert_eq!(eval("!fetched", &r), Truth::Unknown);
+        r.details = Some(Box::new(Details {
+            title: "Short one".into(),
+            channel: Some("Fetched Channel".into()),
+            ..Default::default()
+        }));
+        assert_eq!(eval("fetched", &r), Truth::Yes);
+        assert_eq!(eval("channel:fetched", &r), Truth::Yes);
+        assert_eq!(eval("other", &r), Truth::No);
     }
 
     #[test]
