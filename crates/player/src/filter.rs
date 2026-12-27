@@ -378,10 +378,7 @@ pub fn youtube_limits(f: &Filter, sort: Option<(usize, bool)>, now: i64) -> YouT
                     out.local.push("a resolution".into());
                 }
             }
-            Test::Has(fi) if *fi == field("captions") => {
-                features.push(5);
-                sent("subtitles/CC", &mut out);
-            }
+            // has:captions stays local: it matches automatic captions too, which YouTube's Subtitles/CC filter leaves out.
             Test::Str(fi, _, v) if *fi == field("badges") && (v == "4k" || v == "cc") => {
                 features.push(if v == "4k" { 14 } else { 5 });
                 sent(if v == "4k" { "4K" } else { "subtitles/CC" }, &mut out);
@@ -1063,6 +1060,13 @@ mod tests {
         assert!(l.params.is_none());
         assert_eq!(l.local, ["views", "a NOT term", "an OR group"]);
         assert_eq!(base64(b"Ma"), "TWE=");
+        let l = y("has:captions badge:cc", None);
+        assert_eq!(
+            l.sent,
+            ["subtitles/CC"],
+            "only the CC badge is sent; automatic captions are matched locally"
+        );
+        assert_eq!(l.local, ["captions"]);
     }
 
     #[test]

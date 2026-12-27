@@ -324,8 +324,10 @@ impl PlayerAnswer {
     /// A bot check is a refusal; no data with any other status means the video is not available.
     fn refusal_or_gone(&self, missing: bool) -> Option<Result<Outcome, Error>> {
         let p = &self.playability_status;
-        let reason = p.reason.to_lowercase();
-        if p.status == "LOGIN_REQUIRED" && (reason.contains("bot") || reason.contains("sign in to confirm")) {
+        // Only the bot check is a refusal. Other sign-in demands (an age gate, a private or members-only video) are
+        // about this video: it is skipped, and the rest go on.
+        let reason = p.reason.to_lowercase().replace('’', "'");
+        if p.status == "LOGIN_REQUIRED" && reason.contains("not a bot") {
             return Some(Err(Error::Refused(format!("YouTube asks to sign in: {}", p.reason))));
         }
         if missing {
@@ -791,6 +793,14 @@ mod tests {
         ));
         let bot = r#"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}}"#;
         assert!(matches!(parse(Source::Details, 200, bot, 0), Err(Error::Refused(_))));
+        let age = r#"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age"}}"#;
+        assert_eq!(
+            parse(Source::Details, 200, age, 0),
+            Ok(Outcome::Unavailable("Sign in to confirm your age".into())),
+            "an age gate is not a refusal"
+        );
+        let curly = r#"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}}"#;
+        assert!(matches!(parse(Source::Streams, 200, curly, 0), Err(Error::Refused(_))));
         let gone = r#"{"playabilityStatus": {"status": "ERROR", "reason": "Video unavailable"}}"#;
         assert_eq!(
             parse(Source::Details, 200, gone, 0),

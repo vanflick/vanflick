@@ -1345,6 +1345,8 @@ struct Fetcher {
     /// Channels' subscribers, so other videos of a channel need no request for them (also kept in the cache).
     channels: std::collections::HashMap<Box<str>, u64>,
     current: Option<(String, crate::rows::Source)>,
+    /// Counts cache clears: a worker reopens its connection when it changed (it never writes into a removed file).
+    cache_generation: u64,
     done: [u64; 3],
     from_cache: u64,
     unavailable: u64,
@@ -1498,7 +1500,9 @@ fn kick_fetcher(c: &mut Ctl) {
 /// the cache. Ends when nothing is left, when stopped, or at a refusal.
 fn fetch_worker(cancel: Arc<AtomicBool>) {
     use crate::enrich::{Error, Outcome};
-    let cache = crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
+    let open = || crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
+    let mut cache_generation = ctl().lock().unwrap().fetcher.cache_generation;
+    let mut cache = open();
     loop {
         let (id, source, visitor, background) = {
             let mut c = ctl().lock().unwrap();
@@ -1535,6 +1539,11 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
         ctl().lock().unwrap().fetcher.budget.take(Instant::now());
         let res = crate::enrich::fetch(source, &id, visitor.as_deref(), &cancel, background);
         let mut c = ctl().lock().unwrap();
+        if c.fetcher.cache_generation != cache_generation {
+            drop(cache.take()); // closed before the new file is made
+            cache = open();
+            cache_generation = c.fetcher.cache_generation;
+        }
         let key = (Box::from(id.as_str()), source);
         match res {
             Ok(Outcome::Details(d)) => {
@@ -1718,6 +1727,7 @@ fn cache_method(params: &Value) -> Result<Value, String> {
         "clear" => {
             crate::cache::clear(&path)?;
             c.fetcher.channels.clear();
+            c.fetcher.cache_generation += 1;
             log("table cache cleared");
         }
         "status" => {}

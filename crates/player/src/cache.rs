@@ -9,6 +9,9 @@ use crate::rows::{Details, Social, Streams};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 
+/// When this process last dropped old entries.
+static LAST_PURGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 /// How long fetched details are kept.
 pub const KEEP_S: i64 = 30 * 86400;
 
@@ -98,12 +101,17 @@ impl Cache {
             return Err(format!("the cache {} could not be opened: {}", path.display(), cache.error()));
         }
         cache.exec(
-            "PRAGMA cache_size = -256; PRAGMA temp_store = FILE; PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL;
+            "PRAGMA busy_timeout = 3000; PRAGMA cache_size = -256; PRAGMA temp_store = FILE; PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS video (id TEXT PRIMARY KEY, details TEXT, details_at INTEGER, social TEXT, social_at INTEGER,
                streams TEXT, streams_at INTEGER, seen INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS channel (id TEXT PRIMARY KEY, subscribers INTEGER, at INTEGER NOT NULL) WITHOUT ROWID;",
         )?;
-        cache.purge(crate::rows::now_unix())?;
+        // Old entries go at most once a day (an open is cheap; a DELETE on every open is not).
+        let now = crate::rows::now_unix();
+        if now - LAST_PURGE.load(std::sync::atomic::Ordering::Relaxed) > 86400 {
+            cache.purge(now)?;
+            LAST_PURGE.store(now, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(cache)
     }
 

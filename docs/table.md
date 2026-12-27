@@ -28,7 +28,7 @@ A value that is not known yet is left out of a row's JSON and shows as an empty 
 - **How fast:** one request at a time, about 500 an hour for the three requests together. That is a burst of up to 30 (a screenful), then one every 7.2 s, and never two within a second. The lane is shared with search pages.
 - **During playback:** it keeps going, at Darwin's background priority (low CPU, disk and network priority). Anything that needs yt-dlp waits until no video plays.
 - **Threads:** there is no worker thread at start. One starts when there is something to fetch and ends when nothing is left, so an idle app has none. It has its own stop flag, not the one-slot flag of the extractor's jobs.
-- **Refusals:** an HTTP 429 or 403, a bot check ("confirm you're not a bot", Google's "sorry" page), or a sign-in demand stops all fetching. The fetcher says why in `enrich`, in the window's footer ("Details stopped: …") and in app.log, and stays stopped until `enrich start`. It never retries around a refusal and never switches to another client to get past it. Three failed requests in a row (the network, an unreadable answer) stop it the same way. A video YouTube has nothing for (removed, private) is skipped for the session.
+- **Refusals:** an HTTP 429 or 403, or a bot check ("confirm you're not a bot", Google's "sorry" page) stops all fetching. The fetcher says why in `enrich`, in the window's footer ("Details stopped: …") and in app.log, and stays stopped until `enrich start`. It never retries around a refusal and never switches to another client to get past it. Three failed requests in a row (the network, an unreadable answer) stop it the same way. A video YouTube has nothing for (removed, private, members only, behind an age gate) is skipped for the session; it does not stop the rest.
 - **Refresh:** views and likes are fetched again when the details are more than a day old.
 - **Plays:** the answer yt-dlp already gives for a played video (its JSON) fills that video's details, exact comment and subscriber counts, captions and formats, in its row and in the cache, at no request of its own.
 
@@ -60,7 +60,7 @@ The search button beside the filter bar (`search <query> --youtube-filter`) send
 
 - upload date within the last hour, day, week, month or year;
 - length under 4 minutes, 4 to 20 minutes, or over 20 minutes;
-- live, HD, 4K, subtitles;
+- live, HD, 4K, and subtitles for `badge:cc` (not for `has:captions`, which also matches automatic captions that YouTube's filter leaves out);
 - newest first or most viewed first.
 
 YouTube's groups are coarser, so the local filter still applies to what comes back. The answer's `youtube_filter` gives what was sent, in words, and the terms only the local filter can apply: OR groups, NOT terms, views, likes. On 2026-12-26 YouTube took `length>20m published:1year` as "over 20 minutes, uploaded this year", and all 20 results fitted it.
