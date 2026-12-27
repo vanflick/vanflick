@@ -40,6 +40,46 @@ On a video that marks no track, the first step changes nothing. A single stream 
 
 The format selector given to yt-dlp only makes it accept the video; the same rule then decides from the full list. `status.stream` says what plays: `audio_language` (`en-US`) and `audio_original` (true, false for a dub, null when the video marks no original).
 
+### Choosing another language
+
+**Playback > Audio Language** (the menu bar and the right-click menu) lists the languages the video's sound comes in, named in the system's language, the original first: "English (United States) (original)", "Italian (dubbed)". The playing one is ticked. A video with one language has no such item. The same from the command line, JSON-RPC and MCP:
+
+```sh
+vanflick audio-language            # status, with stream.audio_tracks
+vanflick audio-language it         # a language as listed there
+vanflick audio-language original
+```
+
+A choice switches at the current position, from the streams the extractor already listed, so YouTube is not asked again; speed, volume, mute, quality and pause stay. It holds for this video: other qualities, seeks, audio only, a restart (after an error, for a new output device, after the end, in a new player process) keep it. It is never saved, and the next video starts in its original language, as does the same video when it is played anew. A language that does not come at the chosen quality is refused, and nothing changes.
+
+YouTube does not always mark an original. Then no track is called original or dubbed.
+
+### What the window says
+
+A line under the video window's title, never over the picture, with a button that opens the languages. `status.stream.notice` has the same words. It is there when:
+
+- the original comes only in a single stream with a lower resolution than the dubs could have ("The original sound, English, comes only with a 360p picture. Dubbed languages play at up to 1080p."): the original plays, and choosing a dub brings the higher resolution;
+- a dub plays although nobody chose it, because the original does not come at this quality or frame rate;
+- the sound comes in several languages, none marked as the original or as YouTube's default.
+
+## The sign for no sound
+
+A muted video once looked like a broken one (above). While the sound is muted or the volume is 0, a small speaker-off sign stays in the lower left corner of the picture. One click turns the sound on: it unmutes and brings a volume of 0 back to the last volume above it. A video with no sound track says "No sound track" there instead, muted or not; that is known at once for YouTube's streams, and for a file when it starts to play. Until then nothing is shown. `status.sound` has the same: `on`, `off`, `no_track` or null.
+
+The player tells the app when the state changes, so there is no timer, and the sign is still pixels on a layer of its own that are drawn when it appears. When the player has to use a window of its own (`docs/playback-options.md`), there is no sign and no line, as there are no menus.
+
+What it costs, measured on 2026-12-27 on an M1 Mac mini (16 GB, macOS 26.7.2) against the version before: VP9 1080p30 with separate Opus sound, two runs of 25 s each, with the sound on and muted. No frame was dropped or copied in any run (`zero_copy: true`).
+
+|                          | Before, sound on | Now, sound on | Before, muted | Now, muted (sign shown) |
+| ------------------------ | ---------------- | ------------- | ------------- | ----------------------- |
+| Player, CPU              | 8.6, 9.0 %       | 8.7, 8.8 %    | 9.4, 9.1 %    | 9.4, 9.2 %              |
+| App, CPU                 | 0.02 %           | 0.02 %        | 0.02 %        | 0.02 %                  |
+| Window server, CPU       | 29.7, 29.1 %     | 27.2, 26.8 %  | 30.8, 29.7 %  | 28.3, 29.5 %            |
+| App, footprint           | 14.8, 14.7 MB    | 14.8, 15.2 MB | 15.3, 15.3 MB | 16.0, 16.2 MB           |
+| All processes, footprint | 134, 132 MB      | 131, 128 MB   | 131, 131 MB   | 131, 132 MB             |
+
+The sign costs about 1 MB in the app while it is shown, and no measurable processor time. That Mac does not use Apple's direct compositing for the window with either version (`frames.optimized` is 0), so whether the sign keeps a video off that path elsewhere is not measured.
+
 ## Following the system's default output
 
 VanFlick plays on the output macOS has selected (Sound settings, or the menu bar's sound menu), never on a device of its own choosing, and follows it when it changes: headphones plugged in or out, AirPods connecting, a USB device. Before 2026-12-08 the audio sink kept the device it opened at the start of a video, so a change during playback left the sound on the old device.
@@ -51,6 +91,8 @@ The player listens for Core Audio's default-output change (`kAudioHardwareProper
 `moon run measure:output` tests it on the local fixture: it switches the system's default output with Core Audio's own API (to a silent virtual device such as BlackHole when there is one) and back, and selects the original device again at the end, also on failure. On 2026-12-08 (MacBook Pro, Apple M3 Max, macOS 26.7.3), from Bluetooth headphones to BlackHole and back, both moves were `moved` with the position still advancing: the new device took its first buffer 191 ms and 49 ms after the swap (opening it took place before, while the old one played).
 
 ## Test
+
+`moon run measure:language` (needs `scripts/language-clips.sh` and a desktop session) tests the languages, the line under the title and the sign in the running app, on clips made for it and a made-up extractor answer; it reads what plays from status and from the files the app fetched.
 
 `moon run measure:sound` (needs `scripts/fixtures.sh` and a desktop session) plays Big Buck Bunny from the local fixture twice in one app: first with `--mute` (buffers flow, `muted`, `silent: "muted"`), then with no flag at volume 0.05 (not muted, buffers flow, level above -60 dBFS, `silent: null`). On the fixed build, 2026-12-08 (MacBook, Apple silicon): the muted run took 298 buffers with `silent: "muted"`; the next play was not muted, took 728 buffers at -39 dBFS (S16LE into `osxaudiosink`) with `silent: null`.
 

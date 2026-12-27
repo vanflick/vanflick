@@ -565,6 +565,11 @@ fn main() -> ExitCode {
         "yt-dlp" => ytdlp_cmd(&g, args),
         "volume" => volume(&g, args),
         "options" => options_cmd(&g, args),
+        "audio-language" => match args.as_slice() {
+            [] => client(&g, "audio_language", json!({})),
+            [l] => client(&g, "audio_language", json!({"language": l})),
+            _ => usage(),
+        },
         "table" => table_cmd(&g, args),
         "rows" => rows_cmd(&g, args),
         "copy" => copy_cmd(&g, args),

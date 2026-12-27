@@ -37,7 +37,10 @@ fn status_schema() -> Value {
             "stream": {"type": ["object", "null"], "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
                 "properties": {
                     "audio_language": {"type": ["string", "null"], "description": "Language of the playing sound track (en-US), when YouTube says it."},
-                    "audio_original": {"type": ["boolean", "null"], "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track)."}}},
+                    "audio_original": {"type": ["boolean", "null"], "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track)."},
+                    "audio_tracks": {"type": "array", "description": "The languages this video's sound comes in, the original first (audio_language chooses one).", "items": audio_track_schema()},
+                    "audio_chosen": {"type": ["string", "null"], "description": "The language chosen for this video; null: none, so the original goes first."},
+                    "notice": {"type": ["string", "null"], "description": "What the window says about the sound: the original comes only with a lower resolution, or a dub plays although nobody chose it."}}},
             "buffering": {"type": "boolean", "description": "Paused by itself while the network queue refills."},
             "hardware_decoder": {"type": "boolean"},
             "decoders": {"type": "array", "items": {"type": "string"}},
@@ -72,6 +75,7 @@ fn status_schema() -> Value {
             "window_id": {"type": ["integer", "null"], "description": "The window's number while it is on screen (screencapture -l <id> captures only this window)."}
         }
     });
+    v["properties"]["sound"] = json!({"enum": ["on", "off", "no_track", null], "description": "The sign over the picture: off, muted or volume 0 (a click on it turns the sound on); no_track, the video has no sound; null, not known yet."});
     v["properties"]["yt_dlp"] = yt_dlp_schema();
     v["properties"]["options"] = options_schema();
     v["properties"]["sync"] = sync_schema();
@@ -85,6 +89,23 @@ fn sync_schema() -> Value {
             "sound_late_ms": {"type": "number"}, "content_ms": {"type": "number"}, "output_delay_ms": {"type": "number"},
             "picture_delay_ms": {"type": "number"}, "sound_rate": {"type": "number"}, "picture_rate": {"type": "number"},
             "clock": {"type": "string"}}})
+}
+
+fn audio_track_schema() -> Value {
+    json!({"type": "object", "properties": {
+        "language": {"type": "string", "description": "The code audio_language takes: en-US; a described track's ends in -desc."},
+        "name": {"type": "string", "description": "In this Mac's language."},
+        "kind": {"enum": ["original", "dubbed", "described", null], "description": "null: the video marks no track as the original, so whether this is a dub is not known."},
+        "playing": {"type": "boolean"}}})
+}
+
+/// The `audio_language` method.
+fn audio_language_method(status: Value) -> Value {
+    json!({"name": "audio_language", "summary": "The language of this video's sound (the Playback menu's Audio Language): choose one of status.stream.audio_tracks, or original. It switches at the current position, from the streams already listed (no request to YouTube), and holds for this video: other qualities, seeks and restarts keep it. The next video starts in its original language. With no params it changes nothing and returns status.",
+        "cli": "audio-language [original|<language>]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "language": {"type": "string", "description": "original, or a language in status.stream.audio_tracks (en-US)."}}},
+        "result": status})
 }
 
 /// The playback options (options.rs): `status.options`, and the params of `options`.
@@ -226,7 +247,7 @@ pub fn schema() -> Value {
     let status = status_schema();
     // The row schema is written once (rows::FIELDS); lists give the fields a list knows.
     let list_row = crate::rows::row_schema(Some(&crate::rows::list_fields()));
-    json!({
+    let mut v = json!({
         "protocol": "jsonrpc-2.0 over a Unix socket, newline-delimited",
         "protocol_version": PROTOCOL_VERSION,
         "app": {"display_name": crate::brand::DISPLAY_NAME, "command": crate::brand::COMMAND, "bundle_id": crate::brand::BUNDLE_ID},
@@ -324,7 +345,13 @@ pub fn schema() -> Value {
             {"name": "version", "summary": "Version and build facts.", "cli": "version"}
         ],
         "errors": {"-32700": "parse error", "-32600": "invalid request", "-32601": "unknown method", "-32602": "invalid params", "-32000": "the operation failed (message says why)"}
-    })
+    });
+    // Added here: one more element inside would pass the json! macro's recursion limit.
+    if let Some(m) = v["methods"].as_array_mut() {
+        let at = m.iter().position(|x| x["name"] == "options").map_or(m.len(), |i| i + 1);
+        m.insert(at, audio_language_method(status));
+    }
+    v
 }
 
 pub fn ok(id: &Value, result: Value) -> Value {

@@ -28,6 +28,8 @@
 //   send SELECTOR             an action to the window (toggleFullScreen:, performMiniaturize:, performClose:, ...)
 //   reopen                    a click on the app's Dock icon
 //   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
+//   picture                   the size of the window's content, without the title bar and what is under it
+//   strip [BUTTON]            the text of the line under the title (null: none), or presses a button in it
 // # PROCESS-STORM-OK: one thread waits for one client at a time; nothing here starts a process.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
@@ -377,6 +379,20 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
   } else if ([cmd isEqualToString:@"use"]) {
     use_video = [rest isEqualToString:@"video"];
     reply(@{@"ok" : @(main_window() != nil)});
+  } else if ([cmd isEqualToString:@"picture"]) {
+    reply(@{@"width" : @(w.contentView.frame.size.width), @"height" : @(w.contentView.frame.size.height)});
+  } else if ([cmd isEqualToString:@"strip"]) {
+    NSTitlebarAccessoryViewController *a = w.titlebarAccessoryViewControllers.firstObject;
+    __block NSString *text;
+    __block NSButton *b;
+    if (a && !a.hidden)
+      each_view(a.view, ^(NSView *v) {
+        if ([v isKindOfClass:NSTextField.class] && !text) text = ((NSTextField *)v).stringValue;
+        if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqualToString:rest]) b = (NSButton *)v;
+      });
+    if (!rest.length) return reply(@{@"text" : text ?: NSNull.null});
+    [b performClick:nil];
+    reply(@{@"ok" : @(b != nil)});
   } else if ([cmd isEqualToString:@"grab"]) {
     // A process may read its own windows without the screen-recording permission. Not in the SDK any more, still there.
     CGImageRef (*image)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");

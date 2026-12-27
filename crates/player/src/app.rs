@@ -50,6 +50,8 @@ struct Ctl {
     /// The cache key of the video the player has loaded.
     loaded_key: Option<String>,
     settings: Settings,
+    /// The last volume above 0, which the sign over the picture turns back on.
+    audible: f64,
     /// Set to stop a running extractor job (history, Watch Later, the extractor's search) when a video starts playing:
     /// the extractor never runs during playback. Search pages through curl are not stopped.
     search_cancel: Option<Arc<AtomicBool>>,
@@ -83,7 +85,7 @@ fn status_of(c: &Ctl) -> Value {
         json!({
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.prefs.volume, "muted": c.prefs.mute,
-            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null,
+            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null, "sound": null,
             "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
     };
@@ -201,6 +203,11 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
             Some("shape") => ffi::video_shape(v["aspect"].as_f64().unwrap_or(0.0)),
             Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
+            Some("notice") => ffi::video_notice(v.get("text").and_then(Value::as_str)),
+            Some("sound") => {
+                ffi::video_sound(v.get("state").and_then(Value::as_str).unwrap_or(""));
+                std::thread::spawn(push_menu_state); // the Mute item's tick
+            }
             _ => {
                 if let Some(e) = v.get("error").and_then(Value::as_str) {
                     log(&format!("player: {e}"));
@@ -383,6 +390,7 @@ fn set_options(params: &Value) -> Result<Value, String> {
     } else {
         c.prefs.apply(&p)?
     };
+    note_audible(&mut c);
     let saved = c.prefs.save(&crate::options::state_path());
     if let Err(e) = &saved {
         log(&format!("could not save the playback options: {e}"));
@@ -395,9 +403,10 @@ fn set_options(params: &Value) -> Result<Value, String> {
         if let Some(url) = st.get("url").and_then(Value::as_str).map(str::to_string) {
             let at = st.get("position_s").and_then(Value::as_f64).unwrap_or(0.0);
             let muted = st.get("muted").and_then(Value::as_bool).unwrap_or(c.prefs.mute);
+            let chosen = st.pointer("/stream/audio_chosen").cloned();
             end_player(&mut c); // the window stays for the new one
             drop(c);
-            play(&json!({"url": url, "start_s": at, "mute": muted}))?;
+            play(&json!({"url": url, "start_s": at, "mute": muted, "audio_chosen": chosen}))?;
             c = ctl().lock().unwrap();
             for k in &changed {
                 applied[*k] = json!("now");
@@ -445,6 +454,22 @@ fn menu_command(cmd: &str) {
         "cache:clear" => from_window("cache", &json!({"action": "clear"})),
         "more:20" => load_more(&json!({"more": true, "limit": 20})),
         "more:100" => load_more(&json!({"more": true, "limit": 100})),
+        "sound:on" => sound_on(),
+        // This video's mute, which a play request may have set apart from the app's own.
+        "set:mute=toggle" => {
+            let muted = {
+                let c = ctl().lock().unwrap();
+                let st = c.player.as_ref().map(|_| status_of(&c));
+                st.and_then(|s| s["muted"].as_bool()).unwrap_or(c.prefs.mute)
+            };
+            from_window("volume", &json!({"mute": !muted}));
+        }
+        _ if cmd.starts_with("audio:") => {
+            if let Err((_, e)) = handle("audio_language", &json!({"language": &cmd[6..]})) {
+                log(&format!("{cmd}: {e}"));
+                ffi::video_notice(Some(&e));
+            }
+        }
         "details:start" => from_window("enrich", &json!({"action": "start"})),
         // The button beside the filter bar: the search field's words, with the limits YouTube understands.
         "limits" => match ffi::library_query() {
@@ -469,6 +494,21 @@ fn menu_command(cmd: &str) {
                 push_menu_state();
             }
         }
+    }
+}
+
+/// The sign over the picture was clicked: unmute, and bring a volume of 0 back to the last one above it.
+fn sound_on() {
+    let volume = {
+        let c = ctl().lock().unwrap();
+        if c.prefs.volume > 0.0 { c.prefs.volume } else { c.audible }
+    };
+    from_window("volume", &json!({"mute": false, "volume": volume}));
+}
+
+fn note_audible(c: &mut Ctl) {
+    if c.prefs.volume > 0.0 {
+        c.audible = c.prefs.volume;
     }
 }
 
@@ -554,12 +594,45 @@ fn menu_state(prefs: &Prefs, settings: &Settings, status: Option<&Value>, hw: &[
     for c in ["av1", "vp9", "h264"] {
         titles[format!("set:codec={c}")] = json!(codec_title(c));
     }
+    let mut options = prefs.to_json();
+    if let Some(m) = status.and_then(|s| s.get("muted")).filter(|m| m.is_boolean()) {
+        options["mute"] = m.clone(); // this video's
+    }
     json!({
         "loaded": status.is_some(),
-        "options": prefs.to_json(),
+        "options": options,
         "titles": titles,
+        "audio": status.map(audio_items).unwrap_or_default(),
         "stats": status.map(stats_lines),
     })
+}
+
+/// The Audio Language menu: [command, title, playing] per language, the original first, then by name. Empty when there is
+/// nothing to choose.
+fn audio_items(s: &Value) -> Vec<Value> {
+    let tracks = s.pointer("/stream/audio_tracks").and_then(Value::as_array);
+    let Some(tracks) = tracks.filter(|t| t.len() > 1) else {
+        return vec![];
+    };
+    let text = |t: &Value, k: &str| t[k].as_str().unwrap_or_default().to_string();
+    let order = |t: &Value| match t["kind"].as_str() {
+        Some("original") => 0,
+        Some("described") => 2,
+        _ => 1,
+    };
+    let c = crate::collate::Collator::new();
+    let mut l: Vec<_> = tracks.iter().map(|t| (order(t), c.key(&text(t, "name")), t)).collect();
+    l.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| c.cmp(&a.1, &b.1)));
+    l.iter()
+        .map(|(_, _, t)| {
+            let kind = t["kind"].as_str().map(|k| format!(" ({k})")).unwrap_or_default();
+            json!([
+                format!("audio:{}", text(t, "language")),
+                format!("{}{kind}", text(t, "name")),
+                t["playing"]
+            ])
+        })
+        .collect()
 }
 
 /// The Stats lines: what status already knows, in words.
@@ -2074,6 +2147,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             if let Some(m) = params.get("mute").and_then(Value::as_bool) {
                 c.prefs.mute = m;
             }
+            note_audible(&mut c);
             if let Err(e) = c.prefs.save(&crate::options::state_path()) {
                 log(&format!("could not save the playback options: {e}"));
             }
@@ -2086,6 +2160,11 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(v)
         }
         "options" => set_options(params).map_err(fail),
+        "audio_language" => {
+            let v = forward(method, params).map_err(fail);
+            std::thread::spawn(push_menu_state);
+            v
+        }
         "table" => table_method(params).map_err(fail),
         "rows" => rows_method(params).map_err(fail),
         "copy" => copy_method(params).map_err(fail),
@@ -2323,6 +2402,10 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let prefs = Prefs::load(&crate::options::state_path(), Prefs::from_settings(&settings));
     tableview::init(&config_dir);
     crate::layout::start();
+    let audible = [prefs.volume, settings.player.volume.clamp(0.0, 1.0)]
+        .into_iter()
+        .find(|v| *v > 0.0)
+        .unwrap_or(1.0);
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
         error: None,
@@ -2332,6 +2415,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         resolved_cache: Vec::new(),
         loaded_key: None,
         settings,
+        audible,
         search_cancel: None,
         fetcher: Fetcher::default(),
         window_search: None,
@@ -2400,6 +2484,34 @@ mod tests {
         assert!(lines.contains(&"Sound: -12.0 dB on Speakers".to_string()));
         assert!(lines.contains(&"Memory: app 12.8 MB, player 40.2 MB".to_string()));
         assert_eq!(menu_state(&Prefs::from_settings(&s), &s, None, &hw)["loaded"], false);
+    }
+
+    #[test]
+    fn the_language_menu_lists_the_original_first() {
+        let t = |l: &str, n: &str, k: Value, p: bool| json!({"language": l, "name": n, "kind": k, "playing": p});
+        let st = |tracks: Vec<Value>| json!({"muted": true, "stream": {"audio_tracks": tracks}});
+        let en = || t("en", "English", json!("original"), false);
+        let all = st(vec![
+            t("en-desc", "English", json!("described"), false),
+            t("es", "Spanish", json!("dubbed"), true),
+            t("de", "German", json!("dubbed"), false),
+            en(),
+        ]);
+        let s = Settings::default();
+        let prefs = Prefs::from_settings(&s);
+        let m = menu_state(&prefs, &s, Some(&all), &[]);
+        assert_eq!(
+            m["audio"],
+            json!([
+                ["audio:en", "English (original)", false],
+                ["audio:de", "German (dubbed)", false],
+                ["audio:es", "Spanish (dubbed)", true],
+                ["audio:en-desc", "English (described)", false],
+            ])
+        );
+        assert_eq!(m["options"]["mute"], true, "the video's own mute, not the app's");
+        assert_eq!(menu_state(&prefs, &s, Some(&st(vec![en()])), &[])["audio"], json!([]));
+        assert_eq!(menu_state(&prefs, &s, None, &[])["audio"], json!([]));
     }
 
     #[test]
