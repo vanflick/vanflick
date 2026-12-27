@@ -374,6 +374,8 @@ pub fn check_url(url: &str) -> Result<(), String> {
 pub struct Run {
     pub json: Value,
     pub ms: u128,
+    /// Why its list is not what the account holds, when it only warned (`list_problem`).
+    pub problem: Option<String>,
     pub peak_mb: Option<f64>,
 }
 
@@ -497,6 +499,7 @@ impl YtDlp<'_> {
         Ok(Run {
             json,
             ms: t0.elapsed().as_millis(),
+            problem: list_problem(&err),
             peak_mb: (peak > 0).then(|| peak as f64 / 1_048_576.0),
         })
     }
@@ -528,12 +531,43 @@ impl YtDlp<'_> {
     ) -> Result<(Vec<SearchResult>, Run), String> {
         check_url(url)?;
         let items = format!("1:{}", limit.clamp(1, MAX_RESULTS));
-        let args = ["--no-warnings", "--flat-playlist", "-J", "--playlist-items", &items, "--", url];
+        // With its warnings: yt-dlp only warns when the sign-in has expired, then lists nothing and ends well.
+        let args = ["--flat-playlist", "-J", "--playlist-items", &items, "--", url];
         let mut run = self.run(&args, cancel, Some(cookies))?;
+        if !run.json["entries"].is_array() {
+            return Err("the extractor's answer has no list".into());
+        }
         let results = parse_search(&run.json);
+        if results.is_empty()
+            && let Some(why) = run.problem.take()
+        {
+            return Err(why);
+        }
         run.json = Value::Null;
         Ok((results, run))
     }
+}
+
+/// The warning that means a list is not what the account holds, in plain words. Others (an old yt-dlp, a missing
+/// JavaScript runtime) say nothing about the list.
+fn list_problem(stderr: &str) -> Option<String> {
+    let said = |w: &str| stderr.lines().filter_map(|l| l.strip_prefix("WARNING: ")).find(|l| l.contains(w));
+    if said("cookies are no longer valid").is_some() {
+        return Some(format!(
+            "the stored YouTube sign-in is no longer valid; store it again with {} signin set",
+            crate::brand::COMMAND
+        ));
+    }
+    [
+        "may not extract correctly",
+        "YouTube said: ERROR",
+        "Failed to resolve",
+        "Incomplete data",
+        "Unable to download",
+    ]
+    .iter()
+    .find_map(|w| said(w))
+    .map(|l| l.trim().to_string())
 }
 
 /// One search result.
@@ -1050,6 +1084,19 @@ mod tests {
         let mut r = answer(&[("251-0", "opus", "ml", -1, 134.1)], ("en", 10));
         assert_eq!(in_language(&mut r, "ml", 1080, false), Some(ids("303", "251-0")));
         assert_eq!(in_language(&mut r, "en", 1080, false), Some(("18".into(), None)));
+    }
+
+    #[test]
+    fn an_expired_sign_in_is_not_an_empty_list() {
+        let old = "WARNING: Your yt-dlp version (2026.01.01) is older than 90 days!\n";
+        assert_eq!(list_problem(old), None);
+        let expired = format!("{old}WARNING: [youtube:tab] history: The provided YouTube account cookies are no longer valid. They have");
+        assert!(list_problem(&expired).unwrap().contains("sign-in is no longer valid"));
+        let said = "WARNING: [youtube:tab] WL: YouTube said: ERROR - Unknown error.";
+        assert_eq!(
+            list_problem(said).as_deref(),
+            Some("[youtube:tab] WL: YouTube said: ERROR - Unknown error.")
+        );
     }
 
     #[test]

@@ -28,6 +28,7 @@ They are one table, with the same sorting, filter bar, header menus, copying, sa
 | Watch Later    | the playlist's order            | #, Title, Channel, Length, Language, Published, Views        |
 
 - **Each kind keeps its own columns, sort and filter,** and comes back with them. A saved view can be loaded into any list.
+- **What could not be loaded is said.** When some channels fail, the rows of the others are listed and the line under the table says "2 of 5 channels could not be loaded". When all fail, what was listed stays and the window says "New videos could not be loaded" and why. "No new videos" means that every channel was read and has none; `feed` gives each channel's own error. History and Watch Later say an expired sign-in the same way: yt-dlp only warns of it and then lists nothing.
 - **A video is listed once.** One that the history has twice stands where it was watched last.
 - **Only a search is sent to YouTube.** "Search YouTube with These Limits" takes the search's own filter and sort, also from the command line while another list is shown: a filter typed for the history stays on this Mac.
 - **Opening a row** plays the video with that row's id, whatever is listed by the time it starts.
@@ -205,4 +206,4 @@ The window and these methods work on the same table, so a change from either sho
 
 The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`).
 
-`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-lists.ts` tests New Videos, History and Watch Later with a made-up account; `table-layout.ts` quits the app and opens it again to test the remembered layout; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.
+`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-lists.ts` tests New Videos, History and Watch Later with a made-up account; `table-failures.ts` tests what the window says when they cannot be loaded; `table-layout.ts` quits the app and opens it again to test the remembered layout; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.

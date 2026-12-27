@@ -39,10 +39,9 @@ pub fn fetch(url: &str, timeout_s: u64) -> Result<String, String> {
     if !url.starts_with("https://www.youtube.com/") {
         return Err(format!("not a YouTube address: {url}"));
     }
-    // Debug builds only: every channel's feed from <PREFIX>_FEED_REPLAY/feed.xml, never a real request (as ytsearch.rs).
     #[cfg(debug_assertions)]
-    if let Some(d) = std::env::var_os(crate::brand::env_var("FEED_REPLAY")) {
-        return std::fs::read_to_string(std::path::Path::new(&d).join("feed.xml")).map_err(|e| format!("no saved feed: {e}"));
+    if let Some(answer) = replay(url) {
+        return answer;
     }
     let (route, proxy_args) = crate::net::curl_args(url);
     let out = crate::net::other_program(&mut Command::new("/usr/bin/curl"))
@@ -68,6 +67,20 @@ pub fn fetch(url: &str, timeout_s: u64) -> Result<String, String> {
         ));
     }
     String::from_utf8(out.stdout).map_err(|_| "the page is not text".into())
+}
+
+/// Debug builds only: answers from the folder in <PREFIX>_FEED_REPLAY, never a real request (as ytsearch.rs). A channel
+/// has <channel id>.xml, or <channel id>.fail with curl's words for a failure; every other one has feed.xml.
+#[cfg(debug_assertions)]
+fn replay(url: &str) -> Option<Result<String, String>> {
+    let dir = std::path::PathBuf::from(std::env::var_os(crate::brand::env_var("FEED_REPLAY"))?);
+    let id = url.rsplit('=').next().unwrap_or_default();
+    if let Ok(why) = std::fs::read_to_string(dir.join(format!("{id}.fail"))) {
+        return Some(Err(format!("could not fetch {url} ({})", why.trim())));
+    }
+    let own = dir.join(format!("{id}.xml"));
+    let file = if own.exists() { own } else { dir.join("feed.xml") };
+    Some(std::fs::read_to_string(file).map_err(|e| format!("no saved feed: {e}")))
 }
 
 /// The channel id behind a channel address: /channel/UC… directly, otherwise read from the channel page (an @handle,
@@ -141,6 +154,8 @@ pub fn fetch_channel(channel_id: &str) -> Channel {
         return c;
     }
     match fetch(&feed_url(channel_id), 15) {
+        // A web page in place of the feed (a consent or sign-in page) is not a channel without videos.
+        Ok(xml) if !xml.contains("<feed") => c.error = Some("YouTube's answer is not a channel's feed".into()),
         Ok(xml) => {
             c.title = feed_title(&xml);
             c.videos = parse_feed(&xml, channel_id);
@@ -162,6 +177,63 @@ pub fn fetch_all(channel_ids: &[String]) -> Vec<Channel> {
         out.extend(handles.into_iter().filter_map(|h| h.join().ok()));
     }
     out
+}
+
+/// How many of the channels asked for could not be loaded, and why (the reason most of them share, in plain words).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub channels: usize,
+    pub failed: usize,
+    pub why: String,
+}
+
+impl Loaded {
+    pub fn of(channels: &[Channel]) -> Loaded {
+        let mut reasons: Vec<(String, usize)> = vec![];
+        for why in channels.iter().filter_map(|c| c.error.as_deref()).map(plain) {
+            match reasons.iter_mut().find(|r| r.0 == why) {
+                Some(r) => r.1 += 1,
+                None => reasons.push((why, 1)),
+            }
+        }
+        Loaded {
+            channels: channels.len(),
+            failed: reasons.iter().map(|r| r.1).sum(),
+            // Of reasons as frequent as each other, the first channel's.
+            why: reasons.into_iter().rev().max_by_key(|r| r.1).map(|r| r.0).unwrap_or_default(),
+        }
+    }
+
+    pub fn none(&self) -> bool {
+        self.channels > 0 && self.failed == self.channels
+    }
+
+    /// "2 of 5 channels could not be loaded", or None when every one was.
+    pub fn missing(&self) -> Option<String> {
+        let s = if self.channels == 1 { "" } else { "s" };
+        (self.failed > 0).then(|| format!("{} of {} channel{s} could not be loaded", self.failed, self.channels))
+    }
+}
+
+/// Why a feed could not be fetched, for the window: without the address and curl's error numbers.
+fn plain(error: &str) -> String {
+    let Some(rest) = error.strip_prefix("could not fetch ").and_then(|r| r.split_once(' ')) else {
+        return error.to_string();
+    };
+    let why = rest.1;
+    if why.starts_with("the proxy ") {
+        return why.to_string();
+    }
+    let curl = |code: &str| why.contains(&format!("({code}) "));
+    if curl("6") || curl("7") {
+        "no connection to YouTube".into()
+    } else if curl("28") {
+        "YouTube did not answer in time".into()
+    } else if let Some((_, status)) = why.split_once("returned error: ") {
+        format!("YouTube answered with error {}", status.trim_end_matches(')'))
+    } else {
+        why.trim_start_matches('(').trim_end_matches(')').to_string()
+    }
 }
 
 /// Videos published in the last `days` days across channels, newest first, at most `limit`.
@@ -299,6 +371,40 @@ mod tests {
   <published>2026-11-20T00:00:00+00:00</published>
  </entry>
 </feed>"#;
+
+    fn channel(error: Option<&str>) -> Channel {
+        Channel {
+            channel_id: "UCSMOQeBJ2RAnuFungnQOxLg".into(),
+            title: None,
+            error: error.map(str::to_string),
+            videos: vec![],
+        }
+    }
+
+    #[test]
+    fn counts_the_channels_that_failed_and_says_why() {
+        let gone = "could not fetch https://www.youtube.com/feeds/videos.xml?channel_id=x (exit status: 22: (22) The requested URL returned error: 404)";
+        let offline = "could not fetch https://www.youtube.com/feeds/videos.xml?channel_id=x (exit status: 6: (6) Could not resolve host: www.youtube.com)";
+        let l = Loaded::of(&[channel(None), channel(Some(gone)), channel(Some(offline)), channel(Some(offline))]);
+        assert_eq!((l.failed, l.none(), l.why.as_str()), (3, false, "no connection to YouTube"));
+        assert_eq!(l.missing().as_deref(), Some("3 of 4 channels could not be loaded"));
+        let l = Loaded::of(&[channel(Some(gone)), channel(Some(offline))]);
+        assert_eq!((l.none(), l.why.as_str()), (true, "YouTube answered with error 404"));
+        let l = Loaded::of(&[channel(None)]);
+        assert_eq!((l.none(), l.missing()), (false, None));
+        assert!(!Loaded::of(&[]).none(), "no subscriptions is not a failure");
+    }
+
+    #[test]
+    fn reasons_are_plain() {
+        let of = |why: &str| plain(&format!("could not fetch https://www.youtube.com/x{why}"));
+        assert_eq!(of(" (exit status: 28: (28) Operation timed out)"), "YouTube did not answer in time");
+        assert_eq!(
+            of(": the proxy http://proxy.example:1 from HTTPS_PROXY did not answer ((7) Failed to connect)"),
+            "the proxy http://proxy.example:1 from HTTPS_PROXY did not answer ((7) Failed to connect)"
+        );
+        assert_eq!(plain("not a channel id: x"), "not a channel id: x");
+    }
 
     #[test]
     fn parses_a_feed() {

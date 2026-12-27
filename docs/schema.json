@@ -4777,7 +4777,7 @@
             "type": "object"
           },
           "window": {
-            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
+            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, missing (what of the list could not be loaded, such as \"2 of 5 channels could not be loaded\", else null), details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
             "type": "object"
           }
         },

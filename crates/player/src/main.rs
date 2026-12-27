@@ -296,7 +296,7 @@ fn feed(g: &Global, mut args: Vec<String>) -> ExitCode {
         };
     }
     match app::feed_json(&g.config_dir, &params) {
-        Ok((v, _)) => {
+        Ok((v, ..)) => {
             out(&v);
             ExitCode::SUCCESS
         }

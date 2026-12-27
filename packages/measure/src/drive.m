@@ -268,7 +268,7 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       @125 : [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], @126 : [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey],
       @121 : [NSString stringWithFormat:@"%C", (unichar)NSPageDownFunctionKey], @119 : [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey],
       @123 : [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey], @124 : [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
-      @46 : @"m", @3 : @"f", @12 : @"q", @13 : @"w",
+      @45 : @"n", @46 : @"m", @3 : @"f", @12 : @"q", @13 : @"w",
       @115 : [NSString stringWithFormat:@"%C", (unichar)NSHomeFunctionKey]
     };
     NSString *s = chars[@(k)] ?: @" ";
