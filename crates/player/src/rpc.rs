@@ -131,7 +131,7 @@ pub fn schema() -> Value {
                 "start_s": {"type": "number", "minimum": 0},
                 "mute": {"type": "boolean", "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it."}}},
              "result": status.clone()},
-            {"name": "search", "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Refused while a video plays; pause or stop first.",
+            {"name": "search", "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason.",
              "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "query": {"type": "string", "minLength": 1, "description": "A new search: its first page. Give exactly one of query, cursor and more."},
@@ -166,7 +166,7 @@ pub fn schema() -> Value {
                 "videos": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url", "published"], "properties": {
                     "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": "string"}, "channel_id": {"type": "string"},
                     "published": {"type": "string", "description": "RFC 3339"}, "url": {"type": "string"}}}}}}},
-            {"name": "history", "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Refused while a video plays.",
+            {"name": "history", "summary": "The signed-in account's watch history, newest first (sign-in must be on; see signin). Runs yt-dlp, so it is refused while a video plays, with the reason (also shown in the window with show).",
              "cli": "history [--limit <n>] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
@@ -176,7 +176,7 @@ pub fn schema() -> Value {
                     "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
                     "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
                     "url": {"type": "string", "description": "A plain watch link, ready for play."}}}}, "extractor_ms": {"type": "integer"}}}},
-            {"name": "watch_later", "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Refused while a video plays.",
+            {"name": "watch_later", "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Runs yt-dlp, so it is refused while a video plays, with the reason (also shown in the window with show).",
              "cli": "watch-later [--limit <n>] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},

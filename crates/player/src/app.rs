@@ -47,7 +47,8 @@ struct Ctl {
     /// The cache key of the video the player has loaded.
     loaded_key: Option<String>,
     settings: Settings,
-    /// Set to stop a running search when a video starts playing (the extractor never runs during playback).
+    /// Set to stop a running extractor job (history, Watch Later, the extractor's search) when a video starts playing:
+    /// the extractor never runs during playback. Search pages through curl are not stopped.
     search_cancel: Option<Arc<AtomicBool>>,
     /// The watch links of the videos listed in the window, in order (for picking one by its row).
     listed: Vec<String>,
@@ -293,7 +294,7 @@ fn play(params: &Value) -> Result<Value, String> {
     let mute = play_mute(params, c.prefs.mute);
     c.error = None;
     if let Some(cancel) = c.search_cancel.take() {
-        cancel.store(true, Relaxed); // a search still running stops now
+        cancel.store(true, Relaxed); // an extractor job still running stops now
     }
     // One player per video: a new video replaces the old one in the same player process, so its window stays.
     if c.player.as_mut().is_some_and(|p| p.child.try_wait().ok().flatten().is_some()) {
@@ -581,18 +582,28 @@ pub fn row_text(r: &SearchResult) -> String {
     t
 }
 
-/// Before an extractor job in the app (search, history, Watch Later): refuse while a video plays, so the extractor's
-/// memory never stacks on playback, and register a flag that a video starting meanwhile sets to stop the job.
-fn begin_extractor_job() -> Result<(Settings, Arc<AtomicBool>), String> {
+/// Whether a video is playing or about to (paused and ended do not count).
+fn playing_now(c: &Ctl) -> bool {
+    let Some(p) = &c.player else { return false };
+    let state = player_call(p, "status", json!({}))
+        .ok()
+        .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    matches!(state.as_str(), "playing" | "stalled" | "loading" | "resolving")
+}
+
+/// Why an extractor job does not run now: it waits until no video plays.
+fn waits_for_playback(what: &str) -> String {
+    format!("{what} needs yt-dlp, which never runs while a video plays: pause or stop the video first")
+}
+
+/// Before an extractor job in the app (history, Watch Later, the extractor's search): refuse while a video plays, so
+/// the extractor's memory never stacks on playback, and register a flag that a video starting meanwhile sets to stop
+/// the job. `what` names the job in the refusal.
+fn begin_extractor_job(what: &str) -> Result<(Settings, Arc<AtomicBool>), String> {
     let mut c = ctl().lock().unwrap();
-    if let Some(p) = &c.player {
-        let state = player_call(p, "status", json!({}))
-            .ok()
-            .and_then(|s| s.get("state").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
-        if matches!(state.as_str(), "playing" | "stalled" | "loading" | "resolving") {
-            return Err("this runs only while no video plays: pause or stop it first".into());
-        }
+    if playing_now(&c) {
+        return Err(waits_for_playback(what));
     }
     let cancel = Arc::new(AtomicBool::new(false));
     c.search_cancel = Some(cancel.clone());
@@ -659,8 +670,8 @@ struct WindowSearch {
 }
 
 /// Search YouTube: its search API through curl, one request per page of about 20 videos (ytsearch.rs), the extractor
-/// only when the answer is not a search page. Refused while a video plays, like every extractor job, and a video
-/// started meanwhile stops it.
+/// only when the answer is not a search page. Pages are fetched while a video plays too (one request at a time, at
+/// background priority); the extractor's search waits until no video plays, and says so.
 ///
 /// What to fetch: `query` (the first page), `cursor` (the page an earlier answer's `next` points to), or `more` (the
 /// next page of the search listed in the window). A page that continues the window's search is appended to the list,
@@ -711,15 +722,13 @@ fn search(params: &Value) -> Result<Value, String> {
             )
         }
     };
-    let (settings, cancel) = match begin_extractor_job() {
-        Ok(x) => x,
-        Err(e) => {
-            if continues.is_some() {
-                ffi::library_footer(Some(&format!("Not loaded: {e}")), false);
-            }
-            return Err(e);
-        }
+    // Search pages are small requests through curl, so they run during playback too: one at a time, at background
+    // priority while a video plays (ytsearch.rs). Only the extractor's search waits until no video plays.
+    let (settings, background) = {
+        let c = ctl().lock().unwrap();
+        (c.settings.clone(), playing_now(&c))
     };
+    let cancel = Arc::new(AtomicBool::new(false));
     if show && continues.is_none() {
         ffi::window_message("Searching…");
         show_window();
@@ -729,9 +738,8 @@ fn search(params: &Value) -> Result<Value, String> {
         let c = ctl().lock().unwrap();
         (c.visitor.clone(), if continues.is_some() { c.listed.clone() } else { Vec::new() })
     };
-    let fetched = fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel);
+    let fetched = fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel, background);
     drop(known);
-    end_extractor_job(&cancel);
     let (mut results, next, requests, ms, visitor) = match fetched {
         Ok(x) => x,
         // Not a search page (YouTube changed it): the extractor's search, first page only.
@@ -841,6 +849,7 @@ fn fetch_pages(
     visitor: Option<&str>,
     known: &[String],
     cancel: &Arc<AtomicBool>,
+    background: bool,
 ) -> Result<(Vec<SearchResult>, Option<Cursor>, u32, u128, Option<String>), ytsearch::Error> {
     let t0 = Instant::now();
     let mut visitor = visitor.map(str::to_string);
@@ -853,7 +862,7 @@ fn fetch_pages(
             CursorAt::Query(q) => ytsearch::Want::Query(q),
             CursorAt::Token(t) => ytsearch::Want::After(t),
         };
-        let page = ytsearch::fetch(&want, visitor.as_deref(), Some(cancel))?;
+        let page = ytsearch::fetch(&want, visitor.as_deref(), Some(cancel), background)?;
         requests += 1;
         if page.visitor.is_some() {
             visitor = page.visitor;
@@ -894,7 +903,11 @@ fn fetch_pages(
 
 /// The extractor's search (yt-dlp's `ytsearch`), used when YouTube's answer is not a search page: one list, no paging.
 fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: bool) -> Result<Value, String> {
-    let (_, cancel) = begin_extractor_job()?;
+    let (_, cancel) = begin_extractor_job("This search (YouTube's answer could not be read)").inspect_err(|e| {
+        if show {
+            ffi::window_message(e);
+        }
+    })?;
     let res = YtDlp(&settings.extractor).search(query, limit, Some(&cancel));
     end_extractor_job(&cancel);
     let mut c = ctl().lock().unwrap();
@@ -977,7 +990,12 @@ pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVi
 fn feed(params: &Value) -> Result<Value, String> {
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
     let dir = ctl().lock().unwrap().config_dir.clone();
-    let (v, videos) = feed_json(&dir, params)?;
+    let (v, videos) = feed_json(&dir, params).inspect_err(|e| {
+        if show {
+            ffi::window_message(&format!("New videos could not be listed: {e}"));
+            show_window();
+        }
+    })?;
     let mut c = ctl().lock().unwrap();
     if show || ffi::window_visible() {
         let lines: Vec<String> = videos
@@ -996,8 +1014,10 @@ fn feed(params: &Value) -> Result<Value, String> {
         if show {
             show_window();
         }
+        // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
+        // click on a row always plays that row's video.
+        replace_list(&mut c, videos.iter().map(|x| x.url.clone()).collect());
     }
-    replace_list(&mut c, videos.iter().map(|x| x.url.clone()).collect());
     Ok(v)
 }
 
@@ -1019,7 +1039,12 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         .unwrap_or(20)
         .clamp(1, MAX_RESULTS as u64) as u32;
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
-    let (settings, cancel) = begin_extractor_job()?;
+    let (settings, cancel) = begin_extractor_job(title).inspect_err(|e| {
+        if show {
+            ffi::window_message(e);
+            show_window();
+        }
+    })?;
     if let Some(why) = crate::signin::unavailable(&settings) {
         end_extractor_job(&cancel);
         if show {
@@ -1047,19 +1072,28 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         }
     })?;
     if show || ffi::window_visible() {
+        let mut c = ctl().lock().unwrap();
         let lines: Vec<String> = results.iter().map(row_text).collect();
         ffi::library_set(Some(""), &lines);
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
+        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect()); // with the rows only, as in feed
     }
-    replace_list(&mut ctl().lock().unwrap(), results.iter().map(|r| r.url.clone()).collect());
     Ok(json!({"list": method, "results": results, "extractor_ms": run.ms}))
+}
+
+/// A request from the window, a menu or the Dock: nobody reads its answer, so a failure is logged (the method itself
+/// says it in the window).
+fn from_window(method: &str, params: &Value) {
+    if let Err((_, e)) = handle(method, params) {
+        log(&format!("{method} from the window: {e}"));
+    }
 }
 
 /// Play the video in the window's list at `row`.
 fn pick(row: usize) {
     let url = ctl().lock().unwrap().listed.get(row).cloned();
     if let Some(url) = url {
-        let _ = handle("play", &json!({"url": url}));
+        from_window("play", &json!({"url": url}));
     }
 }
 
@@ -1178,7 +1212,7 @@ fn clipboard_action() {
     match ffi::clipboard_text().and_then(|t| link::canonical(&t)) {
         Some(url) => {
             let start = link::start_seconds(&url);
-            let _ = handle("play", &json!({"url": url, "start_s": start}));
+            from_window("play", &json!({"url": url, "start_s": start}));
         }
         None => {
             let c = ctl().lock().unwrap();
@@ -1197,7 +1231,7 @@ fn clipboard_action() {
                     ffi::window_message(if empty { copy_hint() } else { String::new() }.as_str());
                     show_window();
                     if has_subscriptions(&dir) {
-                        let _ = handle("feed", &json!({"show": true}));
+                        from_window("feed", &json!({"show": true}));
                     }
                 }
             }
@@ -1214,31 +1248,31 @@ extern "C" fn on_window_event(event: i32, value: f64) {
         ffi::EV_QUIT => quit("Quit in the menu or the Dock, or Q in the window"),
         // The video window's own keys and close button (the menus send the same through menu_command).
         ffi::EV_VIDEO_CLOSE => {
-            let _ = handle("stop", &json!({}));
+            from_window("stop", &json!({}));
         }
         ffi::EV_TOGGLE => {
-            let _ = handle("toggle", &json!({}));
+            from_window("toggle", &json!({}));
         }
         ffi::EV_SEEK_BY => {
-            let _ = handle("seek", &json!({"delta_s": value}));
+            from_window("seek", &json!({"delta_s": value}));
         }
         ffi::EV_SEARCH => {
             if let Some(q) = ffi::library_query() {
-                let _ = handle("search", &json!({"query": q, "show": true}));
+                from_window("search", &json!({"query": q, "show": true}));
             }
         }
         ffi::EV_PICK => pick(value.max(0.0) as usize),
         ffi::EV_MORE => {
-            let _ = handle("search", &json!({"more": true}));
+            from_window("search", &json!({"more": true}));
         }
         ffi::EV_HISTORY => {
-            let _ = handle("history", &json!({"show": true}));
+            from_window("history", &json!({"show": true}));
         }
         ffi::EV_WATCH_LATER => {
-            let _ = handle("watch_later", &json!({"show": true}));
+            from_window("watch_later", &json!({"show": true}));
         }
         ffi::EV_FEED => {
-            let _ = handle("feed", &json!({"show": true}));
+            from_window("feed", &json!({"show": true}));
         }
         ffi::EV_LAUNCHED if LAUNCH.get().is_some_and(|l| l.1) => clipboard_action(),
         ffi::EV_REOPEN if LAUNCH.get().is_some_and(|l| l.0) => clipboard_action(),
@@ -1272,7 +1306,6 @@ fn locate_at_start(s: &crate::settings::Extractor) {
 /// checksum and the unpacking happen in that child, so none of it stays in the app's memory. With self-update off or an
 /// extractor.command of the user's own, it only reads that program's version once, for status.
 fn ytdlp_scheduler(s: crate::settings::Extractor, config_dir: PathBuf) {
-    use std::os::unix::process::CommandExt;
     std::thread::sleep(Duration::from_secs(2)); // after start-up and the first request
     let Some(want) = crate::ytdlp::wanted(&s) else {
         if let Ok(f) = &locate::tools(&s).extractor {
@@ -1296,13 +1329,7 @@ fn ytdlp_scheduler(s: crate::settings::Extractor, config_dir: PathBuf) {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            // SAFETY: setpriority is async-signal-safe. Darwin's background band lowers CPU, disk and network priority.
-            unsafe {
-                cmd.pre_exec(|| {
-                    libc::setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
-                    Ok(())
-                });
-            }
+            crate::net::background(&mut cmd);
             match cmd.output() {
                 Ok(o) => {
                     let text = String::from_utf8_lossy(&o.stdout);
@@ -1320,10 +1347,6 @@ fn ytdlp_scheduler(s: crate::settings::Extractor, config_dir: PathBuf) {
         std::thread::sleep(Duration::from_secs(15));
     }
 }
-
-/// setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG) from <sys/resource.h>.
-const PRIO_DARWIN_PROCESS: i32 = 4;
-const PRIO_DARWIN_BG: i32 = 0x1000;
 
 /// Run the app in this process (main thread). Returns only on a startup error.
 ///

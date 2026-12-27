@@ -89,7 +89,7 @@ Display sleep (VP9 file, 20 minutes; the display slept from minute 5 to minute 1
 
 ## Search, 2026-12-07 (M1)
 
-Search runs yt-dlp once per query as its own process, only while no video plays. On the M1 Mac mini a 10-result search took 1.4 s, and yt-dlp's own peak was 68 MB (63 to 68 MB over three searches). The app's footprint rose from 11.5 MB to 18.1 MB once its window showed the search field and results, and it stays there while the app runs (AppKit keeps the window's views). Searching during playback was refused; searching while paused worked.
+Search runs yt-dlp once per query as its own process, only while no video plays. On the M1 Mac mini a 10-result search took 1.4 s, and yt-dlp's own peak was 68 MB (63 to 68 MB over three searches). The app's footprint rose from 11.5 MB to 18.1 MB once its window showed the search field and results, and it stays there while the app runs (AppKit keeps the window's views). Searching during playback was refused then; searching while paused worked. (Search has used YouTube's search API through curl since 2026-12-08, not yt-dlp, and runs during playback since 2026-12-26: docs/search.md.)
 
 ## Subscriptions, 2026-12-07 (M1)
 
