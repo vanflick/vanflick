@@ -25,7 +25,6 @@
 //   windows                   the results' and the video's window: place, state, title; and the displays
 //   frame X Y W H             moves and resizes the window as if by hand (AppKit's coordinates)
 //   send SELECTOR             an action to the window (toggleFullScreen:, performMiniaturize:, performClose:, ...)
-//   front                     makes the app the active one, also when macOS would not let a background job do so
 //   reopen                    a click on the app's Dock icon
 //   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
 // # PROCESS-STORM-OK: one thread waits for one client at a time; nothing here starts a process.
@@ -352,19 +351,6 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
   } else if ([cmd isEqualToString:@"send"]) {
     [NSApp sendAction:NSSelectorFromString(rest) to:w from:nil];
     after();
-  } else if ([cmd isEqualToString:@"front"]) {
-    [w makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-    // macOS refuses that to a background job while another app holds the front; full screen it grants, and that activates.
-    dispatch_time_t (^in)(double) = ^(double s) { return dispatch_time(DISPATCH_TIME_NOW, (int64_t)(s * NSEC_PER_SEC)); };
-    dispatch_after(in(0.5), dispatch_get_main_queue(), ^{
-      if (NSApp.active) return reply(@{@"active" : @YES});
-      [w toggleFullScreen:nil];
-      dispatch_after(in(2), dispatch_get_main_queue(), ^{
-        [w toggleFullScreen:nil];
-        dispatch_after(in(2), dispatch_get_main_queue(), ^{ reply(@{@"active" : @(NSApp.active)}); });
-      });
-    });
   } else if ([cmd isEqualToString:@"reopen"]) {
     [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:w.visible];
     after();

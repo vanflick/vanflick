@@ -216,3 +216,24 @@ Before (main at c4659d8) and after, on the M1 Mac mini with `packages/measure/sr
 | Largest while the rows were listed and filled | 27.6   | 27.8  |
 
 The app keeps the text it last wrote (under 3 KB). A write is a thread that lives for about a second after a change; nothing runs otherwise. An earlier run of the same build, stopped because another test was running beside it, read 14.2 MB idle, so take differences of a few tenths as equal. Raw numbers: [memory-2026-12-27-layout.json](memory-2026-12-27-layout.json).
+
+## The video in its own window, 2026-12-27 (M1)
+
+The results used to be hidden while a video played; now both windows are on screen (docs/windows.md). Measured with `packages/measure/src/window-memory.ts` on the M1 Mac mini (16 GB, macOS 26.7.2, a 1× display): synthetic search answers with the default columns, then the local VP9 1080p60 fixture. Optimised builds with debug assertions, 4 runs before (main at 03e9fd1) and 2 after. Physical footprint in MB, medians of the runs' medians:
+
+| | Before | After |
+| --- | --- | --- |
+| Idle, no window (app) | 12.1 | 12.0 |
+| 20 results (app) | 22.8 | 22.8 |
+| 500 results (app) | 24.2 | 24.1 |
+| Playing: app | 25.1, results hidden | 24.9, results on screen |
+| Playing: player process | 17.1 | 17.2 |
+| Playing: decoder service | 95.6 | 95.5 |
+| After stop (app) | 25.2, results hidden | 25.0, results on screen |
+| After a second video and stop (app) | 25.2 | 25.5 |
+
+- **The second window on screen costs nothing measurable**, and neither does keeping the results visible: they are drawn once and not again while the video plays (`video-window.ts` counts the draws: none in 3 s). The app used 0.02 % of a CPU core while playing, before and after.
+- **The video's window is let go when it closes**, not hidden. What stays in the app after the first video (about 1 MB) is AppKit's and malloc's, as before.
+- **Frames:** in 12 plays of 12 s, builds alternating, 34 of 4,269 frames were dropped before and 18 of 4,271 after; none was late or copied (`zero_copy`). One of the 4 rounds in the memory runs after the change dropped 371 of 1,220 frames. It did not happen again in those plays, and no cause was found; runs before this change have had such bursts too (349 and 361 frames in the first table of this page).
+- **Found by this measurement:** a first version cost 1.9 MB more with only the results open. Its content view did not take the keyboard, so AppKit gave it to the search field, which then made a text editor. The view takes it again, as before.
+- Raw numbers: [memory-2026-12-27-windows.json](memory-2026-12-27-windows.json).

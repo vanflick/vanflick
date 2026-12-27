@@ -129,7 +129,7 @@ check(
   (await views()).focus === "VFContent",
   (await views()).focus,
 );
-check("the app is in front (the keys need it)", (await drive("front")).active === true, await windows());
+await app.front(); // the keys need it
 await cli("search", "--more", "--limit", "40");
 await cli("table", "--sort", "-views", "--filter", "length>5m");
 await until("details", async () => !((await cli("table")).window as Json).details, 90);
