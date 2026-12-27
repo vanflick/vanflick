@@ -213,7 +213,7 @@ async function moves(name: string, n: number, paused: boolean): Promise<void> {
     s = await cli("status");
     const ms = r.pairs[0]?.ms ?? null;
     const why =
-      s.pid !== before.pid
+      s.player_pid !== before.player_pid
         ? "the player process ended"
         : (output(s).output_changes ?? 0) <= changes
           ? "the player did not notice the new output"
@@ -228,8 +228,8 @@ async function moves(name: string, n: number, paused: boolean): Promise<void> {
         why,
         Date.now() / 1000,
         JSON.stringify({
-          was: before.pid,
-          pid: s.pid,
+          was: before.player_pid,
+          player: s.player_pid,
           state: s.state,
           position_s: s.position_s,
           stall: s.stall,
