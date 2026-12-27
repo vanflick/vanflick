@@ -2,7 +2,14 @@
 #import <Cocoa/Cocoa.h>
 
 enum { VF_EV_CLOSE = 1, VF_EV_TOGGLE = 2, VF_EV_SEEK_BY = 3, VF_EV_QUIT = 4, VF_EV_LAUNCHED = 5, VF_EV_REOPEN = 6, VF_EV_SEARCH = 7, VF_EV_FEED = 9, VF_EV_HISTORY = 10, VF_EV_WATCH_LATER = 11,
-       VF_EV_VIDEO_CLOSE = 12, VF_EV_VIDEO_VIEW = 13, VF_EV_MORE = 20 };
+       VF_EV_VIDEO_CLOSE = 12, VF_EV_VIDEO_VIEW = 13, VF_EV_SHAPE = 14, VF_EV_MORE = 20 };
+
+// Where the video window goes (place.rs `Placer`). Main thread.
+typedef struct {
+  NSRect (*frame)(double aspect, double area, double chrome, const NSRect *results, const NSRect *screens, int n);
+  void (*moved)(NSRect frame, double chrome, int resized);
+  void (*save)(void);
+} vf_placer;
 
 NSWindow *vf_app_window(void);
 NSView *vf_app_content(void);
@@ -13,6 +20,11 @@ void vf_send_command(NSString *cmd);
 NSMenuItem *vf_menu_item(NSString *title, NSString *cmd);
 void vf_on_main(dispatch_block_t b);
 void vf_on_main_sync(dispatch_block_t b);
+
+void vf_window_show(const char *title);
+void vf_video_front(void);
+void vf_library_enable(void);  // library.m: build the window's content, once
+void vf_library_focus_search(void);
 
 // library.m: say this (nil: nothing any more) above the table. NO when no rows are listed, so it belongs in the middle
 // of the window. Main thread.

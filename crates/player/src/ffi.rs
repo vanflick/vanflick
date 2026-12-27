@@ -20,12 +20,13 @@ pub const EV_MORE: c_int = 20;
 pub const EV_VIDEO_CLOSE: c_int = 12;
 /// The app's video view changed size, scale or visibility (read it with `video_view`).
 pub const EV_VIDEO_VIEW: c_int = 13;
+/// Player: the picture's shape (value: width over height), with its first frame and when it changes.
+pub const EV_SHAPE: c_int = 14;
 pub type CommandFn = extern "C" fn(cmd: *const c_char);
 pub type OutputFn = extern "C" fn(device: u32);
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
-    fn vf_window_hide();
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
     fn vf_library_enabled() -> c_int;
@@ -65,8 +66,10 @@ unsafe extern "C" {
     fn vf_pixelbuffer_has_iosurface(pb: PixelBuffer) -> c_int;
     fn vf_remote_context_id() -> u32;
     fn vf_remote_set_view(w: f64, h: f64, scale: f64, on_screen: c_int);
-    fn vf_video_show(ctx: u32, title: *const c_char);
-    fn vf_video_front();
+    fn vf_set_placer(p: *const crate::place::Placer);
+    fn vf_video_open(title: *const c_char, aspect: f64);
+    fn vf_video_show(ctx: u32, title: *const c_char, aspect: f64);
+    fn vf_video_shape(aspect: f64);
     fn vf_video_hide();
     fn vf_video_message(text: *const c_char);
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
@@ -135,9 +138,6 @@ pub fn library_status(json: &str) {
 pub fn library_info(text: &str) {
     let t = cstr(text);
     unsafe { vf_library_info(t.as_ptr()) }
-}
-pub fn window_hide() {
-    unsafe { vf_window_hide() }
 }
 /// Let the player process come to the front (cooperative activation).
 pub fn yield_activation(pid: u32) {
@@ -285,14 +285,25 @@ pub fn remote_context_id() -> Option<u32> {
 pub fn remote_set_view(w: f64, h: f64, scale: f64, on_screen: bool) {
     unsafe { vf_remote_set_view(w, h, scale, on_screen as c_int) }
 }
-/// App: show the video window hosting the player's context (0 keeps the current one) and bring the app forward.
-pub fn video_show(ctx: u32, title: &str) {
+/// App: where the video window goes, before the first video.
+pub fn set_placer(p: &'static crate::place::Placer) {
+    unsafe { vf_set_placer(p) }
+}
+/// App: a video is starting: its window opens (or stays, when open) and comes to the front. An empty title keeps the
+/// window's; `aspect` is the video's width over its height, when known.
+pub fn video_open(title: &str, aspect: Option<f64>) {
     let t = cstr(title);
-    unsafe { vf_video_show(ctx, t.as_ptr()) }
+    unsafe { vf_video_open(t.as_ptr(), aspect.unwrap_or(0.0)) }
 }
-pub fn video_front() {
-    unsafe { vf_video_front() }
+/// App: the video window hosts the player's context (0 keeps the current one).
+pub fn video_show(ctx: u32, title: &str, aspect: Option<f64>) {
+    let t = cstr(title);
+    unsafe { vf_video_show(ctx, t.as_ptr(), aspect.unwrap_or(0.0)) }
 }
+pub fn video_shape(aspect: f64) {
+    unsafe { vf_video_shape(aspect) }
+}
+/// App: close the video window; what the player drew is let go with it.
 pub fn video_hide() {
     unsafe { vf_video_hide() }
 }

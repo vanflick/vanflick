@@ -6,7 +6,8 @@
 //! The picture: the display layer sits in a Core Animation context that the app shows in its own video window
 //! (presenter.m), so the window, the menu bar and the context menu are the app's. The player tells the app what to show
 //! as JSON lines on its standard output: {"event": "show", "context": <id>, "title": ...} and {"event": "message",
-//! "text": ...}. Where the system offers no such context, the player shows a window of its own, as before.
+//! "text": ...}, {"event": "shape", "aspect": ...} with the first frame, and {"event": "failed"} when the video cannot be
+//! played. Where the system offers no such context, the player shows a window of its own, as before.
 use crate::engine::{Options, Session, State};
 use crate::extractor::{Extractor, Request, Resolved, Want, YtDlp};
 use crate::link::{self, Source};
@@ -18,7 +19,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 struct Ctl {
@@ -39,16 +39,13 @@ struct Ctl {
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
-/// Show a message in the window when a video cannot be played even if the window is not open yet (Dock launches).
+/// Show the player's own window when a video cannot be played, even if it is not open yet (Dock launches).
 static SHOW_ERRORS: OnceLock<bool> = OnceLock::new();
 /// Exit status that tells the app the person asked to quit (Q in the window), not just to stop.
 pub const EXIT_QUIT: i32 = 3;
 fn ctl() -> &'static Arc<Mutex<Ctl>> {
     CTL.get().expect("controller initialised")
 }
-
-/// Set once the app was told to show the video (hosted), so later messages go there too.
-static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// One event line for the app on standard output.
 fn emit(v: Value) {
@@ -58,12 +55,10 @@ fn emit(v: Value) {
 }
 
 /// Show the video: in the app's window (hosted), or in the player's own window (fallback). An empty title keeps it.
-pub fn show(title: &str) {
+/// `aspect`: the video's width over its height, when it is known already.
+fn show(title: &str, aspect: Option<f64>) {
     match ffi::remote_context_id() {
-        Some(id) => {
-            SHOWN.store(true, Relaxed);
-            emit(json!({"event": "show", "context": id, "title": title}));
-        }
+        Some(id) => emit(json!({"event": "show", "context": id, "title": title, "aspect": aspect})),
         None => ffi::window_show(title),
     }
 }
@@ -76,11 +71,11 @@ pub fn message(text: &str) {
     }
 }
 
-/// Whether the video is showing (in the app's window or the player's own).
-fn shown() -> bool {
-    match ffi::remote_context_id() {
-        Some(_) => SHOWN.load(Relaxed),
-        None => ffi::window_visible(),
+/// The video cannot be played: say so where it would be, whose window stays until it is closed or another video plays.
+pub fn failed() {
+    message("This video could not be played.");
+    if ffi::remote_context_id().is_some() {
+        emit(json!({"event": "failed"}));
     }
 }
 
@@ -271,10 +266,12 @@ fn play(params: &Value) -> Result<Value, String> {
                 if crate::ytdlp::looks_like_youtube_change(&e) {
                     crate::ytdlp::note_failure("resolve");
                 }
-                if SHOW_ERRORS.get().is_some_and(|s| *s) || shown() {
-                    message("This video could not be played.");
-                    show(brand::DISPLAY_NAME);
+                // Hosted, the app's window is open already, with the video's title.
+                let hosted = ffi::remote_context_id().is_some();
+                if !hosted && (SHOW_ERRORS.get().is_some_and(|s| *s) || ffi::window_visible()) {
+                    show(brand::DISPLAY_NAME, None);
                 }
+                failed();
                 c.error = Some(e)
             }
             Ok(mut r) => {
@@ -282,11 +279,16 @@ fn play(params: &Value) -> Result<Value, String> {
                 let o = session_options(&settings, &prefs, c.volume, mute, start_s);
                 match Session::start(&r, &o) {
                     Ok(s) => {
-                        show(&format!("{} — {}", r.title, brand::DISPLAY_NAME));
+                        let aspect = r.width.zip(r.height).filter(|_| !prefs.audio_only);
+                        let aspect = aspect.map(|(w, h)| f64::from(w) / f64::from(h.max(1)));
+                        show(&format!("{} — {}", r.title, brand::DISPLAY_NAME), aspect);
                         message(if prefs.audio_only { "Audio only" } else { "" });
                         c.session = Some(s);
                     }
-                    Err(e) => c.error = Some(e),
+                    Err(e) => {
+                        failed();
+                        c.error = Some(e)
+                    }
                 }
                 c.resolved = Some(r);
             }
@@ -487,7 +489,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(json!({"quitting": true}))
         }
         "show" => {
-            show("");
+            show("", None);
             Ok(status_of(&ctl().lock().unwrap()))
         }
         // Private (the app's video window): its size in points, backing scale and whether it is on screen.
@@ -563,6 +565,10 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             ffi::EV_QUIT => exit_now(EXIT_QUIT),
             ffi::EV_TOGGLE => handle("toggle", &json!({})),
             ffi::EV_SEEK_BY => handle("seek", &json!({"delta_s": value})),
+            ffi::EV_SHAPE if ffi::remote_context_id().is_some() => {
+                emit(json!({"event": "shape", "aspect": value}));
+                Ok(Value::Null)
+            }
             _ => Ok(Value::Null),
         };
     });

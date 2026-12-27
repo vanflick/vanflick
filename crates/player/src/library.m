@@ -486,7 +486,6 @@ static NSTextField *small_label(void) {
   [NSApp activateIgnoringOtherApps:YES];
   [self.window makeFirstResponder:v];
 }
-- (void)showSearch:(id)sender { [self focus:search]; }
 - (void)focusFilter:(id)sender { [self focus:filter]; }
 - (void)showHistory:(id)sender { vf_send_event(VF_EV_HISTORY, 0); }
 - (void)showWatchLater:(id)sender { vf_send_event(VF_EV_WATCH_LATER, 0); }
@@ -518,7 +517,7 @@ void vf_library_enable(void) {
     [content addSubview:lib positioned:NSWindowBelow relativeTo:nil];  // under the message in the middle
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
-    add_item(app, 2, @"Search\u2026", @selector(showSearch:), @"f", cmd);  // after About and its separator
+    // After About, its separator and Search.
     add_item(app, 3, @"New Videos", @selector(showFeed:), @"n", cmd);
     add_item(app, 4, @"History (signed in)", @selector(showHistory:), @"y", cmd);
     add_item(app, 5, @"Watch Later (signed in)", @selector(showWatchLater:), @"l", cmd);
@@ -542,6 +541,8 @@ void vf_library_enable(void) {
     [lib sync:nil];
   });
 }
+
+void vf_library_focus_search(void) { [lib focus:search]; }
 
 // The text in the search field, or NULL. The caller frees it with vf_free.
 char *vf_library_query(void) {

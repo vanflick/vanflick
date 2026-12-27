@@ -25,6 +25,23 @@ pub fn table() -> MutexGuard<'static, Table> {
     TABLE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The video in the video window, by id: its row is marked, in whichever list has it.
+static PLAYING: Mutex<Option<Box<str>>> = Mutex::new(None);
+
+pub fn playing() -> Option<Box<str>> {
+    PLAYING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Mark this video's row (None: no row), when that is a change.
+pub fn set_playing(id: Option<&str>) {
+    let mut p = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
+    if p.as_deref() != id {
+        *p = id.map(Into::into);
+        drop(p);
+        crate::ffi::library_sync(None);
+    }
+}
+
 /// Pseudo fields for `cell`: the whole row as one line (the plain lists), and the video id.
 const LINE: c_int = -1;
 const ID: c_int = -2;
@@ -127,6 +144,7 @@ fn state_json(t: &Table) -> Value {
             "f": c.field, "title": FIELDS[c.field].title, "about": FIELDS[c.field].description, "right": rows::right_aligned(c.field),
             "width": c.width.unwrap_or_else(|| rows::default_width(c.field)),
         })).collect::<Vec<_>>(),
+        "playing": playing().and_then(|id| t.row(&id).map(|r| r.rank)),
         "selected": t.selected().iter().filter_map(|id| t.row(id)).map(|r| r.rank).collect::<Vec<_>>(),
     })
 }

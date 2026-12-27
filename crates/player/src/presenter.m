@@ -57,11 +57,18 @@ static BOOL quitting;          // vf_app_quit was called: terminate without aski
 static id<VFRemoteContext> remote_ctx;  // player: the context the app hosts
 static CALayer *remote_root;  // player: its root layer; the display layer goes inside
 
+// Whether the system offers both sides. Without them the player shows a window of its own and the app shows none.
+static BOOL can_host(void) {
+  Class cls = NSClassFromString(@"CAContext");
+  return cls && dlsym(RTLD_DEFAULT, "CGSMainConnectionID") && NSClassFromString(@"CALayerHost") &&
+         [cls respondsToSelector:@selector(contextWithCGSConnection:options:)];
+}
+
 // Player, main thread: make the context. Leaves remote_root nil when the system does not offer it.
 static void remote_init(int w, int h) {
+  if (!can_host()) return;
   Class cls = NSClassFromString(@"CAContext");
   uint32_t (*conn)(void) = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
-  if (!cls || !conn || !NSClassFromString(@"CALayerHost") || ![cls respondsToSelector:@selector(contextWithCGSConnection:options:)]) return;
   NSString *__unsafe_unretained *filter = (NSString *__unsafe_unretained *)dlsym(RTLD_DEFAULT, "kCAContextCIFilterBehavior");
   NSDictionary *opts = filter && *filter ? @{*filter : @"ignore"} : @{};
   id<VFRemoteContext> ctx = [(Class<VFRemoteContext>)cls contextWithCGSConnection:conn() options:opts];
@@ -77,6 +84,8 @@ static void remote_init(int w, int h) {
 // The context id the app hosts, or 0 when the player shows its own window.
 uint32_t vf_remote_context_id(void) { return remote_ctx ? [remote_ctx contextId] : 0; }
 
+// The picture's view: the app's video window, and the player's own window when nothing hosts it. The app's results
+// window has a plain view, so a key its table does not use never plays, seeks or quits.
 @interface VFView : NSView
 @end
 @implementation VFView
@@ -163,18 +172,25 @@ static void poll_metrics(void) {  // main thread, every 2 s: the layer's own fra
   }];
 }
 
-// ---- The app's video window: hosts the player's context (above). App process only.
-static NSSize v_size;               // the window's starting size (settings)
+// ---- The app's video window: hosts the player's context (above). App process only. It exists while a video is loaded:
+// it is made when one starts and let go when that ends, so its surfaces are not kept between videos.
+static NSSize v_size;               // the video's usual size (settings)
 static NSWindow *vwin;
 static NSView *vview;
 static NSTextField *vmessage;
 static CALayer *vhost;
 static uint32_t vhost_ctx;
-static BOOL v_shown_once;
+static const vf_placer *placer;     // place.rs: where the window goes, and what is remembered
+static double v_aspect;             // the shape the window has now (width over height), 0 before the first
+static double v_next_aspect;        // full screen: the shape to take on leaving it
+static NSRect v_placed;             // the frame given last: another one now means the person moved or resized it
+static BOOL v_full, v_closing;      // in full screen or on the way in or out; to be closed once out of it
 // What the app tells the player about the view, read from any thread (vf_video_view).
 static _Atomic double v_width, v_height, v_scale;
 static atomic_int v_on_screen;
 static atomic_long v_number = -1;
+
+void vf_set_placer(const vf_placer *p) { placer = p; }
 
 static void activate_app(void) {
 #pragma clang diagnostic push
@@ -195,9 +211,68 @@ static void video_view_changed(void) {  // main thread
   if (on_event) on_event(VF_EV_VIDEO_VIEW, 0);
 }
 
+static CGFloat video_chrome(void) { return vwin.frame.size.height - vview.frame.size.height; }
+
+// Tell place.rs when the person moved or resized the window since it was placed.
+static void video_note_moved(void) {
+  if (!vwin || v_full || NSIsEmptyRect(v_placed)) return;
+  NSRect f = vwin.frame, p = v_placed;
+  BOOL resized = fabs(f.size.width - p.size.width) > 1 || fabs(f.size.height - p.size.height) > 1;
+  if (!resized && fabs(f.origin.x - p.origin.x) <= 1 && fabs(NSMaxY(f) - NSMaxY(p)) <= 1) return;
+  placer->moved(f, video_chrome(), resized);
+  v_placed = f;
+}
+
+// Give the window the video's shape. Nothing moves when it has it already.
+static void video_shape(double aspect) {
+  if (!vwin || !placer) return;
+  if (aspect <= 0) aspect = v_aspect > 0 ? v_aspect : v_size.width / v_size.height;
+  if (v_full) {
+    v_next_aspect = aspect;
+    return;
+  }
+  if (v_aspect > 0 && fabs(aspect / v_aspect - 1) < 0.01) return;
+  video_note_moved();
+  v_aspect = aspect;
+  NSRect results = win.frame, screens[16];
+  BOOL open = win.visible && !win.miniaturized;
+  NSScreen *first = (open ? win.screen : nil) ?: NSScreen.mainScreen;
+  int n = 0;
+  if (first) screens[n++] = first.visibleFrame;
+  for (NSScreen *s in NSScreen.screens)
+    if (s != first && n < 16) screens[n++] = s.visibleFrame;
+  NSRect f = placer->frame(aspect, v_size.width * v_size.height, video_chrome(), open ? &results : NULL, screens, n);
+  vwin.contentAspectRatio = NSMakeSize(aspect * 1000, 1000);
+  [vwin setFrame:f display:YES];
+  v_placed = vwin.frame;
+}
+
+static void video_close_now(void);
+
 @interface VFVideoDelegate : NSObject <NSWindowDelegate>
 @end
 @implementation VFVideoDelegate
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+  video_note_moved();
+  v_full = YES;
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+  if (v_closing) [vwin toggleFullScreen:nil];
+}
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  v_full = NO;
+  double next = v_next_aspect;
+  v_next_aspect = 0;
+  if (v_closing) video_close_now();
+  else if (next > 0) video_shape(next);
+}
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)w {
+  v_full = NO;
+  if (v_closing) video_close_now();
+}
+- (NSSize)window:(NSWindow *)w willUseFullScreenContentSize:(NSSize)s {
+  return s;  // the whole screen, whatever the video's shape
+}
 - (void)windowWillClose:(NSNotification *)n {
   if (on_event) on_event(VF_EV_VIDEO_CLOSE, 0);
 }
@@ -242,12 +317,31 @@ static void make_video_window(void) {  // main thread
   vwin.contentView = view;
   vview = view;
   [vwin makeFirstResponder:view];
+  v_aspect = 0;
+  v_placed = NSZeroRect;
 }
 
-// Show the video window with the player's context `ctx` (0 keeps what it shows) and bring the app to the front.
-void vf_video_show(uint32_t ctx, const char *title) {
+// A video is starting: open its window, or keep the one that is open, and bring it to the front with the keyboard.
+// aspect: the video's shape, 0 when not known yet.
+void vf_video_open(const char *title, double aspect) {
   NSString *t = title && *title ? [NSString stringWithUTF8String:title] : nil;
   on_main(^{
+    if (!can_host()) return;  // the player shows a window of its own
+    v_closing = NO;
+    if (!vwin) make_video_window();
+    if (t) vwin.title = t;
+    video_shape(aspect);
+    vf_video_front();
+    video_view_changed();
+  });
+}
+
+// The player shows its picture in context `ctx` (0 keeps what the window shows). The window comes to the front only when
+// it was not open: someone may have gone back to the results while the video loaded.
+void vf_video_show(uint32_t ctx, const char *title, double aspect) {
+  NSString *t = title && *title ? [NSString stringWithUTF8String:title] : nil;
+  on_main(^{
+    BOOL opened = vwin != nil;
     if (!vwin) make_video_window();
     if (ctx && ctx != vhost_ctx) {
       [vhost removeFromSuperlayer];
@@ -265,37 +359,60 @@ void vf_video_show(uint32_t ctx, const char *title) {
       }
     }
     if (t) vwin.title = t;
-    if (!vwin.visible && !v_shown_once) [vwin center];
-    v_shown_once = YES;
-    [vwin makeKeyAndOrderFront:nil];
-    activate_app();
+    video_shape(aspect);
+    if (!opened) vf_video_front();
     video_view_changed();
   });
 }
 
-// Bring the video window forward (a Dock click while a video is loaded).
+// The picture's shape, once its first frame is there or when it changes.
+void vf_video_shape(double aspect) {
+  on_main(^{
+    video_shape(aspect);
+  });
+}
+
+// Bring the video window forward.
 void vf_video_front(void) {
   on_main(^{
-    if (!vwin || !vhost) return;
+    if (!vwin) return;
+    if (vwin.miniaturized) [vwin deminiaturize:nil];
     [vwin makeKeyAndOrderFront:nil];
     activate_app();
   });
 }
 
-// Hide the video window and let go of the player's context (the player has stopped or is about to).
+static void video_close_now(void) {  // main thread
+  v_closing = NO;
+  if (!vwin) return;
+  video_note_moved();
+  v_full = NO;
+  placer->save();
+  vwin.delegate = nil;
+  [vwin orderOut:nil];
+  vwin.contentView = nil;
+  vwin = nil;
+  vview = nil;
+  vmessage = nil;
+  vdelegate = nil;
+  atomic_store(&v_on_screen, 0);
+  atomic_store(&v_number, -1);
+  // Give back the pages the window's drawing left free while the video played (malloc keeps them otherwise).
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    malloc_zone_pressure_relief(NULL, 0);
+  });
+}
+
+// Close the video window and let go of the player's context (the player has stopped or is about to).
 void vf_video_hide(void) {
   on_main(^{
     [vhost removeFromSuperlayer];
     vhost = nil;
     vhost_ctx = 0;
-    vmessage.stringValue = @"";
-    vmessage.hidden = YES;
-    if (vwin.visible) [vwin orderOut:nil];
-    video_view_changed();
-    // Give back the pages the window's drawing left free while the video played (malloc keeps them otherwise).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      malloc_zone_pressure_relief(NULL, 0);
-    });
+    if (!vwin.visible || !v_full) return video_close_now();
+    // A window closed in full screen leaves its empty space behind, so it leaves full screen first.
+    v_closing = YES;
+    if (vwin.styleMask & NSWindowStyleMaskFullScreen) [vwin toggleFullScreen:nil];
   });
 }
 
@@ -303,7 +420,7 @@ void vf_video_hide(void) {
 void vf_video_message(const char *text) {
   NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
   on_main(^{
-    if (!vwin) make_video_window();
+    if (!vwin || v_closing) return;  // about a video that has ended
     vmessage.stringValue = t ?: @"";
     vmessage.hidden = (t == nil);
   });
@@ -388,7 +505,10 @@ static NSMenu *build_playback(void) {
   mchoices(msub(m, @"Codec", @"menu:codec"), @"codec", @[ @[ @"auto", @"Auto" ], @[ @"av1", @"AV1" ], @[ @"vp9", @"VP9" ], @[ @"h264", @"H.264" ] ]);
   [m addItem:mitem(@"Audio Only", @"set:audio_only=toggle")];
   [m addItem:NSMenuItem.separatorItem];
-  [m addItem:mitem(@"Mute", @"set:mute=toggle")];
+  NSMenuItem *mute = mitem(@"Mute", @"set:mute=toggle");
+  mute.keyEquivalent = @"m";
+  mute.keyEquivalentModifierMask = 0;
+  [m addItem:mute];
   mchoices(msub(m, @"Volume", @"menu:volume"), @"volume",
            @[ @[ @"1", @"100%" ], @[ @"0.75", @"75%" ], @[ @"0.5", @"50%" ], @[ @"0.25", @"25%" ], @[ @"0.1", @"10%" ] ]);
   mchoices(msub(m, @"Speed", @"menu:speed"), @"speed",
@@ -446,13 +566,20 @@ static void apply_state(NSMenu *m) {  // main thread
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
   NSString *c = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : @"";
   if ([c hasPrefix:@"info:"]) return NO;
-  if ([c isEqualToString:@"toggle"] || [c hasPrefix:@"seek:"]) {
-    // Space and the arrows are plain keys: as shortcuts they act only while the video window has the keyboard, so they
-    // still type into the search field.
-    if (NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;
-    return [mstate[@"loaded"] boolValue];
-  }
+  // Space, the arrows and M are plain keys: as shortcuts they act only while the video window has the keyboard, so they
+  // still type into the search field and move in the table.
+  if (i.keyEquivalent.length && !i.keyEquivalentModifierMask && NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;
+  if ([c isEqualToString:@"toggle"] || [c hasPrefix:@"seek:"]) return [mstate[@"loaded"] boolValue];
   return YES;
+}
+// The results window from anywhere, as it was left; built now when a video was started without it.
+- (void)showResults:(id)sender {
+  vf_library_enable();
+  vf_window_show(NULL);
+}
+- (void)showSearch:(id)sender {
+  [self showResults:sender];
+  vf_library_focus_search();
 }
 - (void)menuNeedsUpdate:(NSMenu *)m {
   apply_state(m);
@@ -490,6 +617,7 @@ static void build_main_menu(NSString *name) {
   NSMenu *bar = [NSMenu new];
   NSMenu *app = [[NSMenu alloc] initWithTitle:name];
   [app addItemWithTitle:[@"About " stringByAppendingString:name] action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+  [app addItemWithTitle:@"Search\u2026" action:@selector(showSearch:) keyEquivalent:@"f"].target = menus;
   [app addItem:NSMenuItem.separatorItem];
   [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
   NSMenuItem *others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
@@ -518,6 +646,7 @@ static void build_main_menu(NSString *name) {
   [window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
   [window addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
   [window addItem:NSMenuItem.separatorItem];
+  [window addItemWithTitle:@"Search Results" action:@selector(showResults:) keyEquivalent:@""].target = menus;
   [window addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
   add_menu(bar, window);
   NSApp.windowsMenu = window;
@@ -579,7 +708,8 @@ void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int ac
     win.title = name;
     win.delegate = delegate;
     win.backgroundColor = NSColor.blackColor;
-    VFView *view = [[VFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    win.excludedFromWindowsMenu = !accessory;  // the Window menu has an item of its own for it, open or closed
+    NSView *view = [[accessory ? VFView.class : NSView.class alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
     // The display layer is created for each video and released on stop (vf_presenter_prepare / vf_presenter_release).
@@ -621,6 +751,10 @@ void vf_app_run(void) { [NSApp run]; }
 void vf_app_quit(void) {
   on_main(^{
     quitting = YES;
+    if (placer) {  // the window may still be on its way out of full screen
+      video_note_moved();
+      placer->save();
+    }
     [NSApp terminate:nil];
   });
 }
@@ -632,14 +766,9 @@ void vf_window_show(const char *title) {
     if (avlayer) avlayer.contentsScale = win.backingScaleFactor;
     if (!win.visible && !shown_once) [win center];
     shown_once = YES;
+    if (win.miniaturized) [win deminiaturize:nil];
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-  });
-}
-
-void vf_window_hide(void) {
-  on_main(^{
-    [win orderOut:nil];
   });
 }
 
@@ -803,6 +932,8 @@ int vf_presenter_enqueue(CVPixelBufferRef pb, int64_t pts_ns) {
     if (fmt) CFRelease(fmt);
     fmt = NULL;
     if (CMVideoFormatDescriptionCreateForImageBuffer(NULL, pb, &fmt) != noErr) return -1;
+    CGSize d = CMVideoFormatDescriptionGetPresentationDimensions(fmt, true, true);
+    if (on_event && d.width > 0 && d.height > 0) on_event(VF_EV_SHAPE, d.width / d.height);
   }
   CMSampleTimingInfo timing = {.duration = kCMTimeInvalid, .presentationTimeStamp = CMTimeMake(pts_ns, 1000000000), .decodeTimeStamp = kCMTimeInvalid};
   CMSampleBufferRef sb = NULL;
