@@ -14,7 +14,9 @@
 use crate::extractor::{MAX_RESULTS, SearchResult, YtDlp};
 use crate::feeds::{self, FeedVideo};
 use crate::options::Prefs;
+use crate::rows::{FIELDS, Row};
 use crate::settings::Settings;
+use crate::table::{ListKind, MAX_ROWS, Table};
 use crate::{brand, ffi, link, locate, player, rpc, ytsearch};
 use serde_json::{Value, json};
 use std::io::BufRead;
@@ -50,10 +52,9 @@ struct Ctl {
     /// Set to stop a running extractor job (history, Watch Later, the extractor's search) when a video starts playing:
     /// the extractor never runs during playback. Search pages through curl are not stopped.
     search_cancel: Option<Arc<AtomicBool>>,
-    /// The watch links of the videos listed in the window, in order (for picking one by its row).
-    listed: Vec<String>,
-    /// Counts the lists put in the window, so a page that loads after its list was replaced is dropped.
-    generation: u64,
+    /// The rows listed in the window (table.rs), found by video id; its generation counts the lists put in the window,
+    /// so a page that loads after its list was replaced is dropped.
+    table: Table,
     /// The search listed in the window, when the list is a search.
     window_search: Option<WindowSearch>,
     /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
@@ -399,6 +400,7 @@ fn menu_command(cmd: &str) {
             }
         }
         "menu:close" => MENU_OPEN.store(false, Relaxed),
+        _ if cmd.starts_with("pick:") => pick(&cmd[5..]),
         _ => {
             let current = ctl().lock().unwrap().prefs.to_json();
             if let Some((method, params)) = parse_command(cmd, &current) {
@@ -569,17 +571,60 @@ fn clock(secs: f64) -> String {
 }
 
 /// One row of the window's list: title, channel and length.
-pub fn row_text(r: &SearchResult) -> String {
-    let mut t = r.title.clone();
+pub fn row_text(r: &Row) -> String {
+    let mut t = r.title().to_string();
     if let Some(ch) = &r.channel {
         t.push_str(&format!("  ·  {ch}"));
     }
     if r.live {
         t.push_str("  ·  live");
-    } else if let Some(d) = r.duration_s {
-        t.push_str(&format!("  ·  {}", clock(d)));
+    } else if let Some(d) = r.duration_s.or(r.details.as_ref().and_then(|d| d.duration_s)) {
+        t.push_str(&format!("  ·  {}", clock(f64::from(d))));
+    } else if let Some((p, _)) = r.listed_published {
+        t.push_str(&format!("  ·  {}", ago(p)));
     }
     t
+}
+
+/// The window's lines and video ids for the shown rows from position `from` on.
+fn window_rows(t: &Table, from: usize) -> Vec<(String, String)> {
+    (from..t.len())
+        .filter_map(|p| t.row_at(p))
+        .map(|r| (row_text(r), r.id.to_string()))
+        .collect()
+}
+
+/// A row from the extractor's lists (its search, history, Watch Later).
+fn row_of(r: &SearchResult) -> Row {
+    Row {
+        id: r.id.as_str().into(),
+        title: r.title.as_str().into(),
+        channel: r.channel.as_deref().map(Into::into),
+        channel_id: r.channel_id.as_deref().map(Into::into),
+        duration_s: r.duration_s.map(|d| d as u32),
+        views: r.views,
+        live: r.live,
+        ..Default::default()
+    }
+}
+
+/// A row from a channel's feed, which gives the exact publish time.
+fn row_of_feed(v: &FeedVideo) -> Row {
+    Row {
+        id: v.id.as_str().into(),
+        title: v.title.as_str().into(),
+        channel: Some(v.channel.as_str().into()),
+        channel_id: Some(v.channel_id.as_str().into()),
+        listed_published: Some((v.published_unix, 0)),
+        ..Default::default()
+    }
+}
+
+/// Rows as a search answer gives them: the fields a list knows (rows.rs, source "search").
+fn rows_json(rows: &[Row]) -> Value {
+    let now = crate::rows::now_unix();
+    let fields = crate::rows::list_fields();
+    json!(rows.iter().map(|r| r.to_json(Some(&fields), now)).collect::<Vec<_>>())
 }
 
 /// Whether a video is playing or about to (paused and ended do not count).
@@ -617,9 +662,8 @@ fn end_extractor_job(cancel: &Arc<AtomicBool>) {
     }
 }
 
-/// At most this many videos in the window's list. Paging stops there, so the list (its rows and links) never grows
-/// without bound; a narrower search finds the rest.
-pub const MAX_LISTED: usize = 500;
+/// Videos one search answer may ask for (the table's "Load up to 100 more").
+const MAX_SEARCH_LIMIT: u64 = 100;
 /// Pages fetched in one answer at most (with `limit`, or past pages that hold no new video).
 const MAX_PAGES_PER_CALL: u32 = 10;
 
@@ -686,7 +730,7 @@ fn search(params: &Value) -> Result<Value, String> {
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
-        .map(|l| l.clamp(1, MAX_RESULTS as u64) as usize);
+        .map(|l| l.clamp(1, MAX_SEARCH_LIMIT) as usize);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
     // Where to start, whether it continues the window's search, and the query when known.
     let (start, continues, known_query) = {
@@ -736,7 +780,12 @@ fn search(params: &Value) -> Result<Value, String> {
     // Videos the window's list holds already count as seen when this page continues it.
     let (visitor, known) = {
         let c = ctl().lock().unwrap();
-        (c.visitor.clone(), if continues.is_some() { c.listed.clone() } else { Vec::new() })
+        let known: std::collections::HashSet<Box<str>> = if continues.is_some() {
+            c.table.ids().map(Into::into).collect()
+        } else {
+            Default::default()
+        };
+        (c.visitor.clone(), known)
     };
     let fetched = fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel, background);
     drop(known);
@@ -746,7 +795,7 @@ fn search(params: &Value) -> Result<Value, String> {
         Err(ytsearch::Error::Shape(why)) if continues.is_none() && start.skip == 0 && matches!(start.at, CursorAt::Query(_)) => {
             log(&format!("search page not read ({why}); using the extractor"));
             let q = known_query.clone().unwrap_or_default();
-            return search_with_extractor(&settings, &q, limit.unwrap_or(20) as u32, show);
+            return search_with_extractor(&settings, &q, limit.unwrap_or(20).min(MAX_RESULTS as usize) as u32, show);
         }
         Err(e) => {
             let e = e.to_string();
@@ -764,37 +813,34 @@ fn search(params: &Value) -> Result<Value, String> {
         c.visitor = visitor;
     }
     let mut next = next;
-    let appended = continues.is_some_and(|g| g == c.generation && c.window_search.is_some());
+    let appended = continues.is_some_and(|g| g == c.table.generation && c.window_search.is_some());
     if appended {
         let capped;
-        (results, next, capped) = take_new(&c.listed, results, next);
-        c.listed.extend(results.iter().map(|r| r.url.clone()));
+        (results, next, capped) = take_new(&c.table, results, next);
+        let shown_before = c.table.len();
+        c.table.append(results.clone());
         let w = c.window_search.as_mut().expect("checked");
         w.next = next.clone();
         w.pages += 1;
-        let lines: Vec<String> = results.iter().map(row_text).collect();
-        ffi::library_append(&lines);
-        set_footer(next.is_some(), capped);
+        ffi::library_append(&window_rows(&c.table, shown_before));
+        set_footer(&c, next.is_some(), capped);
     } else if continues.is_some() {
         // The list changed while this page loaded (another search, a feed): the page is not wanted any more.
         return Err("the window's list changed while the page loaded".into());
     } else if show || ffi::window_visible() {
         // A new list in the window. A search that is not shown leaves the window's list (and its rows) as they are.
         let q = known_query.clone().unwrap_or_default();
-        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
+        replace_list(&mut c, ListKind::Search(q.clone()), results.clone());
         c.window_search = Some(WindowSearch {
             query: q.clone(),
             next: next.clone(),
             pages: 1,
-            generation: c.generation,
+            generation: c.table.generation,
         });
-        {
-            let lines: Vec<String> = results.iter().map(row_text).collect();
-            ffi::library_set(Some(&q), &lines);
-            ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
-            if !results.is_empty() {
-                set_footer(next.is_some(), false);
-            }
+        ffi::library_set(Some(&q), &window_rows(&c.table, 0));
+        ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
+        if !results.is_empty() {
+            set_footer(&c, next.is_some(), false);
         }
     }
     let page = match (appended, &start.at) {
@@ -804,10 +850,10 @@ fn search(params: &Value) -> Result<Value, String> {
     };
     Ok(json!({
         "query": known_query,
-        "results": results,
+        "results": rows_json(&results),
         "next": next.map(|n| n.encode()),
         "page": page,
-        "listed": c.listed.len(),
+        "listed": c.table.loaded(),
         "requests": requests,
         "search_ms": ms,
         "source": "youtube",
@@ -815,10 +861,16 @@ fn search(params: &Value) -> Result<Value, String> {
 }
 
 /// The row under the list: a page can still be loaded (nothing shown until the end is near), the end, or the cap.
-fn set_footer(more: bool, capped: bool) {
+/// Scrolling loads more only in YouTube's order: while the list is sorted or filtered, new rows would land out of
+/// order at its end, so the row says so instead (the table view's "Load 20 more" buttons do it on purpose).
+fn set_footer(c: &Ctl, more: bool, capped: bool) {
+    let sorted = !c.table.sort().is_empty() || !c.table.filter_text().is_empty();
     if capped {
-        let t = format!("The first {MAX_LISTED} videos are listed; a narrower search finds others");
+        let t = format!("The first {MAX_ROWS} videos are listed; a narrower search finds others");
         ffi::library_footer(Some(&t), false);
+    } else if more && sorted {
+        let t = c.table.summary()["text"].as_str().unwrap_or_default().to_string();
+        ffi::library_footer(Some(&format!("{t} · sorted or filtered: more results load on request")), false);
     } else if more {
         ffi::library_footer(None, true);
     } else {
@@ -826,12 +878,12 @@ fn set_footer(more: bool, capped: bool) {
     }
 }
 
-/// What a page adds to the window's list: the videos it does not hold yet, up to MAX_LISTED. A full list, or a page with
+/// What a page adds to the window's list: the videos it does not hold yet, up to MAX_ROWS. A full list, or a page with
 /// nothing new, ends the paging (so a search that keeps returning the same videos cannot ask again and again). Returns
 /// the videos to add, the cursor after them, and whether the cap ended it.
-fn take_new(listed: &[String], mut results: Vec<SearchResult>, mut next: Option<Cursor>) -> (Vec<SearchResult>, Option<Cursor>, bool) {
-    results.retain(|r| !listed.contains(&r.url));
-    let room = MAX_LISTED.saturating_sub(listed.len());
+fn take_new(table: &Table, mut results: Vec<Row>, mut next: Option<Cursor>) -> (Vec<Row>, Option<Cursor>, bool) {
+    results.retain(|r| !table.contains(&r.id));
+    let room = MAX_ROWS.saturating_sub(table.loaded());
     let capped = results.len() > room || (results.len() == room && next.is_some());
     results.truncate(room);
     if capped || results.is_empty() {
@@ -847,19 +899,19 @@ fn fetch_pages(
     start: &Cursor,
     limit: Option<usize>,
     visitor: Option<&str>,
-    known: &[String],
+    known: &std::collections::HashSet<Box<str>>,
     cancel: &Arc<AtomicBool>,
     background: bool,
-) -> Result<(Vec<SearchResult>, Option<Cursor>, u32, u128, Option<String>), ytsearch::Error> {
+) -> Result<(Vec<Row>, Option<Cursor>, u32, u128, Option<String>), ytsearch::Error> {
     let t0 = Instant::now();
     let mut visitor = visitor.map(str::to_string);
     let mut at = start.at.clone();
     let mut skip = start.skip;
-    let mut results: Vec<SearchResult> = Vec::new();
+    let mut results: Vec<Row> = Vec::new();
     let mut requests = 0;
     loop {
         let want = match &at {
-            CursorAt::Query(q) => ytsearch::Want::Query(q),
+            CursorAt::Query(q) => ytsearch::Want::Query(q, None),
             CursorAt::Token(t) => ytsearch::Want::After(t),
         };
         let page = ytsearch::fetch(&want, visitor.as_deref(), Some(cancel), background)?;
@@ -874,7 +926,7 @@ fn fetch_pages(
                 break;
             }
             taken += 1;
-            if !known.contains(&r.url) && !results.iter().any(|x| x.id == r.id) {
+            if !known.contains(&r.id) && !results.iter().any(|x| x.id == r.id) {
                 results.push(r);
             }
         }
@@ -924,24 +976,24 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
             return Err(e);
         }
     };
+    let rows: Vec<Row> = results.iter().map(row_of).collect();
     if show || ffi::window_visible() {
-        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect());
+        replace_list(&mut c, ListKind::Search(query.to_string()), rows.clone());
         c.window_search = Some(WindowSearch {
             query: query.to_string(),
             next: None,
             pages: 1,
-            generation: c.generation,
+            generation: c.table.generation,
         });
-        let lines: Vec<String> = results.iter().map(row_text).collect();
-        ffi::library_set(Some(query), &lines);
+        ffi::library_set(Some(query), &window_rows(&c.table, 0));
         ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
     }
     Ok(json!({
         "query": query,
-        "results": results,
+        "results": rows_json(&rows),
         "next": null,
         "page": 1,
-        "listed": c.listed.len(),
+        "listed": c.table.loaded(),
         "requests": null,
         "search_ms": run.ms,
         "source": "extractor",
@@ -950,10 +1002,9 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
     }))
 }
 
-/// A new list in the window (a search, the feed, an account list): its links, a new generation, no search to continue.
-fn replace_list(c: &mut Ctl, urls: Vec<String>) {
-    c.listed = urls;
-    c.generation += 1;
+/// A new list in the window (a search, the feed, an account list): its rows, a new generation, no search to continue.
+fn replace_list(c: &mut Ctl, kind: ListKind, rows: Vec<Row>) {
+    c.table.replace(kind, rows);
     c.window_search = None;
 }
 
@@ -998,11 +1049,10 @@ fn feed(params: &Value) -> Result<Value, String> {
     })?;
     let mut c = ctl().lock().unwrap();
     if show || ffi::window_visible() {
-        let lines: Vec<String> = videos
-            .iter()
-            .map(|x| format!("{}  ·  {}  ·  {}", x.title, x.channel, ago(x.published_unix)))
-            .collect();
-        ffi::library_set(Some(""), &lines);
+        // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
+        // click on a row always plays that row's video.
+        replace_list(&mut c, ListKind::Feed, videos.iter().map(row_of_feed).collect());
+        ffi::library_set(Some(""), &window_rows(&c.table, 0));
         let msg = if v["channels"].as_array().is_none_or(|a| a.is_empty()) {
             format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND)
         } else if videos.is_empty() {
@@ -1014,9 +1064,6 @@ fn feed(params: &Value) -> Result<Value, String> {
         if show {
             show_window();
         }
-        // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
-        // click on a row always plays that row's video.
-        replace_list(&mut c, videos.iter().map(|x| x.url.clone()).collect());
     }
     Ok(v)
 }
@@ -1071,14 +1118,19 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             ffi::window_message(&format!("{title} could not be loaded: {e}"));
         }
     })?;
+    let rows: Vec<Row> = results.iter().map(row_of).collect();
     if show || ffi::window_visible() {
         let mut c = ctl().lock().unwrap();
-        let lines: Vec<String> = results.iter().map(row_text).collect();
-        ffi::library_set(Some(""), &lines);
+        let kind = if method == "history" {
+            ListKind::History
+        } else {
+            ListKind::WatchLater
+        };
+        replace_list(&mut c, kind, rows.clone()); // with the rows only, as in feed
+        ffi::library_set(Some(""), &window_rows(&c.table, 0));
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
-        replace_list(&mut c, results.iter().map(|r| r.url.clone()).collect()); // with the rows only, as in feed
     }
-    Ok(json!({"list": method, "results": results, "extractor_ms": run.ms}))
+    Ok(json!({"list": method, "results": rows_json(&rows), "extractor_ms": run.ms}))
 }
 
 /// A request from the window, a menu or the Dock: nobody reads its answer, so a failure is logged (the method itself
@@ -1089,12 +1141,156 @@ fn from_window(method: &str, params: &Value) {
     }
 }
 
-/// Play the video in the window's list at `row`.
-fn pick(row: usize) {
-    let url = ctl().lock().unwrap().listed.get(row).cloned();
-    if let Some(url) = url {
-        from_window("play", &json!({"url": url}));
+/// Play a video of the window's list, named by its id (never by its row: the list may have changed since it was shown).
+fn pick(id: &str) {
+    let url = ctl().lock().unwrap().table.row(id).map(Row::url);
+    match url {
+        Some(url) => from_window("play", &json!({"url": url})),
+        None => log(&format!("pick: {id} is no longer listed")),
     }
+}
+
+/// Show the table's rows in the window's list again (after its sort or filter changed), keeping the search field.
+fn show_table(c: &Ctl) {
+    if c.table.kind.is_none() {
+        return;
+    }
+    ffi::library_set(None, &window_rows(&c.table, 0));
+    let more = c
+        .window_search
+        .as_ref()
+        .is_some_and(|w| w.next.is_some() && w.generation == c.table.generation);
+    if c.table.loaded() > 0 {
+        set_footer(c, more, c.table.is_full() && more);
+    }
+}
+
+/// How the table is set up: the list, columns, sort, filter, what is fetched only while used, the summary and every
+/// field.
+fn table_state(t: &Table) -> Value {
+    let mut v = t.view_json();
+    v["columns"] = json!(
+        t.columns()
+            .iter()
+            .map(|c| {
+                let f = &FIELDS[c.field];
+                let mut o = json!({"field": f.name, "title": f.title});
+                if let Some(w) = c.width {
+                    o["width"] = json!(w);
+                }
+                o
+            })
+            .collect::<Vec<_>>()
+    );
+    v["list"] = t.kind.as_ref().map_or(Value::Null, ListKind::to_json);
+    v["on_demand"] = json!(t.on_demand_sources().iter().map(|s| s.name()).collect::<Vec<_>>());
+    v["summary"] = t.summary();
+    v["fields"] = crate::rows::fields_json();
+    v
+}
+
+/// The `table` method: set any of sort, filter, columns and visible, or resort; all checked before anything changes.
+fn table_method(params: &Value) -> Result<Value, String> {
+    let sort = params.get("sort").map(crate::table::parse_sort).transpose()?;
+    let columns = params.get("columns").map(crate::table::parse_columns).transpose()?;
+    let filter = params.get("filter").map(|f| f.as_str().ok_or("filter must be text")).transpose()?;
+    if let Some(f) = filter {
+        crate::filter::parse(f).map_err(|e| format!("filter: {e}"))?;
+    }
+    let visible = match params.get("visible") {
+        Some(v) => match v.as_array().map(|a| a.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>()) {
+            Some(Some(a)) if a.len() == 2 => Some((a[0] as usize, a[1] as usize)),
+            _ => return Err("visible is [first, last]".into()),
+        },
+        None => None,
+    };
+    let resort = params.get("resort").and_then(Value::as_bool).unwrap_or(false);
+    let mut c = ctl().lock().unwrap();
+    let reorder = sort.is_some() || filter.is_some() || resort;
+    if let Some(cols) = columns {
+        c.table.set_columns(cols);
+    }
+    if let Some(s) = sort {
+        c.table.set_sort(s);
+    }
+    if let Some(f) = filter {
+        c.table.set_filter(f).map_err(|e| format!("filter: {e}"))?;
+    }
+    if resort {
+        c.table.resort();
+    }
+    if let Some((a, z)) = visible {
+        c.table.set_visible(a, z);
+    }
+    if reorder {
+        show_table(&c);
+    }
+    Ok(table_state(&c.table))
+}
+
+/// The `rows` method: shown rows from `offset`, as JSON values or cell texts.
+fn rows_method(params: &Value) -> Result<Value, String> {
+    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, MAX_ROWS as u64) as usize;
+    let cells = params.get("cells").and_then(Value::as_bool).unwrap_or(false);
+    let c = ctl().lock().unwrap();
+    let fields: Vec<usize> = match params.get("fields").and_then(Value::as_array) {
+        Some(a) => a
+            .iter()
+            .map(|n| n.as_str().and_then(crate::rows::field).ok_or_else(|| format!("unknown field {n}")))
+            .collect::<Result<_, _>>()?,
+        None => {
+            let mut f: Vec<usize> = c.table.columns().iter().map(|c| c.field).collect();
+            for n in ["id", "url"] {
+                let i = crate::rows::field(n).expect("a field");
+                if !f.contains(&i) {
+                    f.push(i);
+                }
+            }
+            f
+        }
+    };
+    let now = crate::rows::now_unix();
+    let rows: Vec<Value> = (offset..c.table.len().min(offset + limit))
+        .filter_map(|p| c.table.row_at(p))
+        .map(|r| {
+            if cells {
+                json!(
+                    fields
+                        .iter()
+                        .map(|&f| crate::rows::cell_text(&r.get(f, now), FIELDS[f].kind))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                r.to_json(Some(&fields), now)
+            }
+        })
+        .collect();
+    Ok(json!({
+        "rows": rows,
+        "offset": offset,
+        "fields": fields.iter().map(|&f| FIELDS[f].name).collect::<Vec<_>>(),
+        "summary": c.table.summary(),
+    }))
+}
+
+/// The `copy` method: rows as tab-separated text for a spreadsheet.
+fn copy_method(params: &Value) -> Result<Value, String> {
+    let c = ctl().lock().unwrap();
+    let ids: Vec<String> = if params.get("all").and_then(Value::as_bool) == Some(true) {
+        c.table.shown().map(|r| r.id.to_string()).collect()
+    } else {
+        params
+            .get("ids")
+            .and_then(Value::as_array)
+            .ok_or("copy needs ids or all")?
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or("ids are video ids"))
+            .collect::<Result<_, _>>()?
+    };
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let text = c.table.copy(&refs);
+    Ok(json!({"rows": text.lines().count().saturating_sub(1), "text": text}))
 }
 
 fn forward(method: &str, params: &Value) -> Result<Value, String> {
@@ -1150,6 +1346,9 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(v)
         }
         "options" => set_options(params).map_err(fail),
+        "table" => table_method(params).map_err(fail),
+        "rows" => rows_method(params).map_err(fail),
+        "copy" => copy_method(params).map_err(fail),
         "stop" => {
             let mut c = ctl().lock().unwrap();
             stop_locked(&mut c);
@@ -1226,7 +1425,7 @@ fn clipboard_action() {
                     let dir = c.config_dir.clone();
                     // The hint is for an empty window: over a list (search results left from before) it covered the
                     // rows, so it is shown only when nothing is listed.
-                    let empty = c.listed.is_empty();
+                    let empty = c.table.loaded() == 0;
                     drop(c);
                     ffi::window_message(if empty { copy_hint() } else { String::new() }.as_str());
                     show_window();
@@ -1261,7 +1460,6 @@ extern "C" fn on_window_event(event: i32, value: f64) {
                 from_window("search", &json!({"query": q, "show": true}));
             }
         }
-        ffi::EV_PICK => pick(value.max(0.0) as usize),
         ffi::EV_MORE => {
             from_window("search", &json!({"more": true}));
         }
@@ -1368,8 +1566,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         loaded_key: None,
         settings,
         search_cancel: None,
-        listed: Vec::new(),
-        generation: 0,
+        table: Table::new(),
         window_search: None,
         visitor: None,
     })));
@@ -1476,16 +1673,11 @@ mod tests {
         }
     }
 
-    fn result(id: &str) -> SearchResult {
-        SearchResult {
+    fn result(id: &str) -> Row {
+        Row {
             id: id.into(),
             title: id.into(),
-            channel: None,
-            channel_id: None,
-            duration_s: None,
-            views: None,
-            live: false,
-            url: format!("https://www.youtube.com/watch?v={id}"),
+            ..Default::default()
         }
     }
 
@@ -1495,15 +1687,20 @@ mod tests {
             skip: 0,
             at: CursorAt::Token("EpMDEgZtYWhsZXIa_next".into()),
         });
-        let listed: Vec<String> = ["a", "b"].iter().map(|i| result(i).url).collect();
+        let mut listed = Table::new();
+        listed.replace(ListKind::Search("q".into()), vec![result("a"), result("b")]);
         let (r, n, capped) = take_new(&listed, vec![result("b"), result("c")], next.clone());
-        assert_eq!(r.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert_eq!(r.iter().map(|x| &*x.id).collect::<Vec<_>>(), ["c"]);
         assert!(n.is_some() && !capped);
         // Nothing new: the paging ends rather than asking again.
         let (r, n, capped) = take_new(&listed, vec![result("a")], next.clone());
         assert!(r.is_empty() && n.is_none() && !capped);
         // Near the cap: what fits, then the end.
-        let full: Vec<String> = (0..MAX_LISTED - 1).map(|i| result(&format!("v{i}")).url).collect();
+        let mut full = Table::new();
+        full.replace(
+            ListKind::Search("q".into()),
+            (0..MAX_ROWS - 1).map(|i| result(&format!("v{i}"))).collect(),
+        );
         let (r, n, capped) = take_new(&full, vec![result("x"), result("y")], next.clone());
         assert_eq!(r.len(), 1);
         assert!(n.is_none() && capped);

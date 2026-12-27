@@ -1,0 +1,938 @@
+//! The rows of a list of videos (search results first; the feed, history and Watch Later use the same rows), keyed by
+//! video id. A row holds what YouTube's search page already gave, and the details fetched later (enrich.rs) in groups
+//! that cost nothing until they are filled.
+//!
+//! `FIELDS` is the row schema, written once: the JSON of a row, the control protocol's schema, the filter's field
+//! names and units (filter.rs), sorting, the text a table cell shows and the text copied into a spreadsheet all come
+//! from it.
+use serde_json::{Value, json};
+use std::borrow::Cow;
+
+/// What a field holds, which decides how it is filtered, sorted, shown and written in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    /// A whole number (views, likes): filter values take k, m and b (`1m` is a million).
+    Count,
+    /// A plain number.
+    Number,
+    /// A time: JSON as RFC 3339, shown as "2026-12-08 14:13" in this Mac's time zone. Filter values are dates or
+    /// relative times (`7days`).
+    Date,
+    /// Seconds: shown as 1:02:03; filter values take h, m and s (`20m`), a bare number is minutes.
+    Seconds,
+    Bool,
+    /// Several texts (tags, badges, caption languages): a filter term matches when one of them does.
+    List,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Count => "count",
+            Kind::Number => "number",
+            Kind::Date => "date",
+            Kind::Seconds => "seconds",
+            Kind::Bool => "bool",
+            Kind::List => "list",
+        }
+    }
+}
+
+/// Where a field's value comes from, so the scheduler knows which request fills it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Source {
+    /// YouTube's search page (or the list the row came from): known as soon as the row is listed.
+    Search,
+    /// InnerTube `player` (WEB client, masked): fetched for every loaded row.
+    Details,
+    /// InnerTube `next` (masked): comments and subscribers, fetched only while a column, the filter or the sort uses them.
+    Social,
+    /// InnerTube `player` (IOS client, metadata only): captions and formats, fetched only while used.
+    Streams,
+    /// Worked out from other fields.
+    Computed,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Search => "search",
+            Source::Details => "details",
+            Source::Social => "social",
+            Source::Streams => "streams",
+            Source::Computed => "computed",
+        }
+    }
+    /// Fetched only while something uses the field (a shown column, the filter or the sort).
+    pub fn on_demand(self) -> bool {
+        matches!(self, Source::Social | Source::Streams)
+    }
+}
+
+/// A value read from a row. `Unknown` is a value not fetched yet (or that YouTube does not give for this video): it
+/// matches no filter term and sorts last.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Val<'a> {
+    Unknown,
+    Text(Cow<'a, str>),
+    Num(f64),
+    /// Seconds since 1970 and the UTC offset in minutes it was given with.
+    Date(i64, i16),
+    Bool(bool),
+    List(Vec<Cow<'a, str>>),
+}
+
+/// One field of the row schema.
+pub struct Field {
+    pub name: &'static str,
+    /// Other names the filter accepts.
+    pub aliases: &'static [&'static str],
+    /// The column's title.
+    pub title: &'static str,
+    pub kind: Kind,
+    pub source: Source,
+    pub description: &'static str,
+    /// Shown in a new table.
+    pub shown: bool,
+    pub get: fn(&Row, i64) -> Val<'_>,
+}
+
+fn t(s: &str) -> Val<'_> {
+    Val::Text(Cow::Borrowed(s))
+}
+fn opt_t(s: &Option<Box<str>>) -> Val<'_> {
+    s.as_deref().map_or(Val::Unknown, t)
+}
+fn opt_n<T: Into<f64> + Copy>(n: Option<T>) -> Val<'static> {
+    n.map_or(Val::Unknown, |n| Val::Num(n.into()))
+}
+fn opt_b(b: Option<bool>) -> Val<'static> {
+    b.map_or(Val::Unknown, Val::Bool)
+}
+fn list(s: &str) -> Val<'_> {
+    Val::List(s.split('\n').filter(|x| !x.is_empty()).map(Cow::Borrowed).collect())
+}
+fn u64f(n: Option<u64>) -> Val<'static> {
+    n.map_or(Val::Unknown, |n| Val::Num(n as f64))
+}
+
+/// The row schema. Order is the default column order.
+pub const FIELDS: &[Field] = &[
+    Field {
+        name: "rank",
+        aliases: &["#"],
+        title: "#",
+        kind: Kind::Number,
+        source: Source::Search,
+        description: "Place in YouTube's order for this list (1 is first).",
+        shown: true,
+        get: |r, _| Val::Num(f64::from(r.rank) + 1.0),
+    },
+    Field {
+        name: "title",
+        aliases: &[],
+        title: "Title",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both.",
+        shown: true,
+        get: |r, _| t(r.title()),
+    },
+    Field {
+        name: "title_search",
+        aliases: &["translated", "translation"],
+        title: "Title (as listed)",
+        kind: Kind::Text,
+        source: Source::Details,
+        description: "The title as the list showed it, when YouTube translated it (it differs from the original); empty when it does not; unknown until the details are fetched.",
+        shown: false,
+        get: |r, _| match &r.details {
+            None => Val::Unknown,
+            Some(d) if *d.title == *r.title => t(""),
+            Some(_) => t(&r.title),
+        },
+    },
+    Field {
+        name: "channel",
+        aliases: &["author", "ch"],
+        title: "Channel",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The channel's name.",
+        shown: true,
+        get: |r, _| opt_t(&r.channel),
+    },
+    Field {
+        name: "handle",
+        aliases: &[],
+        title: "Handle",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The channel's @handle, when the list gave it.",
+        shown: false,
+        get: |r, _| opt_t(&r.handle),
+    },
+    Field {
+        name: "verified",
+        aliases: &[],
+        title: "Verified",
+        kind: Kind::Bool,
+        source: Source::Search,
+        description: "The channel has YouTube's verified (or official artist) badge.",
+        shown: false,
+        get: |r, _| opt_b(r.verified),
+    },
+    Field {
+        name: "duration_s",
+        aliases: &["length", "len", "duration"],
+        title: "Length",
+        kind: Kind::Seconds,
+        source: Source::Search,
+        description: "Length in seconds; unknown for a stream that is live now.",
+        shown: true,
+        get: |r, _| opt_n(r.duration_s.or(r.details.as_ref().and_then(|d| d.duration_s))),
+    },
+    Field {
+        name: "views",
+        aliases: &["view"],
+        title: "Views",
+        kind: Kind::Count,
+        source: Source::Search,
+        description: "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact).",
+        shown: true,
+        get: |r, _| u64f(r.views()),
+    },
+    Field {
+        name: "views_exact",
+        aliases: &[],
+        title: "Views exact",
+        kind: Kind::Bool,
+        source: Source::Search,
+        description: "Whether views is the exact count (false: rounded, as a Short's search row gives it).",
+        shown: false,
+        get: |r, _| {
+            if r.views().is_none() {
+                Val::Unknown
+            } else {
+                Val::Bool(r.details.as_ref().is_some_and(|d| d.views.is_some()) || !r.views_rounded)
+            }
+        },
+    },
+    Field {
+        name: "watching",
+        aliases: &[],
+        title: "Watching",
+        kind: Kind::Count,
+        source: Source::Search,
+        description: "People watching now, for a stream that is live.",
+        shown: false,
+        get: |r, _| u64f(r.watching),
+    },
+    Field {
+        name: "published",
+        aliases: &["date", "uploaded"],
+        title: "Published",
+        kind: Kind::Date,
+        source: Source::Details,
+        description: "Publish date and time, to the second. For a stream, when it went (or goes) live: YouTube's publish date falls before the start or after the end of a stream.",
+        shown: true,
+        get: |r, _| r.published().map_or(Val::Unknown, |(u, o)| Val::Date(u, o)),
+    },
+    Field {
+        name: "age",
+        aliases: &[],
+        title: "Age",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "How old the list said the video is (\"3 days ago\"), as YouTube wrote it.",
+        shown: false,
+        get: |r, _| opt_t(&r.age),
+    },
+    Field {
+        name: "likes",
+        aliases: &["like"],
+        title: "Likes",
+        kind: Kind::Count,
+        source: Source::Details,
+        description: "Like count (unknown when the channel hides it).",
+        shown: true,
+        get: |r, _| u64f(r.details.as_ref().and_then(|d| d.likes)),
+    },
+    Field {
+        name: "views_per_day",
+        aliases: &["vpd"],
+        title: "Views/day",
+        kind: Kind::Number,
+        source: Source::Computed,
+        description: "Views divided by days since publishing (at least one day).",
+        shown: false,
+        get: |r, now| match (r.views(), r.published()) {
+            (Some(v), Some((p, _))) => Val::Num(v as f64 / (((now - p) as f64) / 86400.0).max(1.0)),
+            _ => Val::Unknown,
+        },
+    },
+    Field {
+        name: "likes_per_100_views",
+        aliases: &["like_rate", "lpv"],
+        title: "Likes/100 views",
+        kind: Kind::Number,
+        source: Source::Computed,
+        description: "Likes for every 100 views.",
+        shown: false,
+        get: |r, _| match (r.details.as_ref().and_then(|d| d.likes), r.views()) {
+            (Some(l), Some(v)) if v > 0 => Val::Num(l as f64 * 100.0 / v as f64),
+            _ => Val::Unknown,
+        },
+    },
+    Field {
+        name: "live",
+        aliases: &[],
+        title: "Live",
+        kind: Kind::Bool,
+        source: Source::Search,
+        description: "Live now.",
+        shown: false,
+        get: |r, _| Val::Bool(r.live || r.details.as_ref().is_some_and(|d| d.live_now)),
+    },
+    Field {
+        name: "short",
+        aliases: &["shorts"],
+        title: "Short",
+        kind: Kind::Bool,
+        source: Source::Search,
+        description: "A Short (listed in a Shorts shelf, or marked as one in its details).",
+        shown: false,
+        get: |r, _| Val::Bool(r.short || r.details.as_ref().is_some_and(|d| d.short)),
+    },
+    Field {
+        name: "live_start",
+        aliases: &["start"],
+        title: "Live start",
+        kind: Kind::Date,
+        source: Source::Details,
+        description: "When a stream went live, or is scheduled to (also from the list for an upcoming stream).",
+        shown: false,
+        get: |r, _| {
+            r.details
+                .as_ref()
+                .and_then(|d| d.live_start)
+                .or(r.upcoming.map(|u| (u, 0)))
+                .map_or(Val::Unknown, |(u, o)| Val::Date(u, o))
+        },
+    },
+    Field {
+        name: "live_end",
+        aliases: &["end"],
+        title: "Live end",
+        kind: Kind::Date,
+        source: Source::Details,
+        description: "When a stream ended.",
+        shown: false,
+        get: |r, _| {
+            r.details
+                .as_ref()
+                .and_then(|d| d.live_end)
+                .map_or(Val::Unknown, |(u, o)| Val::Date(u, o))
+        },
+    },
+    Field {
+        name: "category",
+        aliases: &["cat"],
+        title: "Category",
+        kind: Kind::Text,
+        source: Source::Details,
+        description: "YouTube's category (\"Travel & Events\").",
+        shown: false,
+        get: |r, _| r.details.as_ref().map_or(Val::Unknown, |d| opt_t(&d.category)),
+    },
+    Field {
+        name: "tags",
+        aliases: &["tag", "keywords"],
+        title: "Tags",
+        kind: Kind::List,
+        source: Source::Details,
+        description: "The uploader's tags (keywords).",
+        shown: false,
+        get: |r, _| r.details.as_ref().map_or(Val::Unknown, |d| list(&d.tags)),
+    },
+    Field {
+        name: "snippet",
+        aliases: &[],
+        title: "Snippet",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The lines of the description the list showed.",
+        shown: false,
+        get: |r, _| opt_t(&r.snippet),
+    },
+    Field {
+        name: "description",
+        aliases: &["desc"],
+        title: "Description",
+        kind: Kind::Text,
+        source: Source::Details,
+        description: "The full description.",
+        shown: false,
+        get: |r, _| r.details.as_ref().map_or(Val::Unknown, |d| t(&d.description)),
+    },
+    Field {
+        name: "badges",
+        aliases: &["badge"],
+        title: "Badges",
+        kind: Kind::List,
+        source: Source::Search,
+        description: "The badges the list showed (New, 4K, CC, LIVE, ...).",
+        shown: false,
+        get: |r, _| list(&r.badges),
+    },
+    Field {
+        name: "chapters",
+        aliases: &["chapter"],
+        title: "Chapters",
+        kind: Kind::List,
+        source: Source::Search,
+        description: "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5).",
+        shown: false,
+        get: |r, _| list(&r.chapters),
+    },
+    Field {
+        name: "comments",
+        aliases: &["comment"],
+        title: "Comments",
+        kind: Kind::Count,
+        source: Source::Social,
+        description: "Comment count, as YouTube rounds it (\"112K\"); fetched only while used.",
+        shown: false,
+        get: |r, _| u64f(r.social.as_ref().and_then(|s| s.comments)),
+    },
+    Field {
+        name: "subscribers",
+        aliases: &["subs"],
+        title: "Subscribers",
+        kind: Kind::Count,
+        source: Source::Social,
+        description: "The channel's subscribers, as YouTube rounds them (\"1.66M\"); fetched only while used, kept per channel.",
+        shown: false,
+        get: |r, _| u64f(r.social.as_ref().and_then(|s| s.subscribers)),
+    },
+    Field {
+        name: "captions",
+        aliases: &["caption", "subtitles", "cc"],
+        title: "Captions",
+        kind: Kind::List,
+        source: Source::Streams,
+        description: "Caption languages (\"en\", \"ja (auto)\" for automatic ones); fetched only while used.",
+        shown: false,
+        get: |r, _| r.streams.as_ref().map_or(Val::Unknown, |s| list(&s.captions)),
+    },
+    Field {
+        name: "resolution",
+        aliases: &["res", "height"],
+        title: "Resolution",
+        kind: Kind::Number,
+        source: Source::Streams,
+        description: "Height of the highest video stream (2160 for 4K); fetched only while used. The filter takes 1080, 1080p, 4k.",
+        shown: false,
+        get: |r, _| r.streams.as_ref().map_or(Val::Unknown, |s| opt_n(s.height)),
+    },
+    Field {
+        name: "fps",
+        aliases: &["framerate"],
+        title: "FPS",
+        kind: Kind::Number,
+        source: Source::Streams,
+        description: "Highest frame rate; fetched only while used.",
+        shown: false,
+        get: |r, _| r.streams.as_ref().map_or(Val::Unknown, |s| opt_n(s.fps)),
+    },
+    Field {
+        name: "codecs",
+        aliases: &["codec"],
+        title: "Codecs",
+        kind: Kind::List,
+        source: Source::Streams,
+        description: "Codecs of the video and audio streams (av1, vp9, h264, opus, aac); fetched only while used.",
+        shown: false,
+        get: |r, _| r.streams.as_ref().map_or(Val::Unknown, |s| list(&s.codecs)),
+    },
+    Field {
+        name: "id",
+        aliases: &[],
+        title: "Video id",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The video's id.",
+        shown: false,
+        get: |r, _| t(&r.id),
+    },
+    Field {
+        name: "url",
+        aliases: &[],
+        title: "Link",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "A plain watch link, ready for play.",
+        shown: false,
+        get: |r, _| Val::Text(Cow::Owned(r.url())),
+    },
+    Field {
+        name: "channel_id",
+        aliases: &[],
+        title: "Channel id",
+        kind: Kind::Text,
+        source: Source::Search,
+        description: "The channel's id.",
+        shown: false,
+        get: |r, _| opt_t(&r.channel_id),
+    },
+    Field {
+        name: "checked",
+        aliases: &[],
+        title: "Details fetched",
+        kind: Kind::Date,
+        source: Source::Details,
+        description: "When the details were fetched (views and likes are fetched again after a day).",
+        shown: false,
+        get: |r, _| r.details.as_ref().map_or(Val::Unknown, |d| Val::Date(d.fetched, 0)),
+    },
+];
+
+/// The JSON type of a field's value.
+fn json_type(k: Kind) -> Value {
+    match k {
+        Kind::Text => json!({"type": "string"}),
+        Kind::Count => json!({"type": "integer", "minimum": 0}),
+        Kind::Number | Kind::Seconds => json!({"type": "number"}),
+        Kind::Date => json!({"type": "string", "format": "date-time"}),
+        Kind::Bool => json!({"type": "boolean"}),
+        Kind::List => json!({"type": "array", "items": {"type": "string"}}),
+    }
+}
+
+/// The JSON Schema of a row, from FIELDS (`only`: these fields; None: all). Unknown values are left out of a row.
+pub fn row_schema(only: Option<&[usize]>) -> Value {
+    let mut props = serde_json::Map::new();
+    for (i, f) in FIELDS.iter().enumerate() {
+        if only.is_some_and(|o| !o.contains(&i)) {
+            continue;
+        }
+        let mut t = json_type(f.kind);
+        t["description"] = json!(format!("{} [{}]", f.description, f.source.name()));
+        props.insert(f.name.to_string(), t);
+    }
+    json!({"type": "object", "required": ["id", "url"], "description": "One video (rows.rs). A field whose value is not known yet is left out.", "properties": props})
+}
+
+/// Every field, for a table view and the protocol: name, aliases, column title, kind, source, whether it is fetched
+/// only while used, and whether a new table shows it.
+pub fn fields_json() -> Value {
+    json!(
+        FIELDS
+            .iter()
+            .map(
+                |f| json!({"name": f.name, "aliases": f.aliases, "title": f.title, "kind": f.kind.name(), "source": f.source.name(),
+            "on_demand": f.source.on_demand(), "shown": f.shown, "description": f.description})
+            )
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The fields a list itself gives (source "search"): what a search answer holds for each video.
+pub fn list_fields() -> Vec<usize> {
+    FIELDS
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.source == Source::Search)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A field by its name or one of its aliases (any case).
+pub fn field(name: &str) -> Option<usize> {
+    let n = name.to_ascii_lowercase();
+    FIELDS.iter().position(|f| f.name == n || f.aliases.contains(&n.as_str()))
+}
+
+/// One video in a list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub id: Box<str>,
+    /// YouTube's order in this list, from 0.
+    pub rank: u32,
+    /// The title as the list showed it.
+    pub title: Box<str>,
+    pub channel: Option<Box<str>>,
+    pub channel_id: Option<Box<str>>,
+    pub handle: Option<Box<str>>,
+    pub verified: Option<bool>,
+    pub duration_s: Option<u32>,
+    pub views: Option<u64>,
+    /// The list gave the views rounded (a Short's "7.5K views").
+    pub views_rounded: bool,
+    pub watching: Option<u64>,
+    pub live: bool,
+    pub short: bool,
+    /// An upcoming stream's scheduled start.
+    pub upcoming: Option<i64>,
+    /// The publish time when the list itself gives it (a channel's feed does).
+    pub listed_published: Option<(i64, i16)>,
+    pub age: Option<Box<str>>,
+    pub snippet: Option<Box<str>>,
+    /// One badge per line.
+    pub badges: Box<str>,
+    /// One chapter per line, "0:00 Title".
+    pub chapters: Box<str>,
+    pub details: Option<Box<Details>>,
+    pub social: Option<Box<Social>>,
+    pub streams: Option<Box<Streams>>,
+}
+
+/// From InnerTube `player` (WEB): everything a row needs beyond the search page, about 1.4 KB per video.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// When fetched (seconds since 1970).
+    pub fetched: i64,
+    /// The original title.
+    pub title: Box<str>,
+    pub published: Option<(i64, i16)>,
+    pub likes: Option<u64>,
+    pub views: Option<u64>,
+    pub duration_s: Option<u32>,
+    pub category: Option<Box<str>>,
+    /// One tag per line.
+    pub tags: Box<str>,
+    pub description: Box<str>,
+    pub live_start: Option<(i64, i16)>,
+    pub live_end: Option<(i64, i16)>,
+    pub live_now: bool,
+    pub short: bool,
+}
+
+/// From InnerTube `next`: counts YouTube shows rounded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Social {
+    pub fetched: i64,
+    pub comments: Option<u64>,
+    pub subscribers: Option<u64>,
+}
+
+/// From InnerTube `player` (IOS), metadata only: caption languages and the formats' sizes and codecs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Streams {
+    pub fetched: i64,
+    /// One language per line.
+    pub captions: Box<str>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    /// One codec per line.
+    pub codecs: Box<str>,
+}
+
+impl Row {
+    pub fn url(&self) -> String {
+        format!("https://www.youtube.com/watch?v={}", self.id)
+    }
+    /// The original title once known, else the listed one.
+    pub fn title(&self) -> &str {
+        self.details.as_ref().map_or(&self.title, |d| &d.title)
+    }
+    pub fn views(&self) -> Option<u64> {
+        self.details.as_ref().and_then(|d| d.views).or(self.views)
+    }
+    /// When the video was published (from the details, or from the list when it says); for a stream, when it went live (YouTube's publish date of a stream falls
+    /// before its start or after its end).
+    pub fn published(&self) -> Option<(i64, i16)> {
+        match &self.details {
+            Some(d) => d.live_start.or(d.published).or(self.listed_published),
+            None => self.listed_published,
+        }
+    }
+
+    /// A value by field index.
+    pub fn get(&self, f: usize, now: i64) -> Val<'_> {
+        (FIELDS[f].get)(self, now)
+    }
+
+    /// The row as JSON: the given fields (all when None), unknown ones left out.
+    pub fn to_json(&self, fields: Option<&[usize]>, now: i64) -> Value {
+        let mut o = serde_json::Map::new();
+        let all: Vec<usize>;
+        let fs = match fields {
+            Some(f) => f,
+            None => {
+                all = (0..FIELDS.len()).collect();
+                &all
+            }
+        };
+        for &f in fs {
+            let v = json_value(&self.get(f, now));
+            if !v.is_null() {
+                o.insert(FIELDS[f].name.to_string(), v);
+            }
+        }
+        Value::Object(o)
+    }
+}
+
+/// A value in JSON: dates as RFC 3339 with the offset they came with.
+pub fn json_value(v: &Val) -> Value {
+    match v {
+        Val::Unknown => Value::Null,
+        Val::Text(s) => json!(s),
+        Val::Num(n) if n.fract() == 0.0 && n.abs() < 9e15 => json!(*n as i64),
+        Val::Num(n) => json!((n * 1000.0).round() / 1000.0),
+        Val::Date(u, o) => json!(rfc3339(*u, *o)),
+        Val::Bool(b) => json!(b),
+        Val::List(l) => json!(l),
+    }
+}
+
+/// The text a cell shows and a copy carries: dates as "2026-12-08 14:13" in this Mac's time zone, seconds as 1:02:03,
+/// numbers without separators (a spreadsheet reads them as numbers), lists joined with ", ", unknown as "".
+pub fn cell_text(v: &Val, kind: Kind) -> String {
+    match v {
+        Val::Unknown => String::new(),
+        Val::Text(s) => s.to_string(),
+        Val::Num(n) if kind == Kind::Seconds => clock(*n),
+        Val::Num(n) if n.fract() == 0.0 => format!("{}", *n as i64),
+        Val::Num(n) => format!("{n:.2}"),
+        Val::Date(u, _) => local_minute(*u),
+        Val::Bool(b) => if *b { "yes" } else { "no" }.to_string(),
+        Val::List(l) => l.join(", "),
+    }
+}
+
+/// "1:23:45" or "4:05".
+pub fn clock(secs: f64) -> String {
+    let t = secs.max(0.0).round() as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Civil date from days since 1970 (Howard Hinnant's algorithm).
+pub fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// Days since 1970 of a civil date.
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// "2026-12-26T05:35:50-08:00".
+pub fn rfc3339(unix: i64, offset_min: i16) -> String {
+    let local = unix + i64::from(offset_min) * 60;
+    let (y, mo, d) = civil(local.div_euclid(86400));
+    let s = local.rem_euclid(86400);
+    let off = if offset_min == 0 {
+        "Z".to_string()
+    } else {
+        let a = offset_min.unsigned_abs();
+        format!("{}{:02}:{:02}", if offset_min < 0 { '-' } else { '+' }, a / 60, a % 60)
+    };
+    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}{off}", s / 3600, s / 60 % 60, s % 60)
+}
+
+#[allow(dead_code)] // read by the details fetcher (enrich.rs) in the next change; tested here
+/// Parse RFC 3339 ("2026-12-26T05:35:50-08:00", "...Z", fractions ignored) into seconds and the offset in minutes.
+pub fn parse_rfc3339(s: &str) -> Option<(i64, i16)> {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' {
+        return None;
+    }
+    let num = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(r) = rest.strip_prefix('.') {
+        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let off: i64 = match rest {
+        "Z" | "z" | "" => 0,
+        r if r.len() == 6 && (r.starts_with('+') || r.starts_with('-')) && &r[3..4] == ":" => {
+            let v = r[1..3].parse::<i64>().ok()? * 60 + r[4..6].parse::<i64>().ok()?;
+            if r.starts_with('-') { -v } else { v }
+        }
+        _ => return None,
+    };
+    let unix = days_from_civil(y, mo as u32, d as u32) * 86400 + h * 3600 + mi * 60 + se - off * 60;
+    Some((unix, off as i16))
+}
+
+/// This Mac's UTC offset in seconds at a moment (its time zone, daylight saving included).
+pub fn local_offset(unix: i64) -> i64 {
+    // SAFETY: localtime_r writes only into the struct it is given.
+    unsafe {
+        let t: libc::time_t = unix as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
+/// "2026-12-08 14:13" in this Mac's time zone.
+pub fn local_minute(unix: i64) -> String {
+    let local = unix + local_offset(unix);
+    let (y, m, d) = civil(local.div_euclid(86400));
+    let s = local.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", s / 3600, s / 60 % 60)
+}
+
+/// The start of the local day containing `unix`.
+pub fn local_day_start(unix: i64) -> i64 {
+    let off = local_offset(unix);
+    let local = unix + off;
+    local - local.rem_euclid(86400) - off
+}
+
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A count as YouTube writes it, exact or rounded: "1,234 views", "No views", "93 watching", "7.5K", "1.66M
+/// subscribers", "1.66 million subscribers", "112K". Returns the number and whether it was rounded.
+pub fn parse_count(t: &str) -> Option<(u64, bool)> {
+    let t = t.trim();
+    if t.starts_with("No ") || t.eq_ignore_ascii_case("no") {
+        return Some((0, false));
+    }
+    let mut words = t.split_whitespace();
+    let first = words.next()?;
+    let num: String = first.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    if num.is_empty() {
+        return None;
+    }
+    let suffix = first.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',');
+    let mult = match suffix.to_ascii_lowercase().as_str() {
+        "k" => 1e3,
+        "m" => 1e6,
+        "b" => 1e9,
+        "" => match words.next().map(str::to_ascii_lowercase).as_deref() {
+            Some("thousand") => 1e3,
+            Some("million") => 1e6,
+            Some("billion") => 1e9,
+            _ => 1.0,
+        },
+        _ => return None,
+    };
+    let n: f64 = num.parse().ok()?;
+    Some(((n * mult).round() as u64, mult > 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_field_has_a_unique_name() {
+        let mut names: Vec<&str> = FIELDS
+            .iter()
+            .flat_map(|f| std::iter::once(f.name).chain(f.aliases.iter().copied()))
+            .collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "a field name or alias is used twice");
+        assert_eq!(field("LENGTH"), field("duration_s"));
+        assert!(field("nonsense").is_none());
+    }
+
+    #[test]
+    fn counts_as_youtube_writes_them() {
+        assert_eq!(parse_count("1,234 views"), Some((1234, false)));
+        assert_eq!(parse_count("No views"), Some((0, false)));
+        assert_eq!(parse_count("93 watching"), Some((93, false)));
+        assert_eq!(parse_count("7.5K views"), Some((7500, true)));
+        assert_eq!(parse_count("1.66M subscribers"), Some((1_660_000, true)));
+        assert_eq!(parse_count("1.66 million subscribers"), Some((1_660_000, true)));
+        assert_eq!(parse_count("112K"), Some((112_000, true)));
+        assert_eq!(parse_count("2B views"), Some((2_000_000_000, true)));
+        assert_eq!(parse_count("views"), None);
+        assert_eq!(parse_count(""), None);
+    }
+
+    #[test]
+    fn dates_round_trip_with_their_offset() {
+        let (u, o) = parse_rfc3339("2026-12-26T05:35:50-08:00").unwrap();
+        assert_eq!(o, -480);
+        assert_eq!(u, parse_rfc3339("2026-12-26T13:35:50Z").unwrap().0);
+        assert_eq!(rfc3339(u, o), "2026-12-26T05:35:50-08:00");
+        assert_eq!(rfc3339(u, 0), "2026-12-26T13:35:50Z");
+        assert_eq!(
+            parse_rfc3339("2026-12-07T20:32:35+00:00"),
+            Some((parse_rfc3339("2026-12-07T20:32:35Z").unwrap().0, 0))
+        );
+        assert_eq!(
+            parse_rfc3339("2026-12-07T20:32:35.123Z").map(|x| x.0),
+            parse_rfc3339("2026-12-07T20:32:35Z").map(|x| x.0)
+        );
+        assert!(parse_rfc3339("yesterday").is_none());
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(days_from_civil(2000, 3, 1), 11017);
+        assert_eq!(clock(3723.0), "1:02:03");
+        assert_eq!(clock(245.0), "4:05");
+    }
+
+    #[test]
+    fn stream_dates_use_the_live_start() {
+        let mut r = Row {
+            id: "aaaaaaaaaaa".into(),
+            title: "T".into(),
+            ..Default::default()
+        };
+        assert_eq!(r.get(field("published").unwrap(), 0), Val::Unknown);
+        let start = parse_rfc3339("2026-12-07T20:32:35+00:00").unwrap();
+        r.details = Some(Box::new(Details {
+            title: "Original".into(),
+            published: parse_rfc3339("2026-12-07T13:27:31-08:00"),
+            live_start: Some(start),
+            ..Default::default()
+        }));
+        assert_eq!(r.get(field("published").unwrap(), 0), Val::Date(start.0, 0));
+        assert_eq!(r.title(), "Original");
+        assert_eq!(r.get(field("title_search").unwrap(), 0), t("T"));
+    }
+
+    #[test]
+    fn json_leaves_out_unknown_fields() {
+        let r = Row {
+            id: "aaaaaaaaaaa".into(),
+            title: "T".into(),
+            views: Some(5),
+            ..Default::default()
+        };
+        let j = r.to_json(None, 0);
+        assert_eq!(j["id"], "aaaaaaaaaaa");
+        assert_eq!(j["views"], 5);
+        assert_eq!(j["url"], "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+        assert!(j.get("likes").is_none());
+        assert_eq!(j["live"], false);
+    }
+}

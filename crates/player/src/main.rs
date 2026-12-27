@@ -3,10 +3,12 @@
 mod app;
 mod audio;
 mod brand;
+mod collate;
 mod engine;
 mod extractor;
 mod feeds;
 mod ffi;
+mod filter;
 mod link;
 mod locate;
 mod mcp;
@@ -14,10 +16,12 @@ mod net;
 mod options;
 mod player;
 mod recovery;
+mod rows;
 mod rpc;
 mod settings;
 mod signin;
 mod start;
+mod table;
 mod timing;
 mod watchdog;
 mod ytdlp;
@@ -549,6 +553,9 @@ fn main() -> ExitCode {
         "yt-dlp" => ytdlp_cmd(&g, args),
         "volume" => volume(&g, args),
         "options" => options_cmd(&g, args),
+        "table" => table_cmd(&g, args),
+        "rows" => rows_cmd(&g, args),
+        "copy" => copy_cmd(&g, args),
         "schema" => {
             out(&rpc::schema());
             ExitCode::SUCCESS
@@ -635,6 +642,103 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => usage(),
+    }
+}
+
+/// "a,b:90,-c" as a list of names (the caller reads widths and minus signs).
+fn list_arg(s: &str) -> Vec<String> {
+    s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
+}
+
+/// `table`: set up the window's table (sort, filter, columns, resort, visible rows) and print its state.
+fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let sort = take_opt(&mut args, "--sort");
+    let filter = take_opt(&mut args, "--filter");
+    let columns = take_opt(&mut args, "--columns");
+    let visible = take_opt(&mut args, "--visible");
+    let resort = take_flag(&mut args, "--resort");
+    if !args.is_empty() {
+        return usage();
+    }
+    let mut p = json!({});
+    if let Some(s) = sort {
+        p["sort"] = json!(list_arg(&s));
+    }
+    if let Some(f) = filter {
+        p["filter"] = json!(f);
+    }
+    if let Some(c) = columns {
+        let mut cols = vec![];
+        for item in list_arg(&c) {
+            match item.split_once(':') {
+                Some((f, w)) => match w.parse::<u32>() {
+                    Ok(w) => cols.push(json!({"field": f, "width": w})),
+                    Err(_) => return fail(2, format!("--columns: {item} (a width is a number of points)")),
+                },
+                None => cols.push(json!(item)),
+            }
+        }
+        p["columns"] = json!(cols);
+    }
+    if let Some(v) = visible {
+        match v
+            .split_once('-')
+            .and_then(|(a, z)| Some((a.parse::<u64>().ok()?, z.parse::<u64>().ok()?)))
+        {
+            Some((a, z)) => p["visible"] = json!([a, z]),
+            None => return fail(2, format!("--visible takes <first>-<last>, not {v}")),
+        }
+    }
+    if resort {
+        p["resort"] = json!(true);
+    }
+    client(g, "table", p)
+}
+
+/// `rows`: the window's table rows in the shown order.
+fn rows_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let offset = take_opt(&mut args, "--offset");
+    let limit = take_opt(&mut args, "--limit");
+    let fields = take_opt(&mut args, "--fields");
+    let cells = take_flag(&mut args, "--cells");
+    if !args.is_empty() {
+        return usage();
+    }
+    let mut p = json!({"cells": cells});
+    for (name, v) in [("offset", offset), ("limit", limit)] {
+        if let Some(v) = v {
+            match v.parse::<u32>() {
+                Ok(n) => p[name] = json!(n),
+                Err(_) => return fail(2, format!("--{name} takes a number, not {v}")),
+            }
+        }
+    }
+    if let Some(f) = fields {
+        p["fields"] = json!(list_arg(&f));
+    }
+    client(g, "rows", p)
+}
+
+/// `copy`: rows as tab-separated text (printed as it is, ready for pbcopy or a spreadsheet).
+fn copy_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let ids = take_opt(&mut args, "--ids");
+    let all = take_flag(&mut args, "--all");
+    let p = match (ids, all, args.is_empty()) {
+        (Some(i), false, true) => json!({"ids": list_arg(&i)}),
+        (None, true, true) => json!({"all": true}),
+        _ => return usage(),
+    };
+    match rpc::call(&g.socket, "copy", p, Duration::from_secs(30)) {
+        Ok(v) => {
+            use std::io::Write;
+            let mut o = std::io::stdout().lock();
+            let _ = o
+                .write_all(v["text"].as_str().unwrap_or_default().as_bytes())
+                .and_then(|()| o.flush());
+            ExitCode::SUCCESS
+        }
+        Err(None) => fail(3, format!("the app is not running (no answer on {})", g.socket.display())),
+        Err(Some(e)) => fail(1, e),
     }
 }
 

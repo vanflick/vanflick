@@ -8,7 +8,7 @@
 //!
 //! Nothing routes around a refusal: an HTTP error (a rate limit or a bot check) is reported as it is, not retried and
 //! not sent to the extractor instead.
-use crate::extractor::SearchResult;
+use crate::rows::{Row, parse_count};
 use serde::Deserialize;
 use std::io::{BufReader, Read, Write};
 use std::process::{Command, Stdio};
@@ -18,19 +18,18 @@ use std::time::{Duration, Instant};
 const ENDPOINT: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
 /// The web client's version, as yt-dlp sends it. YouTube accepts a version for many months; update it with yt-dlp's.
 const CLIENT_VERSION: &str = "2.20260114.08.00";
-/// YouTube's search filter for videos only (yt-dlp's `ytsearch` sends the same).
-const VIDEOS_ONLY: &str = "EgIQAfABAQ==";
 const TIMEOUT_S: u64 = 20;
 
 /// What to fetch: the first page of a query, or the page after a continuation token.
 pub enum Want<'a> {
-    Query(&'a str),
+    /// A query, and YouTube's own search filter for it (`params`, base64; none: everything, Shorts included).
+    Query(&'a str, Option<&'a str>),
     After(&'a str),
 }
 
 /// One page: its videos in YouTube's order, the token for the next page (None at the end), and what it cost.
 pub struct Page {
-    pub results: Vec<SearchResult>,
+    pub results: Vec<Row>,
     pub next: Option<String>,
     /// YouTube's visitor id for this session, sent back with the following pages as a browser would.
     pub visitor: Option<String>,
@@ -57,7 +56,8 @@ impl std::fmt::Display for Error {
 pub fn request_body(want: &Want) -> String {
     let context = serde_json::json!({"client": {"clientName": "WEB", "clientVersion": CLIENT_VERSION, "hl": "en"}});
     match want {
-        Want::Query(q) => serde_json::json!({"context": context, "query": q, "params": VIDEOS_ONLY}),
+        Want::Query(q, None) => serde_json::json!({"context": context, "query": q}),
+        Want::Query(q, Some(p)) => serde_json::json!({"context": context, "query": q, "params": p}),
         Want::After(t) => serde_json::json!({"context": context, "continuation": t}),
     }
     .to_string()
@@ -168,7 +168,7 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>, ba
 fn replay(want: &Want) -> Option<Result<Page, Error>> {
     let dir = std::path::PathBuf::from(std::env::var_os(crate::brand::env_var("SEARCH_REPLAY"))?);
     let name = match want {
-        Want::Query(_) => "first".to_string(),
+        Want::Query(..) => "first".to_string(),
         Want::After(t) => format!(
             "{:016x}",
             t.bytes()
@@ -243,6 +243,66 @@ struct ItemSection {
 #[serde(rename_all = "camelCase", default)]
 struct Item {
     video_renderer: Option<Video>,
+    /// The Shorts shelf: a grid of Shorts at its place in the results.
+    grid_shelf_view_model: Option<Grid>,
+    reel_shelf_renderer: Option<Reels>,
+    shorts_lockup_view_model: Option<Short>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Grid {
+    contents: Vec<Item>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Reels {
+    items: Vec<Item>,
+}
+/// A Short in a shelf: its id, title, and views and age as one rounded line ("7.5K views · 1d ago").
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Short {
+    entity_id: String,
+    on_tap: OnTap,
+    overlay_metadata: Overlay,
+    accessibility_text: String,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct OnTap {
+    innertube_command: Tap,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Tap {
+    reel_watch_endpoint: Option<Reel>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Reel {
+    video_id: String,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Overlay {
+    primary_text: Content,
+    secondary_text: Content,
+    second_row: SecondRow,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct SecondRow {
+    metadata_parts: Vec<Part>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Part {
+    text: Content,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Content {
+    content: String,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -264,6 +324,7 @@ struct Token {
 #[serde(rename_all = "camelCase", default)]
 struct Browse {
     browse_id: Option<String>,
+    canonical_base_url: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -274,7 +335,54 @@ struct Video {
     long_byline_text: Text,
     length_text: Text,
     view_count_text: Text,
+    published_time_text: Text,
     badges: Vec<Badge>,
+    owner_badges: Vec<Badge>,
+    detailed_metadata_snippets: Vec<Snippet>,
+    expandable_metadata: Option<Expandable>,
+    upcoming_event_data: Option<Upcoming>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Snippet {
+    snippet_text: Text,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Upcoming {
+    start_time: Option<String>,
+}
+/// The chapters a search row shows.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Expandable {
+    expandable_metadata_renderer: ExpandableInner,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ExpandableInner {
+    expanded_content: Expanded,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Expanded {
+    horizontal_card_list_renderer: Cards,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Cards {
+    cards: Vec<Card>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Card {
+    macro_markers_list_item_renderer: Option<Marker>,
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Marker {
+    title: Text,
+    time_description: Text,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -297,6 +405,7 @@ struct Badge {
 #[serde(rename_all = "camelCase", default)]
 struct BadgeInner {
     style: Option<String>,
+    label: Option<String>,
 }
 
 impl Text {
@@ -325,12 +434,9 @@ impl Response {
         let mut next = None;
         for s in sections {
             if let Some(is) = s.item_section_renderer {
-                results.extend(
-                    is.contents
-                        .into_iter()
-                        .filter_map(|i| i.video_renderer)
-                        .filter_map(Video::into_result),
-                );
+                for i in is.contents {
+                    i.collect(&mut results);
+                }
             }
             if let Some(t) = s
                 .continuation_item_renderer
@@ -348,32 +454,141 @@ impl Response {
     }
 }
 
+impl Item {
+    /// The videos and Shorts in this item, in YouTube's order. Channels, playlists and the "People also watched" shelves
+    /// are not results of the search and are left out.
+    fn collect(self, out: &mut Vec<Row>) {
+        if let Some(v) = self.video_renderer.and_then(Video::into_row) {
+            out.push(v);
+        }
+        if let Some(s) = self.shorts_lockup_view_model.and_then(Short::into_row) {
+            out.push(s);
+        }
+        for i in self.grid_shelf_view_model.map(|g| g.contents).unwrap_or_default() {
+            i.collect(out);
+        }
+        for i in self.reel_shelf_renderer.map(|r| r.items).unwrap_or_default() {
+            i.collect(out);
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    crate::link::canonical(&format!("https://www.youtube.com/watch?v={id}")).is_some()
+}
+
+fn boxed(s: Option<String>) -> Option<Box<str>> {
+    s.map(String::into_boxed_str)
+}
+
 impl Video {
-    fn into_result(self) -> Option<SearchResult> {
-        let url = crate::link::canonical(&format!("https://www.youtube.com/watch?v={}", self.video_id))?;
+    fn into_row(self) -> Option<Row> {
+        if !valid_id(&self.video_id) {
+            return None;
+        }
         let owner = if self.owner_text.runs.is_empty() {
             &self.long_byline_text
         } else {
             &self.owner_text
         };
-        let channel_id = owner
+        let browse = owner
             .runs
             .first()
-            .and_then(|r| r.navigation_endpoint.as_ref()?.browse_endpoint.as_ref()?.browse_id.clone());
-        let live = self
+            .and_then(|r| r.navigation_endpoint.as_ref()?.browse_endpoint.as_ref());
+        let channel_id = browse.and_then(|b| b.browse_id.clone());
+        let handle = browse
+            .and_then(|b| b.canonical_base_url.as_deref()?.strip_prefix("/").map(str::to_string))
+            .filter(|h| h.starts_with('@'));
+        let style = |b: &Badge| b.metadata_badge_renderer.as_ref().and_then(|m| m.style.clone()).unwrap_or_default();
+        let live = self.badges.iter().any(|b| style(b) == "BADGE_STYLE_TYPE_LIVE_NOW");
+        let verified = self.owner_badges.iter().any(|b| style(b).starts_with("BADGE_STYLE_TYPE_VERIFIED"));
+        let badges: Vec<String> = self
             .badges
             .iter()
-            .any(|b| b.metadata_badge_renderer.as_ref().and_then(|m| m.style.as_deref()) == Some("BADGE_STYLE_TYPE_LIVE_NOW"));
+            .filter_map(|b| b.metadata_badge_renderer.as_ref()?.label.clone())
+            .filter(|l| !l.is_empty())
+            .collect();
         let views_text = self.view_count_text.string().unwrap_or_default();
-        Some(SearchResult {
-            title: self.title.string().unwrap_or_default(),
-            channel: owner.string(),
-            channel_id,
-            duration_s: self.length_text.string().and_then(|t| seconds(&t)),
-            views: if live { None } else { count(&views_text) },
+        let (views, watching) = if live || views_text.contains("watching") {
+            (None, parse_count(&views_text).map(|c| c.0))
+        } else {
+            (parse_count(&views_text).map(|c| c.0), None)
+        };
+        let chapters: Vec<String> = self
+            .expandable_metadata
+            .map(|e| e.expandable_metadata_renderer.expanded_content.horizontal_card_list_renderer.cards)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| {
+                let m = c.macro_markers_list_item_renderer?;
+                let title = m.title.string()?;
+                Some(match m.time_description.string() {
+                    Some(t) => format!("{t} {title}"),
+                    None => title,
+                })
+            })
+            .collect();
+        let snippet: Vec<String> = self
+            .detailed_metadata_snippets
+            .iter()
+            .filter_map(|s| s.snippet_text.string())
+            .collect();
+        Some(Row {
+            title: self.title.string().unwrap_or_default().into(),
+            channel: boxed(owner.string()),
+            channel_id: boxed(channel_id),
+            handle: boxed(handle),
+            verified: Some(verified),
+            duration_s: self.length_text.string().and_then(|t| seconds(&t)).map(|s| s as u32),
+            views,
+            watching,
             live,
-            id: self.video_id,
-            url,
+            upcoming: self.upcoming_event_data.and_then(|u| u.start_time?.parse().ok()),
+            age: boxed(self.published_time_text.string()),
+            snippet: boxed((!snippet.is_empty()).then(|| snippet.join(" "))),
+            badges: badges.join("\n").into(),
+            chapters: chapters.join("\n").into(),
+            id: self.video_id.into(),
+            ..Default::default()
+        })
+    }
+}
+
+impl Short {
+    fn into_row(self) -> Option<Row> {
+        let id = match self.on_tap.innertube_command.reel_watch_endpoint {
+            Some(r) if !r.video_id.is_empty() => r.video_id,
+            _ => self.entity_id.strip_prefix("shorts-shelf-item-")?.to_string(),
+        };
+        if !valid_id(&id) {
+            return None;
+        }
+        let o = self.overlay_metadata;
+        // "7.5K views · 1d ago" (newer pages), or "7.5K views" alone.
+        let line = o
+            .second_row
+            .metadata_parts
+            .into_iter()
+            .map(|p| p.text.content)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let line = if line.is_empty() { o.secondary_text.content } else { line };
+        let mut parts = line.split(" · ");
+        let views = parts.next().and_then(parse_count);
+        let age = parts.next().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
+        // The accessibility text has the same as words: "<title>, 7.5 thousand views, 1 day ago - play Short".
+        let age = age.or_else(|| {
+            let t = self.accessibility_text.strip_suffix(" - play Short")?;
+            t.rsplit(", ").next().filter(|a| a.ends_with(" ago")).map(str::to_string)
+        });
+        Some(Row {
+            title: o.primary_text.content.trim().into(),
+            views: views.map(|v| v.0),
+            views_rounded: views.is_some_and(|v| v.1),
+            short: true,
+            age: boxed(age),
+            id: id.into(),
+            ..Default::default()
         })
     }
 }
@@ -387,15 +602,6 @@ pub fn seconds(t: &str) -> Option<f64> {
     Some(s as f64)
 }
 
-/// "1,234,567 views" as 1234567; "No views" as 0; None without a number.
-pub fn count(t: &str) -> Option<u64> {
-    if t.starts_with("No ") {
-        return Some(0);
-    }
-    let digits: String = t.split_whitespace().next()?.chars().filter(char::is_ascii_digit).collect();
-    digits.parse().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,23 +609,12 @@ mod tests {
     fn video(id: &str, title: &str, extra: &str) -> String {
         format!(
             r#"{{"videoRenderer": {{"videoId": "{id}", "title": {{"runs": [{{"text": "{title}"}}]}},
-                "ownerText": {{"runs": [{{"text": "A Channel", "navigationEndpoint": {{"browseEndpoint": {{"browseId": "UCaaaaaaaaaaaaaaaaaaaaaa"}}}}}}]}},
+                "ownerText": {{"runs": [{{"text": "A Channel", "navigationEndpoint": {{"browseEndpoint": {{"browseId": "UCaaaaaaaaaaaaaaaaaaaaaa", "canonicalBaseUrl": "/@AChannel"}}}}}}]}},
                 "thumbnail": {{"thumbnails": [{{"url": "x", "width": 1}}]}} {extra}}}}}"#
         )
     }
 
-    #[test]
-    fn first_page_videos_and_next_token() {
-        let items = [
-            video("aaaaaaaaaaa", "One", r#", "lengthText": {"simpleText": "1:02:03"}, "viewCountText": {"simpleText": "1,234 views"}"#),
-            r#"{"shelfRenderer": {"title": {"simpleText": "Shorts"}}}"#.to_string(),
-            video(
-                "bbbbbbbbbbb",
-                "Two",
-                r#", "viewCountText": {"runs": [{"text": "197"}, {"text": " watching"}]}, "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW"}}]"#,
-            ),
-        ]
-        .join(",");
+    fn page(items: &str) -> Page {
         let j = format!(
             r#"{{"responseContext": {{"visitorData": "Cgt2aXNpdG9yaWQxMjM%3D"}}, "estimatedResults": "100",
                "contents": {{"twoColumnSearchResultsRenderer": {{"primaryContents": {{"sectionListRenderer": {{"contents": [
@@ -427,18 +622,93 @@ mod tests {
                  {{"continuationItemRenderer": {{"trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
                    "continuationEndpoint": {{"continuationCommand": {{"token": "EpMDEgZtYWhsZXIa_next-page"}}}}}}}}]}}}}}}}}}}"#
         );
-        let r: Response = serde_json::from_str(&j).unwrap();
-        let p = r.into_page().unwrap();
-        assert_eq!(p.results.len(), 2);
-        assert_eq!(p.results[0].title, "One");
-        assert_eq!(p.results[0].duration_s, Some(3723.0));
-        assert_eq!(p.results[0].views, Some(1234));
-        assert_eq!(p.results[0].channel.as_deref(), Some("A Channel"));
-        assert_eq!(p.results[0].channel_id.as_deref(), Some("UCaaaaaaaaaaaaaaaaaaaaaa"));
-        assert_eq!(p.results[0].url, "https://www.youtube.com/watch?v=aaaaaaaaaaa");
-        assert!(p.results[1].live && p.results[1].views.is_none() && p.results[1].duration_s.is_none());
+        serde_json::from_str::<Response>(&j).unwrap().into_page().unwrap()
+    }
+
+    #[test]
+    fn first_page_videos_and_next_token() {
+        let items = [
+            video("aaaaaaaaaaa", "One", r#", "lengthText": {"simpleText": "1:02:03"}, "viewCountText": {"simpleText": "1,234 views"}"#),
+            r#"{"shelfRenderer": {"title": {"simpleText": "People also watched"}, "content": {"verticalListRenderer": {"items": [{"videoRenderer": {"videoId": "zzzzzzzzzzz"}}]}}}}"#.to_string(),
+            r#"{"channelRenderer": {"channelId": "UCbbbbbbbbbbbbbbbbbbbbbb"}}"#.to_string(),
+            video(
+                "bbbbbbbbbbb",
+                "Two",
+                r#", "viewCountText": {"runs": [{"text": "197"}, {"text": " watching"}]}, "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW", "label": "LIVE"}}]"#,
+            ),
+        ]
+        .join(",");
+        let p = page(&items);
+        assert_eq!(p.results.len(), 2, "shelves of other videos and channels are not results");
+        let one = &p.results[0];
+        assert_eq!(&*one.title, "One");
+        assert_eq!(one.duration_s, Some(3723));
+        assert_eq!(one.views, Some(1234));
+        assert_eq!(one.channel.as_deref(), Some("A Channel"));
+        assert_eq!(one.channel_id.as_deref(), Some("UCaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(one.handle.as_deref(), Some("@AChannel"));
+        assert_eq!(one.url(), "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+        let two = &p.results[1];
+        assert!(two.live && two.views.is_none() && two.duration_s.is_none());
+        assert_eq!(two.watching, Some(197));
+        assert_eq!(&*two.badges, "LIVE");
         assert_eq!(p.next.as_deref(), Some("EpMDEgZtYWhsZXIa_next-page"));
         assert_eq!(p.visitor.as_deref(), Some("Cgt2aXNpdG9yaWQxMjM%3D"));
+    }
+
+    #[test]
+    fn the_free_fields_of_a_search_row() {
+        let extra = r#", "publishedTimeText": {"simpleText": "11 hours ago"},
+            "viewCountText": {"simpleText": "2,027 views"},
+            "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_SIMPLE", "label": "New"}}, {"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_SIMPLE", "label": "4K"}}],
+            "ownerBadges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_VERIFIED", "tooltip": "Verified"}}],
+            "detailedMetadataSnippets": [{"snippetText": {"runs": [{"text": "A walk through "}, {"text": "the city"}, {"text": " at night ..."}]}}],
+            "expandableMetadata": {"expandableMetadataRenderer": {"expandedContent": {"horizontalCardListRenderer": {"cards": [
+                {"macroMarkersListItemRenderer": {"title": {"runs": [{"text": "Intro"}]}, "timeDescription": {"runs": [{"text": "0:00"}]}}},
+                {"macroMarkersListItemRenderer": {"title": {"runs": [{"text": "Station"}]}, "timeDescription": {"runs": [{"text": "4:10"}]}}}]}}}}"#;
+        let up = r#", "upcomingEventData": {"startTime": "1798400000"}"#;
+        let p = page(&[video("aaaaaaaaaaa", "Walk", extra), video("bbbbbbbbbbb", "Soon", up)].join(","));
+        let r = &p.results[0];
+        assert_eq!(r.age.as_deref(), Some("11 hours ago"));
+        assert_eq!(r.views, Some(2027));
+        assert_eq!(&*r.badges, "New\n4K");
+        assert_eq!(r.verified, Some(true));
+        assert_eq!(r.snippet.as_deref(), Some("A walk through the city at night ..."));
+        assert_eq!(&*r.chapters, "0:00 Intro\n4:10 Station");
+        assert_eq!(p.results[1].verified, Some(false));
+        assert_eq!(p.results[1].upcoming, Some(1798400000));
+    }
+
+    #[test]
+    fn shorts_in_a_shelf_keep_their_place() {
+        let short = |id: &str, title: &str, line: &str| {
+            format!(
+                r#"{{"shortsLockupViewModel": {{"entityId": "shorts-shelf-item-{id}", "accessibilityText": "{title}, 7.5 thousand views, 1 day ago - play Short",
+                    "onTap": {{"innertubeCommand": {{"reelWatchEndpoint": {{"videoId": "{id}"}}}}}},
+                    "overlayMetadata": {{"primaryText": {{"content": "{title}"}}, "secondRow": {{"metadataParts": [{{"text": {{"content": "{line}"}}}}]}}}}}}}}"#
+            )
+        };
+        let shelf = format!(
+            r#"{{"gridShelfViewModel": {{"header": {{"sectionHeaderViewModel": {{"headline": {{"content": "Shorts"}}}}}}, "contents": [{}, {}]}}}}"#,
+            short("sssssssss01", "Short one", "7.5K views · 1d ago"),
+            short("sssssssss02", "Short two", "21 views")
+        );
+        let items = [video("aaaaaaaaaaa", "Before", ""), shelf, video("bbbbbbbbbbb", "After", "")].join(",");
+        let p = page(&items);
+        let ids: Vec<&str> = p.results.iter().map(|r| &*r.id).collect();
+        assert_eq!(ids, ["aaaaaaaaaaa", "sssssssss01", "sssssssss02", "bbbbbbbbbbb"]);
+        let s = &p.results[1];
+        assert!(s.short && s.views_rounded);
+        assert_eq!(s.views, Some(7500));
+        assert_eq!(s.age.as_deref(), Some("1d ago"));
+        assert_eq!(&*s.title, "Short one");
+        let s2 = &p.results[2];
+        assert_eq!((s2.views, s2.views_rounded), (Some(21), false));
+        assert_eq!(
+            s2.age.as_deref(),
+            Some("1 day ago"),
+            "from the accessibility text when the line has no age"
+        );
     }
 
     #[test]
@@ -452,7 +722,7 @@ mod tests {
             video("ddddddddddd", "Appended", "")
         );
         let p = serde_json::from_str::<Response>(&j).unwrap().into_page().unwrap();
-        assert_eq!(p.results.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Appended"]);
+        assert_eq!(p.results.iter().map(|r| &*r.title).collect::<Vec<_>>(), ["Appended"]);
         assert!(p.next.is_none());
     }
 
@@ -468,9 +738,11 @@ mod tests {
 
     #[test]
     fn bodies_tokens_and_numbers() {
-        let b: serde_json::Value = serde_json::from_str(&request_body(&Want::Query("a \"b\""))).unwrap();
+        let b: serde_json::Value = serde_json::from_str(&request_body(&Want::Query("a \"b\"", None))).unwrap();
         assert_eq!(b["query"], "a \"b\"");
-        assert_eq!(b["params"], VIDEOS_ONLY);
+        assert!(b.get("params").is_none(), "no filter: Shorts are results too");
+        let b: serde_json::Value = serde_json::from_str(&request_body(&Want::Query("a", Some("EgIQAQ%3D%3D")))).unwrap();
+        assert_eq!(b["params"], "EgIQAQ%3D%3D");
         let b: serde_json::Value = serde_json::from_str(&request_body(&Want::After("EpMDEgZtYWhsZXIa_next"))).unwrap();
         assert_eq!(b["continuation"], "EpMDEgZtYWhsZXIa_next");
         assert!(b.get("query").is_none());
@@ -478,8 +750,5 @@ mod tests {
         assert!(!valid_token("short") && !valid_token("EpMDEgZtYWhsZXIa next") && !valid_token("EpMDEgZtYWhsZXIa\"\\n"));
         assert_eq!(seconds("4:05"), Some(245.0));
         assert_eq!(seconds("LIVE"), None);
-        assert_eq!(count("6,147,364 views"), Some(6147364));
-        assert_eq!(count("No views"), Some(0));
-        assert_eq!(count(""), None);
     }
 }

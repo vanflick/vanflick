@@ -115,9 +115,64 @@ fn options_method() -> Value {
              "result": {"description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."}})
 }
 
+/// The window's table: how it is set up (`table`).
+fn table_state_schema() -> Value {
+    json!({"type": "object", "properties": {
+        "list": {"type": ["object", "null"], "description": "What the table lists: {list: search, query}, {list: feed}, {list: history} or {list: watch_later}; null before the first list."},
+        "columns": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "title": {"type": "string"}, "width": {"type": "integer"}}}},
+        "sort": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}}},
+        "filter": {"type": "string"},
+        "on_demand": {"type": "array", "items": {"enum": ["social", "streams"]}, "description": "Sources fetched only while used that a shown column, the filter or the sort uses now."},
+        "summary": summary_schema(),
+        "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description."}}})
+}
+
+fn summary_schema() -> Value {
+    json!({"type": "object", "description": "Counts among the loaded rows: loaded, shown, matching, not_matching and unknown (the filter's three answers; a row whose value is not known yet is never a match), out_of_order (rows a Re-sort would move, add or take away: rows never move by themselves), full (500 rows), and text, the line under the table (\"12 match among 160 loaded results · 30 not known yet · 3 rows out of order · Re-sort\").",
+        "properties": {"loaded": {"type": "integer"}, "shown": {"type": "integer"}, "matching": {"type": "integer"}, "not_matching": {"type": "integer"},
+            "unknown": {"type": "integer"}, "out_of_order": {"type": "integer"}, "full": {"type": "boolean"}, "text": {"type": "string"}}})
+}
+
+fn table_method() -> Value {
+    json!({"name": "table", "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. With no params it changes nothing.",
+        "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns <field,field:width,...>] [--resort] [--visible <first>-<last>]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "sort": {"type": "array", "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}, "required": ["field"]}]}},
+            "filter": {"type": "string", "description": "The filter line (filter.rs): space AND, | OR (binds before AND), ! NOT, \"phrases\", field:value, field>v, field:a..b, units by field (length:>20m, views>1m, published:7days), field:unknown, is:short, has:captions. A parse error says where, and changes nothing."},
+            "columns": {"type": "array", "description": "The shown columns in order: field names or {field, width}.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "width": {"type": "integer"}}, "required": ["field"]}]}},
+            "resort": {"type": "boolean", "description": "Work the shown order out again from the filter and the sort (the Re-sort button)."},
+            "visible": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2, "description": "The first and last shown positions the window shows now: their details are fetched first."}}},
+        "result": table_state_schema()})
+}
+
+fn rows_method() -> Value {
+    json!({"name": "rows", "summary": "The window's table rows in the shown order (filtered and sorted), as values or as the text each cell shows.",
+        "cli": "rows [--offset <n>] [--limit <n>] [--fields <field,...>] [--cells]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "offset": {"type": "integer", "minimum": 0, "default": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+            "fields": {"type": "array", "items": {"type": "string"}, "description": "Fields to give; default the shown columns, with id and url."},
+            "cells": {"type": "boolean", "default": false, "description": "Each row as the texts its cells show (dates as 2026-12-08 14:13 in this Mac's time zone), in the order of fields, instead of JSON values."}}},
+        "result": {"type": "object", "properties": {
+            "rows": {"type": "array", "items": crate::rows::row_schema(None)},
+            "offset": {"type": "integer"}, "fields": {"type": "array", "items": {"type": "string"}},
+            "summary": summary_schema()}}})
+}
+
+fn copy_method() -> Value {
+    json!({"name": "copy", "summary": "Rows of the window's table as tab-separated text with a header line, the shown columns in their order, as a spreadsheet such as Excel pastes them.",
+        "cli": "copy (--ids <id,...> | --all)",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "The selected rows' video ids (whole-row selection); they come out in the shown order."},
+            "all": {"type": "boolean", "description": "Every shown row."}}},
+        "result": {"type": "object", "properties": {"text": {"type": "string"}, "rows": {"type": "integer"}}}})
+}
+
 /// Every method: name, summary, params (JSON Schema), result (JSON Schema), and the CLI form.
 pub fn schema() -> Value {
     let status = status_schema();
+    // The row schema is written once (rows::FIELDS); lists give the fields a list knows.
+    let list_row = crate::rows::row_schema(Some(&crate::rows::list_fields()));
     json!({
         "protocol": "jsonrpc-2.0 over a Unix socket, newline-delimited",
         "protocol_version": PROTOCOL_VERSION,
@@ -137,15 +192,11 @@ pub fn schema() -> Value {
                 "query": {"type": "string", "minLength": 1, "description": "A new search: its first page. Give exactly one of query, cursor and more."},
                 "cursor": {"type": "string", "description": "Continue where an earlier answer stopped: its next, as it was (opaque)."},
                 "more": {"type": "boolean", "description": "The next page of the search listed in the app's window, appended to that list."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Return this many videos, fetching pages until there are (next then continues inside the last page). Without it: one page."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Return this many videos, fetching pages until there are (next then continues inside the last page; at most 10 pages per answer). Without it: one page. With more, it is what the table view's \"Load 20 more\" and \"Load up to 100 more\" buttons send."},
                 "show": {"type": "boolean", "default": false, "description": "Also list the results in the app's window and bring it forward."}}},
              "result": {"type": "object", "required": ["results", "next"], "properties": {
                 "query": {"type": ["string", "null"], "description": "Null when a cursor continued a search the app did not list."},
-                "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
-                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
-                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
-                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
-                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}},
+                "results": {"type": "array", "items": list_row.clone()},
                 "next": {"type": ["string", "null"], "description": "The cursor for the following page; null at the end of the results, or when the window's list is full."},
                 "page": {"type": ["integer", "null"], "description": "Which page of the window's search this is (1 for a new one); null for a cursor outside it."},
                 "listed": {"type": "integer", "description": "Videos in the window's list now, at most 500; a page appended to it leaves out videos already there."},
@@ -171,21 +222,13 @@ pub fn schema() -> Value {
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
                 "show": {"type": "boolean", "default": false}}},
-             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "history"}, "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
-                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
-                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
-                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
-                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}}, "extractor_ms": {"type": "integer"}}}},
+             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "history"}, "results": {"type": "array", "items": list_row.clone()}, "extractor_ms": {"type": "integer"}}}},
             {"name": "watch_later", "summary": "The signed-in account's Watch Later list (sign-in must be on; see signin). Runs yt-dlp, so it is refused while a video plays, with the reason (also shown in the window with show).",
              "cli": "watch-later [--limit <n>] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
                 "show": {"type": "boolean", "default": false}}},
-             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "watch_later"}, "results": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url"], "properties": {
-                    "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": ["string", "null"]},
-                    "channel_id": {"type": ["string", "null"]}, "duration_s": {"type": ["number", "null"]},
-                    "views": {"type": ["integer", "null"]}, "live": {"type": "boolean"},
-                    "url": {"type": "string", "description": "A plain watch link, ready for play."}}}}, "extractor_ms": {"type": "integer"}}}},
+             "result": {"type": "object", "required": ["list", "results"], "properties": {"list": {"const": "watch_later"}, "results": {"type": "array", "items": list_row.clone()}, "extractor_ms": {"type": "integer"}}}},
             {"name": "pause", "summary": "Pause.", "cli": "pause", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "resume", "summary": "Resume (from the start after the end).", "cli": "resume", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "toggle", "summary": "Pause when playing, otherwise resume.", "cli": "toggle", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
@@ -200,6 +243,9 @@ pub fn schema() -> Value {
                 "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"}}},
              "result": status.clone()},
             options_method(),
+            table_method(),
+            rows_method(),
+            copy_method(),
             {"name": "stop", "summary": "Stop: the player process exits and its window closes, which gives back everything the video held.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
             {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},

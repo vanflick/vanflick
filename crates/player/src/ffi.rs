@@ -11,7 +11,6 @@ pub const EV_QUIT: c_int = 4;
 pub const EV_LAUNCHED: c_int = 5;
 pub const EV_REOPEN: c_int = 6;
 pub const EV_SEARCH: c_int = 7;
-pub const EV_PICK: c_int = 8;
 pub const EV_FEED: c_int = 9;
 pub const EV_HISTORY: c_int = 10;
 pub const EV_WATCH_LATER: c_int = 11;
@@ -29,8 +28,8 @@ unsafe extern "C" {
     fn vf_window_hide();
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
-    fn vf_library_set(query: *const c_char, lines: *const *const c_char, n: c_int);
-    fn vf_library_append(lines: *const *const c_char, n: c_int);
+    fn vf_library_set(query: *const c_char, lines: *const *const c_char, ids: *const *const c_char, n: c_int);
+    fn vf_library_append(lines: *const *const c_char, ids: *const *const c_char, n: c_int);
     fn vf_library_footer(text: *const c_char, more: c_int);
     fn vf_yield_activation(pid: c_int);
     fn vf_app_run();
@@ -106,24 +105,29 @@ pub fn library_query() -> Option<String> {
     unsafe { vf_free(p) };
     Some(s)
 }
-/// Show these lines as the list; `query`, when given, goes into the search field.
-pub fn library_set(query: Option<&str>, lines: &[String]) {
+/// Show these rows as the list: (line, video id) each; `query`, when given, goes into the search field. A double-click
+/// or Return on a row sends "pick:<video id>" to the command handler.
+pub fn library_set(query: Option<&str>, rows: &[(String, String)]) {
     let q = query.map(cstr);
-    let owned: Vec<CString> = lines.iter().map(|l| cstr(l)).collect();
-    let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+    let (lines, ids) = c_rows(rows);
+    let (lp, ip): (Vec<_>, Vec<_>) = (lines.iter().map(|c| c.as_ptr()).collect(), ids.iter().map(|c| c.as_ptr()).collect());
     unsafe {
         vf_library_set(
             q.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            ptrs.as_ptr(),
-            ptrs.len() as c_int,
+            lp.as_ptr(),
+            ip.as_ptr(),
+            lp.len() as c_int,
         )
     }
 }
-/// Add these lines at the end of the list (the next page of a search), keeping where it is scrolled.
-pub fn library_append(lines: &[String]) {
-    let owned: Vec<CString> = lines.iter().map(|l| cstr(l)).collect();
-    let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
-    unsafe { vf_library_append(ptrs.as_ptr(), ptrs.len() as c_int) }
+/// Add these rows at the end of the list (the next page of a search), keeping where it is scrolled.
+pub fn library_append(rows: &[(String, String)]) {
+    let (lines, ids) = c_rows(rows);
+    let (lp, ip): (Vec<_>, Vec<_>) = (lines.iter().map(|c| c.as_ptr()).collect(), ids.iter().map(|c| c.as_ptr()).collect());
+    unsafe { vf_library_append(lp.as_ptr(), ip.as_ptr(), lp.len() as c_int) }
+}
+fn c_rows(rows: &[(String, String)]) -> (Vec<CString>, Vec<CString>) {
+    rows.iter().map(|(l, i)| (cstr(l), cstr(i))).unzip()
 }
 /// The dim row under the list (`None`: no row), and whether scrolling near the end asks for another page (EV_MORE).
 pub fn library_footer(text: Option<&str>, more: bool) {

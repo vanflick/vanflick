@@ -547,8 +547,8 @@
             "type": "string"
           },
           "limit": {
-            "description": "Return this many videos, fetching pages until there are (next then continues inside the last page). Without it: one page.",
-            "maximum": 50,
+            "description": "Return this many videos, fetching pages until there are (next then continues inside the last page; at most 10 pages per answer). Without it: one page. With more, it is what the table view's \"Load 20 more\" and \"Load up to 100 more\" buttons send.",
+            "maximum": 100,
             "minimum": 1,
             "type": "integer"
           },
@@ -614,48 +614,91 @@
           },
           "results": {
             "items": {
+              "description": "One video (rows.rs). A field whose value is not known yet is left out.",
               "properties": {
+                "age": {
+                  "description": "How old the list said the video is (\"3 days ago\"), as YouTube wrote it. [search]",
+                  "type": "string"
+                },
+                "badges": {
+                  "description": "The badges the list showed (New, 4K, CC, LIVE, ...). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "channel": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's name. [search]",
+                  "type": "string"
                 },
                 "channel_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's id. [search]",
+                  "type": "string"
+                },
+                "chapters": {
+                  "description": "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "duration_s": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
+                  "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                  "type": "number"
+                },
+                "handle": {
+                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "type": "string"
                 },
                 "id": {
+                  "description": "The video's id. [search]",
                   "type": "string"
                 },
                 "live": {
+                  "description": "Live now. [search]",
                   "type": "boolean"
                 },
+                "rank": {
+                  "description": "Place in YouTube's order for this list (1 is first). [search]",
+                  "type": "number"
+                },
+                "short": {
+                  "description": "A Short (listed in a Shorts shelf, or marked as one in its details). [search]",
+                  "type": "boolean"
+                },
+                "snippet": {
+                  "description": "The lines of the description the list showed. [search]",
+                  "type": "string"
+                },
                 "title": {
+                  "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
                   "type": "string"
                 },
                 "url": {
-                  "description": "A plain watch link, ready for play.",
+                  "description": "A plain watch link, ready for play. [search]",
                   "type": "string"
                 },
+                "verified": {
+                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "type": "boolean"
+                },
                 "views": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
+                  "description": "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact). [search]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views_exact": {
+                  "description": "Whether views is the exact count (false: rounded, as a Short's search row gives it). [search]",
+                  "type": "boolean"
+                },
+                "watching": {
+                  "description": "People watching now, for a stream that is live. [search]",
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "required": [
                 "id",
-                "title",
                 "url"
               ],
               "type": "object"
@@ -807,48 +850,91 @@
           },
           "results": {
             "items": {
+              "description": "One video (rows.rs). A field whose value is not known yet is left out.",
               "properties": {
+                "age": {
+                  "description": "How old the list said the video is (\"3 days ago\"), as YouTube wrote it. [search]",
+                  "type": "string"
+                },
+                "badges": {
+                  "description": "The badges the list showed (New, 4K, CC, LIVE, ...). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "channel": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's name. [search]",
+                  "type": "string"
                 },
                 "channel_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's id. [search]",
+                  "type": "string"
+                },
+                "chapters": {
+                  "description": "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "duration_s": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
+                  "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                  "type": "number"
+                },
+                "handle": {
+                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "type": "string"
                 },
                 "id": {
+                  "description": "The video's id. [search]",
                   "type": "string"
                 },
                 "live": {
+                  "description": "Live now. [search]",
                   "type": "boolean"
                 },
+                "rank": {
+                  "description": "Place in YouTube's order for this list (1 is first). [search]",
+                  "type": "number"
+                },
+                "short": {
+                  "description": "A Short (listed in a Shorts shelf, or marked as one in its details). [search]",
+                  "type": "boolean"
+                },
+                "snippet": {
+                  "description": "The lines of the description the list showed. [search]",
+                  "type": "string"
+                },
                 "title": {
+                  "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
                   "type": "string"
                 },
                 "url": {
-                  "description": "A plain watch link, ready for play.",
+                  "description": "A plain watch link, ready for play. [search]",
                   "type": "string"
                 },
+                "verified": {
+                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "type": "boolean"
+                },
                 "views": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
+                  "description": "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact). [search]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views_exact": {
+                  "description": "Whether views is the exact count (false: rounded, as a Short's search row gives it). [search]",
+                  "type": "boolean"
+                },
+                "watching": {
+                  "description": "People watching now, for a stream that is live. [search]",
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "required": [
                 "id",
-                "title",
                 "url"
               ],
               "type": "object"
@@ -893,48 +979,91 @@
           },
           "results": {
             "items": {
+              "description": "One video (rows.rs). A field whose value is not known yet is left out.",
               "properties": {
+                "age": {
+                  "description": "How old the list said the video is (\"3 days ago\"), as YouTube wrote it. [search]",
+                  "type": "string"
+                },
+                "badges": {
+                  "description": "The badges the list showed (New, 4K, CC, LIVE, ...). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "channel": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's name. [search]",
+                  "type": "string"
                 },
                 "channel_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "description": "The channel's id. [search]",
+                  "type": "string"
+                },
+                "chapters": {
+                  "description": "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "duration_s": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
+                  "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                  "type": "number"
+                },
+                "handle": {
+                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "type": "string"
                 },
                 "id": {
+                  "description": "The video's id. [search]",
                   "type": "string"
                 },
                 "live": {
+                  "description": "Live now. [search]",
                   "type": "boolean"
                 },
+                "rank": {
+                  "description": "Place in YouTube's order for this list (1 is first). [search]",
+                  "type": "number"
+                },
+                "short": {
+                  "description": "A Short (listed in a Shorts shelf, or marked as one in its details). [search]",
+                  "type": "boolean"
+                },
+                "snippet": {
+                  "description": "The lines of the description the list showed. [search]",
+                  "type": "string"
+                },
                 "title": {
+                  "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
                   "type": "string"
                 },
                 "url": {
-                  "description": "A plain watch link, ready for play.",
+                  "description": "A plain watch link, ready for play. [search]",
                   "type": "string"
                 },
+                "verified": {
+                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "type": "boolean"
+                },
                 "views": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
+                  "description": "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact). [search]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views_exact": {
+                  "description": "Whether views is the exact count (false: rounded, as a Short's search row gives it). [search]",
+                  "type": "boolean"
+                },
+                "watching": {
+                  "description": "People watching now, for a stream that is live. [search]",
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "required": [
                 "id",
-                "title",
                 "url"
               ],
               "type": "object"
@@ -3259,6 +3388,463 @@
         "description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."
       },
       "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
+    },
+    {
+      "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns <field,field:width,...>] [--resort] [--visible <first>-<last>]",
+      "name": "table",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "description": "The shown columns in order: field names or {field, width}.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "width": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "filter": {
+            "description": "The filter line (filter.rs): space AND, | OR (binds before AND), ! NOT, \"phrases\", field:value, field>v, field:a..b, units by field (length:>20m, views>1m, published:7days), field:unknown, is:short, has:captions. A parse error says where, and changes nothing.",
+            "type": "string"
+          },
+          "resort": {
+            "description": "Work the shown order out again from the filter and the sort (the Re-sort button).",
+            "type": "boolean"
+          },
+          "sort": {
+            "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "descending": {
+                      "type": "boolean"
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "visible": {
+            "description": "The first and last shown positions the window shows now: their details are fetched first.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "columns": {
+            "items": {
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "width": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "fields": {
+            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list), source (search, details, social, streams, computed), on_demand, shown (in a new table), description.",
+            "type": "array"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "list": {
+            "description": "What the table lists: {list: search, query}, {list: feed}, {list: history} or {list: watch_later}; null before the first list.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "on_demand": {
+            "description": "Sources fetched only while used that a shown column, the filter or the sort uses now.",
+            "items": {
+              "enum": [
+                "social",
+                "streams"
+              ]
+            },
+            "type": "array"
+          },
+          "sort": {
+            "items": {
+              "properties": {
+                "descending": {
+                  "type": "boolean"
+                },
+                "field": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "description": "Counts among the loaded rows: loaded, shown, matching, not_matching and unknown (the filter's three answers; a row whose value is not known yet is never a match), out_of_order (rows a Re-sort would move, add or take away: rows never move by themselves), full (500 rows), and text, the line under the table (\"12 match among 160 loaded results · 30 not known yet · 3 rows out of order · Re-sort\").",
+            "properties": {
+              "full": {
+                "type": "boolean"
+              },
+              "loaded": {
+                "type": "integer"
+              },
+              "matching": {
+                "type": "integer"
+              },
+              "not_matching": {
+                "type": "integer"
+              },
+              "out_of_order": {
+                "type": "integer"
+              },
+              "shown": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unknown": {
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. With no params it changes nothing."
+    },
+    {
+      "cli": "rows [--offset <n>] [--limit <n>] [--fields <field,...>] [--cells]",
+      "name": "rows",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": false,
+            "description": "Each row as the texts its cells show (dates as 2026-12-08 14:13 in this Mac's time zone), in the order of fields, instead of JSON values.",
+            "type": "boolean"
+          },
+          "fields": {
+            "description": "Fields to give; default the shown columns, with id and url.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "description": "One video (rows.rs). A field whose value is not known yet is left out.",
+              "properties": {
+                "age": {
+                  "description": "How old the list said the video is (\"3 days ago\"), as YouTube wrote it. [search]",
+                  "type": "string"
+                },
+                "badges": {
+                  "description": "The badges the list showed (New, 4K, CC, LIVE, ...). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "captions": {
+                  "description": "Caption languages (\"en\", \"ja (auto)\" for automatic ones); fetched only while used. [streams]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "category": {
+                  "description": "YouTube's category (\"Travel & Events\"). [details]",
+                  "type": "string"
+                },
+                "channel": {
+                  "description": "The channel's name. [search]",
+                  "type": "string"
+                },
+                "channel_id": {
+                  "description": "The channel's id. [search]",
+                  "type": "string"
+                },
+                "chapters": {
+                  "description": "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5). [search]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "checked": {
+                  "description": "When the details were fetched (views and likes are fetched again after a day). [details]",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "codecs": {
+                  "description": "Codecs of the video and audio streams (av1, vp9, h264, opus, aac); fetched only while used. [streams]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "comments": {
+                  "description": "Comment count, as YouTube rounds it (\"112K\"); fetched only while used. [social]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": {
+                  "description": "The full description. [details]",
+                  "type": "string"
+                },
+                "duration_s": {
+                  "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                  "type": "number"
+                },
+                "fps": {
+                  "description": "Highest frame rate; fetched only while used. [streams]",
+                  "type": "number"
+                },
+                "handle": {
+                  "description": "The channel's @handle, when the list gave it. [search]",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "The video's id. [search]",
+                  "type": "string"
+                },
+                "likes": {
+                  "description": "Like count (unknown when the channel hides it). [details]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "likes_per_100_views": {
+                  "description": "Likes for every 100 views. [computed]",
+                  "type": "number"
+                },
+                "live": {
+                  "description": "Live now. [search]",
+                  "type": "boolean"
+                },
+                "live_end": {
+                  "description": "When a stream ended. [details]",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "live_start": {
+                  "description": "When a stream went live, or is scheduled to (also from the list for an upcoming stream). [details]",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "published": {
+                  "description": "Publish date and time, to the second. For a stream, when it went (or goes) live: YouTube's publish date falls before the start or after the end of a stream. [details]",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "rank": {
+                  "description": "Place in YouTube's order for this list (1 is first). [search]",
+                  "type": "number"
+                },
+                "resolution": {
+                  "description": "Height of the highest video stream (2160 for 4K); fetched only while used. The filter takes 1080, 1080p, 4k. [streams]",
+                  "type": "number"
+                },
+                "short": {
+                  "description": "A Short (listed in a Shorts shelf, or marked as one in its details). [search]",
+                  "type": "boolean"
+                },
+                "snippet": {
+                  "description": "The lines of the description the list showed. [search]",
+                  "type": "string"
+                },
+                "subscribers": {
+                  "description": "The channel's subscribers, as YouTube rounds them (\"1.66M\"); fetched only while used, kept per channel. [social]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "tags": {
+                  "description": "The uploader's tags (keywords). [details]",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "title": {
+                  "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
+                  "type": "string"
+                },
+                "title_search": {
+                  "description": "The title as the list showed it, when YouTube translated it (it differs from the original); empty when it does not; unknown until the details are fetched. [details]",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A plain watch link, ready for play. [search]",
+                  "type": "string"
+                },
+                "verified": {
+                  "description": "The channel has YouTube's verified (or official artist) badge. [search]",
+                  "type": "boolean"
+                },
+                "views": {
+                  "description": "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact). [search]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views_exact": {
+                  "description": "Whether views is the exact count (false: rounded, as a Short's search row gives it). [search]",
+                  "type": "boolean"
+                },
+                "views_per_day": {
+                  "description": "Views divided by days since publishing (at least one day). [computed]",
+                  "type": "number"
+                },
+                "watching": {
+                  "description": "People watching now, for a stream that is live. [search]",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "url"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "description": "Counts among the loaded rows: loaded, shown, matching, not_matching and unknown (the filter's three answers; a row whose value is not known yet is never a match), out_of_order (rows a Re-sort would move, add or take away: rows never move by themselves), full (500 rows), and text, the line under the table (\"12 match among 160 loaded results · 30 not known yet · 3 rows out of order · Re-sort\").",
+            "properties": {
+              "full": {
+                "type": "boolean"
+              },
+              "loaded": {
+                "type": "integer"
+              },
+              "matching": {
+                "type": "integer"
+              },
+              "not_matching": {
+                "type": "integer"
+              },
+              "out_of_order": {
+                "type": "integer"
+              },
+              "shown": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              },
+              "unknown": {
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "summary": "The window's table rows in the shown order (filtered and sorted), as values or as the text each cell shows."
+    },
+    {
+      "cli": "copy (--ids <id,...> | --all)",
+      "name": "copy",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Every shown row.",
+            "type": "boolean"
+          },
+          "ids": {
+            "description": "The selected rows' video ids (whole-row selection); they come out in the shown order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "rows": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "summary": "Rows of the window's table as tab-separated text with a header line, the shown columns in their order, as a spreadsheet such as Excel pastes them."
     },
     {
       "cli": "stop",
