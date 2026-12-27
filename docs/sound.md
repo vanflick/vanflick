@@ -25,6 +25,21 @@ Status has `audio` while a video is loaded, and the player writes one line to `p
 
 A refused or missing audio stream shows as `no audio stream` or `no audio buffers reach the sink`; a stream of zeros as `no signal in the audio`.
 
+## Which sound track
+
+A video can come with dubs in many languages beside its original sound, and each is a separate audio stream. Until 2026-12-27 the player took the Opus stream with the highest bit rate and did not look at the language, so a dub that happened to be a few kbit/s larger than the original was played.
+
+One rule (`pick` in `extractor.rs`) now chooses the sound at the first start and at every later choice (quality, codec, frame rate, audio only, a replay). A restart after an error, a new output device or a seek after the end uses the streams already chosen, so it cannot change the track. In order:
+
+1. **The original track**, by yt-dlp's `language_preference` (10 the original, 5 the video's default, -1 any other, -10 a described track). The original in AAC goes before a dub in Opus.
+2. **Opus**, then other codecs.
+3. **The normal track** before its volume-compressed copy (DRC, `251-drc`).
+4. **The highest bit rate.**
+
+On a video that marks no track, the first step changes nothing. A single stream with picture and sound together (format 18) can be a dub as well: among those the original goes first too, and one with the original sound is taken when the separate streams hold only dubs, even at a lower resolution.
+
+The format selector given to yt-dlp only makes it accept the video; the same rule then decides from the full list. `status.stream` says what plays: `audio_language` (`en-US`) and `audio_original` (true, false for a dub, null when the video marks no original).
+
 ## Following the system's default output
 
 VanFlick plays on the output macOS has selected (Sound settings, or the menu bar's sound menu), never on a device of its own choosing, and follows it when it changes: headphones plugged in or out, AirPods connecting, a USB device. Before 2026-12-08 the audio sink kept the device it opened at the start of a video, so a change during playback left the sound on the old device.

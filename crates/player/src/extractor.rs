@@ -77,7 +77,17 @@ pub struct Format {
     pub fps: Option<f64>,
     /// Total bit rate in kb/s, when known.
     pub tbr: Option<f64>,
+    /// Language of the sound, when the extractor knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// yt-dlp's mark for the sound track: 10 the original, 5 the video's default, -1 any other (a dub, or a video with
+    /// one track), -10 a described one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_preference: Option<i64>,
 }
+
+/// The `language_preference` of the original track.
+const ORIGINAL: i64 = 10;
 
 impl Format {
     fn has_video(&self) -> bool {
@@ -85,6 +95,14 @@ impl Format {
     }
     fn has_audio(&self) -> bool {
         !self.acodec.is_empty() && self.acodec != "none"
+    }
+    /// How much this sound track is wanted; no mark counts as -1, as in yt-dlp's own order.
+    fn track(&self) -> i64 {
+        self.language_preference.unwrap_or(-1)
+    }
+    /// The volume-compressed copy of a track ("251-drc", "251-drc-1").
+    fn is_drc(&self) -> bool {
+        self.id.split('-').any(|p| p == "drc")
     }
 }
 
@@ -106,55 +124,47 @@ fn is_codec(vcodec: &str, codec: &str) -> bool {
     }
 }
 
-/// Pick streams from `formats` the way `format_selector` asks yt-dlp to: each codec in order as the best video within
-/// the caps plus Opus audio, then any video plus the best audio, then a single stream with both. Best is the highest
-/// resolution, then frame rate, then bit rate. Audio only: the best audio stream, Opus first. Returns (video or the
-/// single stream, separate audio).
+/// Pick streams from `formats`: the one rule for the first start and every later change (`format_selector` only makes
+/// yt-dlp accept the video). The sound is the original track first, then Opus, then the normal track before its
+/// volume-compressed copy (DRC), then the highest bit rate; a dub is never taken for its codec or bit rate. It goes with
+/// each video codec in order, as the best video within the caps, then with any video; best is the highest resolution,
+/// then frame rate, then bit rate. A single stream with both is taken when there is no such pair, or when the separate
+/// sound is only a dub and the single stream is not. Returns (video or the single stream, separate audio); for audio
+/// only, the sound alone.
 pub fn pick(formats: &[Format], w: &Want) -> Option<(Format, Option<Format>)> {
-    let key = |f: &Format| {
-        (
-            f.height.unwrap_or(0),
-            (f.fps.unwrap_or(0.0) * 1000.0) as u64,
-            (f.tbr.unwrap_or(0.0) * 1000.0) as u64,
-        )
-    };
-    let audio_key = |f: &Format| (f.acodec.starts_with("opus"), (f.tbr.unwrap_or(0.0) * 1000.0) as u64);
-    let audios = formats.iter().filter(|f| f.has_audio() && !f.has_video());
-    let opus = audios.clone().filter(|f| f.acodec.starts_with("opus")).max_by_key(|f| audio_key(f));
-    let best_audio = audios.max_by_key(|f| audio_key(f));
-    if w.audio_only {
-        return best_audio
-            .or_else(|| formats.iter().filter(|f| f.has_audio()).max_by_key(|f| audio_key(f)))
-            .map(|a| (a.clone(), None));
-    }
-    let fits = |f: &&Format| {
-        f.has_video() && f.height.is_some_and(|h| h <= w.max_height) && w.max_fps.is_none_or(|cap| f.fps.unwrap_or(0.0) <= cap as f64 + 0.5)
-    };
-    if let Some(a) = opus {
-        for c in w.codecs {
-            // Video-only streams: a single stream with its own sound would bring a second audio track.
-            if let Some(v) = formats
-                .iter()
-                .filter(fits)
-                .filter(|f| !f.has_audio() && is_codec(&f.vcodec, c))
-                .max_by_key(|f| key(f))
-            {
-                return Some((v.clone(), Some(a.clone())));
-            }
-        }
-    }
-    if let (Some(v), Some(a)) = (
-        formats.iter().filter(fits).filter(|f| !f.has_audio()).max_by_key(|f| key(f)),
-        best_audio,
-    ) {
-        return Some((v.clone(), Some(a.clone())));
-    }
-    formats
+    let bits = |f: &Format| (f.tbr.unwrap_or(0.0) * 1000.0) as u64;
+    let key = |f: &Format| (f.height.unwrap_or(0), (f.fps.unwrap_or(0.0) * 1000.0) as u64, bits(f));
+    let audio_key = |f: &Format| (f.track(), f.acodec.starts_with("opus"), !f.is_drc(), bits(f));
+    // Separate sound in a known language, while the single stream carries a more wanted track.
+    let dub = |a: &Format, single: &Format| a.language.is_some() && a.track() < single.track();
+    let audio = formats
         .iter()
-        .filter(fits)
-        .filter(|f| f.has_audio())
-        .max_by_key(|f| key(f))
-        .map(|v| (v.clone(), None))
+        .filter(|f| f.has_audio() && !f.has_video())
+        .max_by_key(|f| audio_key(f));
+    let singles = formats.iter().filter(|f| f.has_audio() && f.has_video());
+    if w.audio_only {
+        let single = singles.max_by_key(|f| audio_key(f));
+        return match (audio, single) {
+            (Some(a), Some(s)) if dub(a, s) => Some(s),
+            (a, s) => a.or(s),
+        }
+        .map(|a| (a.clone(), None));
+    }
+    let fits =
+        |f: &&Format| f.height.is_some_and(|h| h <= w.max_height) && w.max_fps.is_none_or(|cap| f.fps.unwrap_or(0.0) <= cap as f64 + 0.5);
+    let single = singles.filter(fits).max_by_key(|f| (f.track(), key(f)));
+    // Video-only streams: a single stream with its own sound would bring a second audio track.
+    let videos = || formats.iter().filter(|f| f.has_video() && !f.has_audio()).filter(fits);
+    let video = w
+        .codecs
+        .iter()
+        .find_map(|c| videos().filter(|f| is_codec(&f.vcodec, c)).max_by_key(|f| key(f)))
+        .or_else(|| videos().max_by_key(|f| key(f)));
+    match (video, audio, single) {
+        (Some(_), Some(a), Some(s)) if dub(a, s) => Some((s.clone(), None)),
+        (Some(v), Some(a), _) => Some((v.clone(), Some(a.clone()))),
+        (_, _, s) => s.map(|s| (s.clone(), None)),
+    }
 }
 
 impl Resolved {
@@ -174,6 +184,26 @@ impl Resolved {
             self.audio_format = Some(v.id);
         }
         true
+    }
+
+    /// The listed stream the sound comes from.
+    fn audio_track(&self) -> Option<&Format> {
+        let id = self.audio_format.as_ref().unwrap_or(&self.video_format);
+        self.formats.iter().find(|f| f.id == *id && f.has_audio())
+    }
+
+    /// Language of the playing sound track, when known.
+    pub fn audio_language(&self) -> Option<&str> {
+        self.audio_track()?.language.as_deref()
+    }
+
+    /// Whether the playing sound track is the original one; None when the video marks none (one track, usually).
+    pub fn audio_original(&self) -> Option<bool> {
+        let track = self.audio_track()?;
+        self.formats
+            .iter()
+            .any(|f| f.has_audio() && f.track() >= ORIGINAL)
+            .then(|| track.track() >= ORIGINAL)
     }
 }
 
@@ -233,16 +263,17 @@ pub fn codec_filter(codec: &str) -> Option<&'static str> {
     }
 }
 
-/// The format selector: each preferred codec as separate video + Opus audio over plain HTTPS, then any video + audio,
-/// within the height and (when set) frame-rate caps. `pick` follows the same order for later changes.
+/// The format selector: each preferred codec as separate video + audio over plain HTTPS, then any video + audio, then a
+/// single stream, within the height and (when set) frame-rate caps. `pick` then decides from the whole list, by the same
+/// order; no audio codec is asked for here, since yt-dlp would take a dub in Opus over the original in AAC.
 pub fn format_selector(codecs: &[String], max_height: u32, max_fps: Option<u32>) -> String {
     let fps = max_fps.map(|f| format!("[fps<=?{f}]")).unwrap_or_default();
     let mut alts: Vec<String> = codecs
         .iter()
         .filter_map(|c| codec_filter(c))
-        .map(|f| format!("bv*{f}[height<={max_height}]{fps}[protocol=https]+ba[acodec=opus][protocol=https]"))
+        .map(|f| format!("bv{f}[height<={max_height}]{fps}[protocol=https]+ba[protocol=https]"))
         .collect();
-    alts.push(format!("bv*[height<={max_height}]{fps}[protocol=https]+ba[protocol=https]"));
+    alts.push(format!("bv[height<={max_height}]{fps}[protocol=https]+ba[protocol=https]"));
     alts.push(format!("b[height<={max_height}]{fps}[protocol=https]"));
     alts.join("/")
 }
@@ -473,6 +504,13 @@ impl Extractor for YtDlp<'_> {
         args.extend(["--", req.url]);
         let run = self.run(&args, None, req.cookies)?;
         let mut r = parse(&run.json)?;
+        // yt-dlp's choice stands only when its list has nothing that fits.
+        r.repick(&Want {
+            codecs: req.codecs,
+            max_height: req.max_height,
+            max_fps: req.max_fps,
+            audio_only: false,
+        });
         r.extractor_ms = run.ms;
         r.extractor_peak_mb = run.peak_mb;
         Ok(r)
@@ -575,6 +613,8 @@ fn parse_formats(info: &Value) -> Vec<Format> {
                         height: u(f, "height"),
                         fps: f.get("fps").and_then(Value::as_f64),
                         tbr: f.get("tbr").and_then(Value::as_f64),
+                        language: f.get("language").and_then(Value::as_str).map(str::to_string),
+                        language_preference: f.get("language_preference").and_then(Value::as_i64),
                     };
                     (x.has_video() || x.has_audio()).then_some(x)
                 })
@@ -595,6 +635,7 @@ mod tests {
         assert!(parts[0].contains("vp0?9") && parts[0].contains("height<=1080"));
         assert!(parts[1].contains("avc1"));
         assert!(parts.last().unwrap().starts_with("b["));
+        assert!(!sel.contains("acodec"), "an audio codec would put a dub before the original");
     }
 
     #[test]
@@ -623,6 +664,7 @@ mod tests {
             height: h,
             fps: Some(fps),
             tbr: Some(tbr),
+            ..Default::default()
         }
     }
 
@@ -723,6 +765,150 @@ mod tests {
             max_fps: None,
             audio_only: false
         }));
+    }
+
+    /// yt-dlp's answer for a made-up video: `audio` as (id, codec, language, language_preference, kb/s), beside the usual
+    /// video-only streams and a single stream (18) whose sound is `single`'s language and mark. yt-dlp's own choice is
+    /// the first audio stream, to show that `pick` decides.
+    fn answer(audio: &[(&str, &str, &str, i64, f64)], single: (&str, i64)) -> Resolved {
+        let url = |id: &str| format!("https://v.example.com/{id}");
+        let video = |id: &str, vcodec: &str, h: u32, fps: f64, tbr: f64| {
+            serde_json::json!({"format_id": id, "protocol": "https", "url": url(id), "vcodec": vcodec, "acodec": "none",
+                "height": h, "fps": fps, "tbr": tbr})
+        };
+        let mut formats: Vec<Value> = audio
+            .iter()
+            .map(|(id, acodec, lang, pref, tbr)| {
+                serde_json::json!({"format_id": id, "protocol": "https", "url": url(id), "vcodec": "none", "acodec": acodec,
+                    "language": lang, "language_preference": pref, "tbr": tbr})
+            })
+            .collect();
+        let chosen = formats.first().cloned();
+        formats.extend([
+            video("303", "vp09.00.41.08", 1080, 60.0, 4000.0),
+            video("247", "vp09.00.31.08", 720, 30.0, 1500.0),
+            video("299", "avc1.64002a", 1080, 60.0, 5000.0),
+            serde_json::json!({"format_id": "18", "protocol": "https", "url": url("18"), "vcodec": "avc1.42001E",
+                "acodec": "mp4a.40.2", "language": single.0, "language_preference": single.1, "height": 360, "fps": 30.0, "tbr": 500.0}),
+        ]);
+        let mut j = serde_json::json!({"id": "x", "title": "T", "formats": formats});
+        match chosen {
+            Some(a) => j["requested_formats"] = serde_json::json!([video("303", "vp09.00.41.08", 1080, 60.0, 4000.0), a]),
+            None => j["url"] = serde_json::json!(url("18")),
+        }
+        parse(&j).unwrap()
+    }
+
+    /// The (video, audio) format ids after choosing again.
+    fn repicked(r: &mut Resolved, codecs: &[&str], max_height: u32, audio_only: bool) -> (String, Option<String>) {
+        let codecs: Vec<String> = codecs.iter().map(|c| c.to_string()).collect();
+        assert!(r.repick(&Want {
+            codecs: &codecs,
+            max_height,
+            max_fps: None,
+            audio_only
+        }));
+        (r.video_format.clone(), r.audio_format.clone())
+    }
+
+    fn ids(v: &str, a: &str) -> (String, Option<String>) {
+        (v.into(), Some(a.into()))
+    }
+
+    /// Dubs in two languages with a higher bit rate than the original, which also comes volume-compressed.
+    const DUBBED: &[(&str, &str, &str, i64, f64)] = &[
+        ("251-0", "opus", "ml", -1, 134.1),
+        ("251-1", "opus", "it", -1, 131.3),
+        ("251-drc", "opus", "en-US", 10, 128.9),
+        ("251-2", "opus", "en-US", 10, 128.8),
+        ("140-2", "mp4a.40.2", "en-US", 10, 129.5),
+        ("140-0", "mp4a.40.2", "ml", -1, 129.5),
+    ];
+
+    #[test]
+    fn the_original_language_wins_over_dubs_at_every_choice() {
+        let mut r = answer(DUBBED, ("ml", -1));
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251-2"), "the first start");
+        assert_eq!(repicked(&mut r, &["vp9"], 720, false), ids("247", "251-2"), "another quality");
+        assert_eq!(repicked(&mut r, &["h264"], 1080, false), ids("299", "251-2"), "another codec");
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, true), ids("251-2", "251-2"), "audio only");
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251-2"), "back to the picture");
+        // Played again from the app's kept streams.
+        let mut r: Resolved = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251-2"), "a replay");
+    }
+
+    #[test]
+    fn the_original_wins_over_the_audio_codec() {
+        let mut r = answer(
+            &[("251-0", "opus", "ml", -1, 134.1), ("140-1", "mp4a.40.2", "en", 10, 129.5)],
+            ("ml", -1),
+        );
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "140-1"));
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, true), ids("140-1", "140-1"));
+    }
+
+    #[test]
+    fn a_compressed_original_beats_a_dub_but_not_the_normal_track() {
+        let mut r = answer(
+            &[("251-0", "opus", "ml", -1, 134.1), ("251-drc", "opus", "en", 10, 128.9)],
+            ("ml", -1),
+        );
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251-drc"));
+        // Nothing marked: the normal track, although the compressed one has the higher bit rate.
+        let mut r = answer(
+            &[("251-drc-0", "opus", "en", -1, 129.0), ("251", "opus", "en", -1, 128.0)],
+            ("en", -1),
+        );
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251"));
+    }
+
+    #[test]
+    fn a_single_stream_is_chosen_by_language_too() {
+        // No separate sound: of the single streams, the original, even at a lower resolution.
+        let mut r = answer(&[], ("en", 10));
+        r.formats.push(Format {
+            id: "22".into(),
+            height: Some(720),
+            language: Some("ml".into()),
+            language_preference: Some(-1),
+            ..r.formats.last().unwrap().clone()
+        });
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ("18".into(), None));
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, true), ids("18", "18"));
+        // Separate sound only as dubs: the single stream in the original language.
+        let dubs = &[("251-0", "opus", "ml", -1, 134.1)];
+        let mut r = answer(dubs, ("en", 10));
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ("18".into(), None));
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, true), ids("18", "18"));
+        // Separate sound with no language given is not known to be a dub: the picture keeps its quality.
+        let mut r = answer(dubs, ("en", 10));
+        r.formats[0].language = None;
+        assert_eq!(repicked(&mut r, &["vp9"], 1080, false), ids("303", "251-0"));
+    }
+
+    #[test]
+    fn tells_the_playing_track() {
+        let mut r = answer(DUBBED, ("ml", -1));
+        assert_eq!(
+            (r.audio_language(), r.audio_original()),
+            (Some("ml"), Some(false)),
+            "yt-dlp's choice here"
+        );
+        repicked(&mut r, &["vp9"], 1080, false);
+        assert_eq!((r.audio_language(), r.audio_original()), (Some("en-US"), Some(true)));
+        repicked(&mut r, &["vp9"], 360, false);
+        assert_eq!(
+            (r.video_format.as_str(), r.audio_language(), r.audio_original()),
+            ("18", Some("ml"), Some(false))
+        );
+        // The app hands the same streams back for a replay.
+        let r: Resolved = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        assert_eq!(r.audio_original(), Some(false));
+        let r = answer(&[("251", "opus", "en", -1, 128.0)], ("en", -1));
+        assert_eq!((r.audio_language(), r.audio_original()), (Some("en"), None), "no track is marked");
+        let d = Resolved::direct("file:///a.mp4", "a");
+        assert_eq!((d.audio_language(), d.audio_original()), (None, None));
     }
 
     #[test]
