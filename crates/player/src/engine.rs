@@ -6,6 +6,7 @@ use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
 use crate::recovery::{self, LayerGuard};
 use crate::start;
+use crate::sync;
 use crate::timing::{self, FrameClock};
 use crate::watchdog::{self, Watchdog};
 use gstreamer as gst;
@@ -58,6 +59,27 @@ struct Counters {
     played_ms: AtomicI64,        // time spent playing as expected, counted by the watchdog's ticks
     audio_judged: AtomicBool,    // silence was judged (once, after audio::JUDGE_AFTER_S of playback)
     outputs: Mutex<Outputs>,     // the sound following the system's default output (reroute_audio)
+    sound: Mutex<Option<sync::Track>>, // what the audio sink plays, from its last segment (sync.rs)
+    picture: Mutex<Option<sync::Track>>, // what the presenter gets, from its last segment
+    follow: Mutex<Option<Follow>>, // a seek the picture has been sent and the sound has not yet
+}
+
+/// A keyframe-aligned seek with sound and picture from two addresses: the picture goes first, and the sound is sent to
+/// where it landed (Session::seek, `follow_picture`).
+struct Follow {
+    /// The picture's seek; the segment it leads to carries the same number.
+    seek: gst::Seqnum,
+    rate: f64,
+    /// Where the sound goes if the picture never says where it landed.
+    asked_s: f64,
+    since: Instant,
+    landed_s: Option<f64>,
+}
+
+impl Counters {
+    fn sink(&self) -> Option<gst::Element> {
+        self.audio_sink.lock().unwrap().as_ref().and_then(|w| w.upgrade())
+    }
 }
 
 /// Changes of the system's default output during this session, and the last one.
@@ -100,6 +122,8 @@ pub struct Session {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// The playback rate (speed); seeks keep it.
     rate: f64,
+    /// Sound and picture come from two addresses, so a seek has to be sent to each (`seek_at`).
+    apart: bool,
     /// The bin around the audio sink (vfaudio), when the sink is the app's own, so it can move to another device.
     audio_bin: Option<gst::Bin>,
 }
@@ -122,6 +146,8 @@ pub struct Snapshot {
     pub recoveries: u64,
     pub last_recovery: Option<Value>,
     pub audio: Audio,
+    /// Where the sound is against the picture (sync.rs); None without both, and while not playing.
+    pub sync: Option<sync::Reading>,
 }
 
 /// What the audio sink receives (audio.rs).
@@ -287,16 +313,20 @@ impl Session {
             pipeline.set_property("buffer-duration", duration);
             pipeline.set_property("buffer-size", size);
         }
-        let audio_bin = audio_sink_bin(ffi::default_output_device());
+        let device = ffi::default_output_device();
+        let audio_bin = audio_sink_bin(device);
+        ffi::output_follow(device);
         if let Some(b) = &audio_bin {
             pipeline.set_property("audio-sink", b);
         }
         let rate = if o.speed > 0.0 { o.speed } else { 1.0 };
-        if rate != 1.0
-            && let Ok(st) = gst::ElementFactory::make("scaletempo").build()
-        {
-            pipeline.set_property("audio-filter", &st);
+        if rate != 1.0 {
+            match gst::ElementFactory::make("scaletempo").build() {
+                Ok(st) => pipeline.set_property("audio-filter", &st),
+                Err(_) => log("GStreamer's scaletempo (plugin audiofx) is missing: the pitch changes with the speed"),
+            }
         }
+        let apart = r.audio_url.is_some() && !o.audio_only;
 
         let decoders = Arc::new(Mutex::new(Vec::new()));
         let counters = Arc::new(Counters::default());
@@ -322,14 +352,38 @@ impl Session {
                         && let Some(pad) = el.static_pad("sink")
                     {
                         *c.audio_sink.lock().unwrap() = Some(el.downgrade());
-                        let c = c.clone();
+                        let (c, c2) = (c.clone(), c.clone());
                         pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |pad, info| {
                             c.audio_buffers.fetch_add(1, Relaxed);
                             measure_audio(&c, pad, info);
                             gst::PadProbeReturn::Ok
                         });
+                        let c = c2;
+                        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                            if let Some(gst::EventView::Segment(e)) = info.event().map(|e| e.view())
+                                && let Some(seg) = e.segment().downcast_ref::<gst::ClockTime>()
+                            {
+                                *c.sound.lock().unwrap() = sync::Track::of(seg);
+                            }
+                            gst::PadProbeReturn::Ok
+                        });
                     }
                 });
+        }
+
+        if let Some(pad) = sink.static_pad("sink") {
+            let c = counters.clone();
+            pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                if let Some(gst::EventView::Segment(e)) = info.event().map(|e| e.view())
+                    && let Some(track) = e.segment().downcast_ref::<gst::ClockTime>().and_then(sync::Track::of)
+                {
+                    *c.picture.lock().unwrap() = Some(track);
+                    if let Some(f) = c.follow.lock().unwrap().as_mut().filter(|f| f.seek == e.seqnum()) {
+                        f.landed_s = Some(track.at_s);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            });
         }
 
         // Every HTTP source gets the route to its own address from net.rs, so no proxy variable and no other resolver
@@ -378,6 +432,7 @@ impl Session {
                 counters: counters.clone(),
                 watch: watch.clone(),
                 lose_clock_at: test_clock_lost(),
+                sync: sync::Reporter::default(),
             };
             let start_s = o.start_s;
             let audio_only = o.audio_only;
@@ -387,6 +442,11 @@ impl Session {
                 // A start position or speed: the pipeline prerolls paused (1), is sought there (2), then plays (0). A
                 // seek at the first PLAYING, as before, was not always taken by YouTube's streams.
                 let mut prep: u8 = if deferred { 1 } else { 0 };
+                // Prerolled (1), but the sound's own stream has not reached its sink yet: the seek waits for it, since it
+                // could not be sent there (`seek_at`). When the wait began.
+                let mut wait_sound: Option<Instant> = None;
+                // Buffers the sound's sink had taken when this attempt began: a refused one (start.rs) may have left some.
+                let mut taken = 0;
                 // The start position, checked once playback runs (see below), and when it was asked for.
                 let mut start_check: Option<(f64, Instant)> = None;
                 // The first refusal of the stream before the first frame, and the retries since (start.rs).
@@ -414,12 +474,34 @@ impl Session {
                                         pos.unwrap_or(0.0)
                                     ));
                                     w.seeking.store(true, Relaxed);
-                                    let _ = seek_at(&p, rate, target, true);
+                                    *w.counters.follow.lock().unwrap() = None;
+                                    let _ = seek_at(&p, w.counters.sink().filter(|_| apart), rate, target);
                                 }
                             }
                         }
                     }
-                    let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(100)) else {
+                    if let Some(since) = wait_sound
+                        && (w.counters.audio_buffers.load(Relaxed) > taken || since.elapsed() > SOUND_WAIT)
+                        && let Some(p) = pl.upgrade()
+                    {
+                        wait_sound = None;
+                        prep = 2;
+                        w.seeking.store(true, Relaxed);
+                        if start_s > 0.0 {
+                            start_check = Some((start_s, Instant::now()));
+                        }
+                        if let Err(e) = seek_at(&p, w.counters.sink().filter(|_| apart), rate, start_s) {
+                            log(&format!(
+                                "the seek to the start position {start_s:.1} s was refused ({e}); playing first"
+                            ));
+                            prep = 0;
+                            let _ = p.set_state(gst::State::Playing);
+                        }
+                    }
+                    follow_picture(&w.counters);
+                    let soon = wait_sound.is_some() || w.counters.follow.lock().unwrap().is_some();
+                    let wait = if soon { 10 } else { 100 };
+                    let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(wait)) else {
                         continue;
                     };
                     let Some(p) = pl.upgrade() else { break };
@@ -451,18 +533,13 @@ impl Session {
                             }
                         }
                         M::AsyncDone(_) if prep == 1 && msg.src() == Some(p.upcast_ref()) => {
-                            prep = 2;
-                            w.seeking.store(true, Relaxed);
-                            if start_s > 0.0 {
-                                start_check = Some((start_s, Instant::now()));
-                            }
-                            if let Err(e) = seek_at(&p, rate, start_s, true) {
-                                log(&format!(
-                                    "the seek to the start position {start_s:.1} s was refused ({e}); playing first"
-                                ));
-                                prep = 0;
-                                let _ = p.set_state(gst::State::Playing);
-                            }
+                            // One stream has nothing to wait for: the time is up at once.
+                            let now = Instant::now();
+                            wait_sound.get_or_insert(if apart {
+                                now
+                            } else {
+                                now.checked_sub(SOUND_WAIT * 2).unwrap_or(now)
+                            });
                         }
                         M::AsyncDone(_) if prep == 2 && msg.src() == Some(p.upcast_ref()) => {
                             prep = 0;
@@ -547,6 +624,8 @@ impl Session {
                                     if !stopping.load(Relaxed) {
                                         if deferred {
                                             prep = 1;
+                                            wait_sound = None;
+                                            taken = w.counters.audio_buffers.load(Relaxed);
                                         }
                                         let _ = p.set_state(if deferred { gst::State::Paused } else { gst::State::Playing });
                                     }
@@ -626,6 +705,7 @@ impl Session {
             decoders,
             threads,
             rate,
+            apart,
             audio_bin,
         };
         // On failure the session is dropped here, which releases the presenter and the pipeline again.
@@ -675,7 +755,18 @@ impl Session {
         }
         self.flush.store(true, Relaxed);
         self.seeking.store(true, Relaxed);
-        seek_at(&self.pipeline, self.rate, target, false).map_err(|e| format!("seek failed: {e}"))?;
+        let seek = seek_event(self.rate, target, gst::SeekFlags::KEY_UNIT);
+        *self.counters.follow.lock().unwrap() = self.apart.then(|| Follow {
+            seek: seek.seqnum(),
+            rate: self.rate,
+            asked_s: target,
+            since: Instant::now(),
+            landed_s: None,
+        });
+        if !self.pipeline.send_event(seek) {
+            *self.counters.follow.lock().unwrap() = None;
+            return Err("seek failed".into());
+        }
         let mut st = self.state.lock().unwrap();
         if st.0 == State::Ended {
             st.0 = State::Paused;
@@ -741,6 +832,10 @@ impl Session {
             recoveries: w.recoveries,
             last_recovery: w.last_recovery.clone(),
             audio: self.audio(),
+            // Not during a seek: the two arrive one after the other.
+            sync: (self.playing.load(Relaxed) && !self.seeking.load(Relaxed) && c.follow.lock().unwrap().is_none())
+                .then(|| sync_reading(&self.pipeline, &self.counters))
+                .flatten(),
         }
     }
 
@@ -813,6 +908,7 @@ impl Session {
         std::thread::spawn(move || {
             let _ = old.set_state(gst::State::Null); // closes the old device, off the streaming path
         });
+        ffi::output_follow(Some(device)); // the picture waits for the new device's delay from here on
         let v = json!({
             "from": from, "to": device.to_string(), "name": ffi::audio_device_name(device), "unix_s": unix_now(),
             "how": "moved", "open_ms": (open_ms * 10.0).round() / 10.0, "gap_ms": null,
@@ -961,22 +1057,71 @@ impl Drop for Session {
     }
 }
 
-/// A flushing seek to `pos_s` at `rate`: keyframe-aligned (fast; seeks from the keys and the CLI), or accurate (the
-/// start position, so a restart for a new option goes on where it was instead of at the keyframe before).
-fn seek_at(p: &gst::Element, rate: f64, pos_s: f64, accurate: bool) -> Result<(), gst::glib::BoolError> {
-    p.seek(
+/// How long a start position or speed waits for the sound's own stream to reach its sink, before going on without it.
+const SOUND_WAIT: Duration = Duration::from_secs(5);
+
+fn seek_event(rate: f64, pos_s: f64, how: gst::SeekFlags) -> gst::Event {
+    gst::event::Seek::new(
         rate,
-        gst::SeekFlags::FLUSH
-            | if accurate {
-                gst::SeekFlags::ACCURATE
-            } else {
-                gst::SeekFlags::KEY_UNIT
-            },
+        gst::SeekFlags::FLUSH | how,
         gst::SeekType::Set,
-        gst::ClockTime::from_nseconds((pos_s.max(0.0) * 1e9) as u64),
+        gst::ClockTime::from_nseconds((pos_s.max(0.0) * 1e9).round() as u64),
         gst::SeekType::None,
         gst::ClockTime::NONE,
     )
+}
+
+/// An accurate flushing seek to `pos_s` at `rate`: the start position, so a restart for a new option goes on where it was
+/// instead of at the keyframe before. (The keys and the CLI seek to a keyframe, which is much faster: Session::seek.)
+///
+/// `sound`: the audio sink, when the sound comes from an address of its own (as YouTube serves it). GStreamer's playsink
+/// sends a seek to the video sink only, and from there it reaches the picture's source alone: the sound went on where it
+/// was, at the old speed (gstreamer issue 2459, docs/sync.md). So the sound's stream gets the same seek from its own sink.
+fn seek_at(p: &gst::Element, sound: Option<gst::Element>, rate: f64, pos_s: f64) -> Result<(), &'static str> {
+    if !p.send_event(seek_event(rate, pos_s, gst::SeekFlags::ACCURATE)) {
+        return Err("the pipeline did not take it");
+    }
+    if let Some(sink) = sound {
+        seek_sound(&sink, rate, pos_s);
+    }
+    Ok(())
+}
+
+/// Send the sound's own stream to `pos_s`.
+fn seek_sound(sink: &gst::Element, rate: f64, pos_s: f64) {
+    if !sink.send_event(seek_event(rate, pos_s, gst::SeekFlags::ACCURATE)) {
+        log(&format!(
+            "the sound's stream refused the seek to {pos_s:.1} s; it is no longer in step with the picture"
+        ));
+    }
+}
+
+/// The second half of a keyframe-aligned seek (Session::seek): once the picture says where it landed, which can be some
+/// seconds before the place asked for, the sound goes to that place.
+fn follow_picture(c: &Counters) {
+    let mut follow = c.follow.lock().unwrap();
+    let Some(to) = follow
+        .as_ref()
+        .and_then(|f| f.landed_s.or_else(|| (f.since.elapsed() > SOUND_WAIT).then_some(f.asked_s)))
+    else {
+        return;
+    };
+    let rate = follow.take().map_or(1.0, |f| f.rate);
+    drop(follow); // the seek flushes the sound's stream, and a new seek may be asked for meanwhile
+    if let Some(sink) = c.sink() {
+        seek_sound(&sink, rate, to);
+    }
+}
+
+/// Where the sound is against the picture now (sync.rs).
+fn sync_reading(p: &gst::Element, c: &Counters) -> Option<sync::Reading> {
+    let (sound, picture) = ((*c.sound.lock().unwrap())?, (*c.picture.lock().unwrap())?);
+    let running = raw_running(p)?;
+    let layer = ffi::presenter_time_ns();
+    let s = |ns: i64| ns as f64 / 1e9;
+    let clock = p.clock()?.name().to_string();
+    // Before the running time has passed the device's delay the layer stands at 0, waiting: nothing to compare yet.
+    (running > ffi::output_delay_ns()).then(|| sync::read(sound, picture, s(running), s(layer), s(ffi::output_delay_ns()), &clock))
 }
 
 fn running_now(p: &gst::Element) -> Option<i64> {
@@ -1068,7 +1213,9 @@ impl Pull {
 
     /// Keep the layer's clock on the frame clock; returns the running time to time frames by (None when not playing).
     fn sync_clock(&mut self, p: &gst::Element) -> Option<i64> {
-        let raw = raw_running(p).map(|r| self.stop_at.map_or(r, |s| r.min(s)));
+        // The picture waits for as long as the output device takes to make a sample heard: the pipeline's clock is the
+        // audio sink's, which counts a sample as played when it is handed to the device (presenter.m).
+        let raw = raw_running(p).map(|r| self.stop_at.map_or(r, |s| r.min(s)) - ffi::output_delay_ns());
         let (now, act, event) = self
             .clock
             .step(self.at(), self.playing.load(Relaxed), raw, ffi::presenter_time_ns());
@@ -1393,6 +1540,7 @@ struct WatchCtx {
     watch: Arc<Mutex<Watch>>,
     /// Test only: the audio sink reports its clock lost at this running time (test_clock_lost), once.
     lose_clock_at: Option<i64>,
+    sync: sync::Reporter,
 }
 
 impl WatchCtx {
@@ -1455,6 +1603,17 @@ impl WatchCtx {
         }
         if c.played_ms.load(Relaxed) as f64 >= audio::JUDGE_AFTER_S * 1000.0 && !c.audio_judged.swap(true, Relaxed) {
             self.judge_audio(p);
+        }
+        if expected
+            && c.follow.lock().unwrap().is_none()
+            && let Some(r) = sync_reading(p, c)
+            && self.sync.step(at, &r)
+        {
+            log(&format!(
+                "sync: the sound is {:+.0} ms from the picture; {}",
+                r.sound_late_ms,
+                json!(r)
+            ));
         }
         let event = dog.step(s);
         let mut w = self.watch.lock().unwrap();
@@ -1576,5 +1735,84 @@ fn log(line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         use std::io::Write;
         let _ = f.write_all(line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A short raw clip from GStreamer's own test sources: `chain` ends in what the muxer takes.
+    fn clip(dir: &std::path::Path, name: &str, chain: &str) -> String {
+        let path = dir.join(name);
+        let p = gst::parse::launch(&format!("{chain} ! matroskamux ! filesink location=\"{}\"", path.display())).unwrap();
+        p.set_state(gst::State::Playing).unwrap();
+        let end = p
+            .bus()
+            .unwrap()
+            .timed_pop_filtered(gst::ClockTime::from_seconds(20), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        p.set_state(gst::State::Null).unwrap();
+        assert_eq!(end.map(|m| m.type_()), Some(gst::MessageType::Eos), "{name} was not made");
+        format!("file://{}", path.display())
+    }
+
+    /// What a sink plays, from the segments that reach it.
+    fn watch(sink: &gst::Element) -> Arc<Mutex<Option<sync::Track>>> {
+        let t = Arc::new(Mutex::new(None));
+        let out = t.clone();
+        sink.static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                if let Some(gst::EventView::Segment(e)) = info.event().map(|e| e.view())
+                    && let Some(seg) = e.segment().downcast_ref::<gst::ClockTime>()
+                {
+                    *t.lock().unwrap() = sync::Track::of(seg);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        out
+    }
+
+    /// Sound and picture from two addresses, as YouTube serves them: a seek and a speed must reach both. Sent to the
+    /// pipeline alone (the old code), they reached the picture only: the sound went on from 0 at speed 1.
+    #[test]
+    fn a_seek_reaches_the_sounds_own_stream_too() {
+        gst::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("seek-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = clip(
+            &dir,
+            "v.mkv",
+            "videotestsrc num-buffers=100 ! video/x-raw,format=I420,width=64,height=36,framerate=10/1",
+        );
+        let audio = clip(
+            &dir,
+            "a.mkv",
+            "audiotestsrc num-buffers=100 samplesperbuffer=800 ! audio/x-raw,format=S16LE,rate=8000,channels=1",
+        );
+        let sink = || gst::ElementFactory::make("fakesink").property("sync", true).build().unwrap();
+        let (vs, a_s) = (sink(), sink());
+        let (picture, sound) = (watch(&vs), watch(&a_s));
+        let p = gst::ElementFactory::make("playbin3").build().unwrap();
+        p.set_property("uri", &video);
+        p.set_property("suburi", &audio);
+        p.set_property("video-sink", &vs);
+        p.set_property("audio-sink", &a_s);
+        p.set_state(gst::State::Paused).unwrap();
+        let settle = |what: &dyn Fn() -> bool| {
+            let t0 = Instant::now();
+            while !what() && t0.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        settle(&|| sound.lock().unwrap().is_some() && picture.lock().unwrap().is_some());
+        seek_at(&p, Some(a_s.clone()), 1.25, 5.3).unwrap();
+        let there = |t: &Arc<Mutex<Option<sync::Track>>>| t.lock().unwrap().is_some_and(|t| (t.at_s - 5.3).abs() < 0.001 && t.rate == 1.25);
+        settle(&|| there(&sound) && there(&picture));
+        let (s, v) = (*sound.lock().unwrap(), *picture.lock().unwrap());
+        p.set_state(gst::State::Null).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(there(&picture), "picture {v:?}");
+        assert!(there(&sound), "sound {s:?}");
     }
 }
