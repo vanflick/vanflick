@@ -119,32 +119,25 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   NSArray<VFAXCell *> *cells;
 }
 - (NSRect)frameIn:(NSTableColumn *)c;
+- (NSString *)textIn:(NSTableColumn *)c;
 @end
 
+// A client may hold a cell after its list is gone, so everything here goes through messages, which a missing row
+// answers with nothing.
 @implementation VFAXCell
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityCellRole; }
 - (id)accessibilityParent { return owner; }
-- (id)accessibilityWindow { return owner->table.window; }
-- (id)accessibilityTopLevelUIElement { return owner->table.window; }
+- (id)accessibilityWindow { return [owner accessibilityWindow]; }
+- (id)accessibilityTopLevelUIElement { return [owner accessibilityWindow]; }
 - (NSString *)accessibilityLabel { return column.title; }
-- (id)accessibilityValue {
-  VFGrid *g = owner ? owner->table.grid : nil;
-  if (!g) return @"";
-  char buf[CELL_BYTES];
-  switch ([g textOf:owner->row field:column.identifier.integerValue into:buf]) {
-    case 1: return @"loading";
-    case 2: return @"not known";
-    case 3: return @"not available";
-    default: return [NSString stringWithUTF8String:buf] ?: @"";
-  }
-}
+- (id)accessibilityValue { return [owner textIn:column] ?: @""; }
 - (NSArray *)accessibilityChildren { return @[]; }
-- (NSRange)accessibilityRowIndexRange { return NSMakeRange((NSUInteger)MAX(0, [owner->table.grid positionOf:owner->row]), 1); }
+- (NSRange)accessibilityRowIndexRange { return NSMakeRange((NSUInteger)MAX(0, [owner accessibilityIndex]), 1); }
 - (NSRange)accessibilityColumnIndexRange {
-  NSUInteger i = [owner->table.tableColumns indexOfObject:column];
-  return NSMakeRange(i == NSNotFound ? 0 : i, 1);
+  NSUInteger i = [column.tableView.tableColumns indexOfObject:column];
+  return NSMakeRange(column.tableView && i != NSNotFound ? i : 0, 1);
 }
-- (NSRect)accessibilityFrame { return owner ? [owner frameIn:column] : NSZeroRect; }
+- (NSRect)accessibilityFrame { return owner && column.tableView ? [owner frameIn:column] : NSZeroRect; }
 - (BOOL)isAccessibilityElement { return YES; }
 @end
 
@@ -179,6 +172,17 @@ static void draw_cell(CGContextRef ctx, NSString *s, NSRect cell, NSDictionary *
   NSRect f = [t rectOfRow:r];
   if (c) f = NSIntersectionRect(f, [t rectOfColumn:(NSInteger)[t.tableColumns indexOfObject:c]]);
   return [t.window convertRectToScreen:[t convertRect:f toView:nil]];
+}
+- (NSString *)textIn:(NSTableColumn *)c {
+  VFGrid *g = table.grid;
+  if (!g) return @"";
+  char buf[CELL_BYTES];
+  switch ([g textOf:row field:c.identifier.integerValue into:buf]) {
+    case 1: return @"loading";
+    case 2: return @"not known";
+    case 3: return @"not available";
+    default: return [NSString stringWithUTF8String:buf] ?: @"";
+  }
 }
 - (NSRect)accessibilityFrame { return [self frameIn:nil]; }
 - (BOOL)isAccessibilitySelected {

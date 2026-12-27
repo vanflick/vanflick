@@ -338,7 +338,7 @@ static NSTextField *small_label(void) {
     [self item:[NSString stringWithFormat:@"Type a Filter: %@:\u2026", name] action:@selector(typeTerm:) with:name in:m];
     if ([info_[@"filtered"] boolValue]) [self item:@"Remove This Column's Filter" action:@selector(writeTerm:) with:@[ @(f) ] in:m];
     [m addItem:NSMenuItem.separatorItem];
-    [self item:[NSString stringWithFormat:@"Hide \u201c%@\u201d", title] action:@selector(toggleColumn:) with:@(f) in:m].enabled = grid.table.tableColumns.count > 1;
+    [self item:[NSString stringWithFormat:@"Hide \u201c%@\u201d", title] action:@selector(toggleColumn:) with:@(f) in:m];
   }
   NSMenuItem *c = [m addItemWithTitle:@"Columns" action:nil keyEquivalent:@""];
   c.submenu = [self menuNamed:@"Columns"];
@@ -371,6 +371,8 @@ static NSTextField *small_label(void) {
   SEL a = i.action;
   if (a == @selector(resortNow:)) return resort && !resort.hidden;
   if (a == @selector(load20:) || a == @selector(load100:)) return !plain && [status[@"more"] boolValue] && !asked && ![status[@"loading"] boolValue];
+  // The last column stays.
+  if (a == @selector(toggleColumn:) && grid.table.numberOfColumns == 1 && [[grid columns][0][@"field"] isEqual:((NSMenuItem *)i).representedObject]) return NO;
   if (a == @selector(focusFilter:) || a == @selector(searchWithLimits:) || a == @selector(saveView:) || a == @selector(loadView:) || a == @selector(toggleColumn:) || a == @selector(defaultColumns:)) return !plain;
   return YES;
 }

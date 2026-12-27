@@ -415,6 +415,19 @@ check(
   one?.cells[1]?.label === "Title" && (one.cells[1]?.value.length ?? 0) > 5,
   one?.cells,
 );
+await drive("ax");
+await cli("search", "tokyo", "--show");
+const old = await drive("axkept");
+check("cells held from the list before answer with nothing", old.cells === 35 && old.with_text === 0, old);
+await cli("table", "--columns", "title");
+v = await views();
+const alone = (await drive(`menu 40 ${v.header_y}`)) as unknown as { items: { title: string; enabled: boolean }[] };
+check(
+  "the last column cannot be hidden",
+  alone.items.find((i) => i.title.startsWith("Hide"))?.enabled === false,
+  alone,
+);
+await cli("table", "--columns", "default");
 console.log(`     walking every cell: ${JSON.stringify(await drive("axwalk"))}`);
 
 // ---- Closing the window keeps the table

@@ -15,6 +15,7 @@
 //   mainmenu MENU|ITEM        an item of the menu bar, when it is enabled
 //   sheet TEXT|BUTTON         types TEXT into the open sheet's field and presses BUTTON
 //   ax                        the first rows as accessibility gives them: each row's cells with label and value
+//   axkept                    the cells the last ax gave, read again: a client may hold them after the list has changed
 //   axwalk                    walks every row and cell; how many, and what the walk cost
 //   shot PATH                 the window as drawn, as a PNG
 //   scroll SECONDS            scrolls the list down and up, a step per display refresh; CPU and missed refreshes
@@ -28,6 +29,7 @@
 #include <sys/un.h>
 
 static NSMenu *last_menu;
+static NSMutableArray *kept_cells;
 
 static NSWindow *main_window(void) {
   for (NSWindow *w in NSApp.windows)
@@ -250,8 +252,10 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     after();
   } else if ([cmd isEqualToString:@"ax"]) {
     NSMutableArray *out = [NSMutableArray new];
+    kept_cells = [NSMutableArray new];
     for (id r in ax_rows()) {
       if (out.count >= 5) break;
+      [kept_cells addObjectsFromArray:ax_cells(r)];
       NSMutableArray *cells = [NSMutableArray new];
       for (id c in ax_cells(r))
         [cells addObject:@{
@@ -261,6 +265,18 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       [out addObject:@{@"class" : [r className], @"role" : value_of(r, @selector(accessibilityRole)) ?: @"", @"cells" : cells}];
     }
     reply(@{@"table" : find_table().accessibilityRole ?: @"", @"rows" : @(ax_rows().count), @"first" : out});
+  } else if ([cmd isEqualToString:@"axkept"]) {
+    long texts = 0, parents = 0;
+    for (id<NSAccessibility> c in kept_cells) {
+      if (ax_text(c).length) texts++;
+      if ([c accessibilityParent]) parents++;
+      (void)[c accessibilityWindow];
+      (void)[c accessibilityFrame];
+      (void)[c accessibilityRowIndexRange];
+      (void)[c accessibilityColumnIndexRange];
+      (void)[c accessibilityLabel];
+    }
+    reply(@{@"cells" : @(kept_cells.count), @"with_text" : @(texts), @"with_row" : @(parents)});
   } else if ([cmd isEqualToString:@"axwalk"]) {
     double before = footprint_mb();
     long rows = 0, cells = 0, texts = 0;
