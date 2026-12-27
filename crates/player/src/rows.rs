@@ -169,9 +169,9 @@ pub const FIELDS: &[Field] = &[
         title: "Channel",
         kind: Kind::Text,
         source: Source::Search,
-        description: "The channel's name.",
+        description: "The channel's name. A Shorts shelf does not give it: a Short's comes with its details.",
         shown: true,
-        get: |r, _| opt_t(&r.channel),
+        get: |r, _| r.channel().map_or(Val::Unknown, t),
     },
     Field {
         name: "handle",
@@ -179,9 +179,9 @@ pub const FIELDS: &[Field] = &[
         title: "Handle",
         kind: Kind::Text,
         source: Source::Search,
-        description: "The channel's @handle, when the list gave it.",
+        description: "The channel's @handle, from the list or from the details.",
         shown: false,
-        get: |r, _| opt_t(&r.handle),
+        get: |r, _| r.handle().map_or(Val::Unknown, t),
     },
     Field {
         name: "verified",
@@ -189,9 +189,9 @@ pub const FIELDS: &[Field] = &[
         title: "Verified",
         kind: Kind::Bool,
         source: Source::Search,
-        description: "The channel has YouTube's verified (or official artist) badge.",
+        description: "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used.",
         shown: false,
-        get: |r, _| opt_b(r.verified),
+        get: |r, _| opt_b(r.verified()),
     },
     Field {
         name: "duration_s",
@@ -492,9 +492,9 @@ pub const FIELDS: &[Field] = &[
         title: "Channel id",
         kind: Kind::Text,
         source: Source::Search,
-        description: "The channel's id.",
+        description: "The channel's id, from the list or from the details.",
         shown: false,
-        get: |r, _| opt_t(&r.channel_id),
+        get: |r, _| r.channel_id().map_or(Val::Unknown, t),
     },
     Field {
         name: "checked",
@@ -645,6 +645,13 @@ pub struct Details {
     pub live_end: Option<(i64, i16)>,
     pub live_now: bool,
     pub short: bool,
+    /// The channel, for rows whose list does not give it (a Shorts shelf).
+    pub channel: Option<Box<str>>,
+    pub channel_id: Option<Box<str>>,
+    pub handle: Option<Box<str>>,
+    /// The request asked for the channel. False in entries cached by versions that did not: a row that needs the channel
+    /// gets its details once more (`Row::channel_to_come`).
+    pub channel_asked: bool,
 }
 
 /// From InnerTube `next`: counts YouTube shows rounded.
@@ -654,6 +661,10 @@ pub struct Social {
     pub fetched: i64,
     pub comments: Option<u64>,
     pub subscribers: Option<u64>,
+    /// The channel's verified badge.
+    pub verified: Option<bool>,
+    /// The request asked for the badge (false in older cache entries and in what a play gives).
+    pub verified_asked: bool,
 }
 
 /// From InnerTube `player` (IOS), metadata only: caption languages and the formats' sizes and codecs.
@@ -676,6 +687,31 @@ impl Row {
     /// The original title once known, else the listed one.
     pub fn title(&self) -> &str {
         self.details.as_ref().map_or(&self.title, |d| &d.title)
+    }
+    /// The channel's name: the list's (which can name several collaborating channels), else the details'.
+    pub fn channel(&self) -> Option<&str> {
+        self.channel.as_deref().or_else(|| self.details.as_ref()?.channel.as_deref())
+    }
+    pub fn channel_id(&self) -> Option<&str> {
+        self.channel_id.as_deref().or_else(|| self.details.as_ref()?.channel_id.as_deref())
+    }
+    pub fn handle(&self) -> Option<&str> {
+        self.handle.as_deref().or_else(|| self.details.as_ref()?.handle.as_deref())
+    }
+    pub fn verified(&self) -> Option<bool> {
+        self.verified.or_else(|| self.social.as_ref()?.verified)
+    }
+    /// What a request for another video of the same channel said about the channel.
+    pub fn learn_channel(&mut self, subscribers: Option<u64>, verified: Option<bool>) {
+        if subscribers.is_some() || verified.is_some() {
+            let s = self.social.get_or_insert_default();
+            s.subscribers = subscribers.or(s.subscribers);
+            s.verified = verified.or(s.verified);
+        }
+    }
+    /// The details were cached before they gave the channel, and nothing else gives it: they are fetched again, once.
+    pub fn channel_to_come(&self) -> bool {
+        self.details.as_ref().is_some_and(|d| !d.channel_asked) && (self.channel().is_none() || self.channel_id().is_none())
     }
     pub fn views(&self) -> Option<u64> {
         self.details.as_ref().and_then(|d| d.views).or(self.views)
@@ -702,11 +738,23 @@ impl Row {
         let source = match FIELDS[f].source {
             Source::Computed => Source::Details,
             // The details give these too when the list did not.
-            Source::Search if matches!(FIELDS[f].name, "duration_s" | "views" | "views_exact") => Source::Details,
+            Source::Search
+                if matches!(
+                    FIELDS[f].name,
+                    "duration_s" | "views" | "views_exact" | "channel" | "channel_id" | "handle"
+                ) =>
+            {
+                Source::Details
+            }
+            Source::Search if FIELDS[f].name == "verified" => Source::Social,
             s => s,
         };
         let fetched = match source {
+            Source::Details if matches!(FIELDS[f].name, "channel" | "channel_id" | "handle") => {
+                self.details.is_some() && !self.channel_to_come()
+            }
             Source::Details => self.details.is_some(),
+            Source::Social if FIELDS[f].name == "verified" => self.social.as_ref().is_some_and(|s| s.verified_asked),
             Source::Social => self.social.as_ref().is_some_and(|s| s.fetched != 0),
             Source::Streams => self.streams.is_some(),
             Source::Search | Source::Computed => true,
@@ -1023,7 +1071,11 @@ mod tests {
             CellState::Loading,
             "the details give a length too"
         );
-        assert_eq!(r.cell_state(f("handle"), 0, true), CellState::Unavailable, "only the list gives it");
+        assert_eq!(
+            r.cell_state(f("snippet"), 0, true),
+            CellState::Unavailable,
+            "only the list gives it"
+        );
         assert_eq!(r.cell_state(f("vpd"), 0, true), CellState::Loading, "computed from the details");
         r.failed = Source::Details.bit();
         assert_eq!(
@@ -1048,6 +1100,67 @@ mod tests {
             CellState::Loading,
             "subscribers came from the channel"
         );
+    }
+
+    #[test]
+    fn a_shorts_channel_comes_with_its_details() {
+        let f = |n: &str| field(n).unwrap();
+        let listed = Row {
+            channel: Some("Listed".into()),
+            verified: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            (listed.channel(), listed.verified()),
+            (Some("Listed"), Some(false)),
+            "before any details"
+        );
+        // As a Shorts shelf lists it: no channel at all.
+        let mut r = Row {
+            id: "sssssssss01".into(),
+            short: true,
+            ..Default::default()
+        };
+        for n in ["channel", "channel_id", "handle", "verified"] {
+            assert_eq!(
+                r.cell_state(f(n), 0, true),
+                CellState::Loading,
+                "{n}: not known yet, rather than not available"
+            );
+            assert_eq!(r.cell_state(f(n), 0, false), CellState::Unknown, "{n}: the fetcher stopped");
+        }
+        let mut d = Details {
+            channel: Some("Fetched".into()),
+            channel_id: Some("UCfetched".into()),
+            handle: Some("@fetched".into()),
+            channel_asked: true,
+            ..Default::default()
+        };
+        r.details = Some(Box::new(d.clone()));
+        let j = r.to_json(None, 0);
+        assert_eq!(
+            (&j["channel"], &j["channel_id"], &j["handle"]),
+            (&json!("Fetched"), &json!("UCfetched"), &json!("@fetched"))
+        );
+        // What the list gave stays: it can name several collaborating channels.
+        r.channel = Some("One and Two".into());
+        assert_eq!((r.channel(), r.channel_id()), (Some("One and Two"), Some("UCfetched")));
+        // Fetched, and YouTube names no channel.
+        r.channel = None;
+        d = Details {
+            channel_asked: true,
+            ..Default::default()
+        };
+        r.details = Some(Box::new(d));
+        assert_eq!(r.cell_state(f("channel"), 0, true), CellState::Unavailable);
+        // The verified badge comes with the subscribers.
+        r.social = Some(Box::new(Social {
+            fetched: 1,
+            verified: Some(true),
+            verified_asked: true,
+            ..Default::default()
+        }));
+        assert_eq!(r.get(f("verified"), 0), Val::Bool(true));
     }
 
     #[test]

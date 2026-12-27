@@ -8,6 +8,8 @@
 // --varied writes one details answer per video instead (dates, likes, lengths and views that differ, titles YouTube
 // translated, Chinese, Japanese and Korean text), so sorting and filtering have something to do: every ninth video hides
 // its likes, video 7 is private, and with --refuse <n> the answer for video n is a bot check.
+// --shorts puts a Shorts shelf (videos 5 and 6) on the first page too: YouTube gives a Short's channel only in its details,
+// which here name the channel of video 1 for the first and none for the second.
 // Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search, <PREFIX>_ENRICH_REPLAY=<dir>/enrich and
 // <PREFIX>_FEED_REPLAY=<dir>/feed (one channel's feed with 12 videos).
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -23,6 +25,7 @@ const opt = (n: string, d?: string): string => {
 const out = opt("out");
 const rows = Number(opt("rows", "500"));
 const varied = argv.includes("--varied");
+const shorts = argv.includes("--shorts");
 const refuse = Number(opt("refuse", "-1"));
 const search = join(out, "search");
 const enrich = join(out, "enrich");
@@ -42,6 +45,8 @@ const text = (n: number, len: number): string => {
   return s.trim();
 };
 
+const channelId = (n: number): string => `UC${String(n % 37).padStart(22, "c")}`;
+
 const video = (n: number) => ({
   videoRenderer: {
     videoId: id(n),
@@ -52,7 +57,7 @@ const video = (n: number) => ({
           text: `Channel ${n % 37}`,
           navigationEndpoint: {
             browseEndpoint: {
-              browseId: `UC${String(n % 37).padStart(22, "c")}`,
+              browseId: channelId(n),
               canonicalBaseUrl: `/@channel${n % 37}`,
             },
           },
@@ -85,7 +90,7 @@ while (n < rows) {
   const items: object[] = [];
   const start = n;
   while (n < Math.min(rows, start + 20)) {
-    if (page % 4 === 3 && n === start + 5 && n + 2 <= rows) {
+    if (page % 4 === (shorts ? 0 : 3) && n === start + 5 && n + 2 <= rows) {
       items.push({ gridShelfViewModel: { contents: [short(n), short(n + 1)] } });
       n += 2;
     } else items.push(video(n++));
@@ -111,6 +116,7 @@ if (varied) {
   const original = ["東京の夜を歩く", "서울 밤 산책", "雨夜漫步", "Night walk 🌃"];
   for (let i = 0; i < rows; i++) {
     const day = new Date(Date.UTC(2026, 11, 20) - ((i * 37) % 700) * 86400_000 - i * 60_000);
+    const owner = shorts && i === 5 ? 1 : i % 37;
     const full = {
       playabilityStatus: { status: "OK" },
       videoDetails: {
@@ -120,11 +126,13 @@ if (varied) {
         keywords: [words[i % words.length], `tag${i % 4}`],
         shortDescription: text(i, 200),
         viewCount: String((i * 7919) % 1000000),
+        ...(shorts && i === 6 ? {} : { author: `Channel ${owner}`, channelId: channelId(owner) }),
       },
       microformat: {
         playerMicroformatRenderer: {
           category: i % 2 ? "Travel & Events" : "Music",
           publishDate: day.toISOString(),
+          ...(shorts && i === 6 ? {} : { ownerProfileUrl: `http://www.youtube.com/@channel${owner}` }),
           ...(i % 9 ? { likeCount: String((i * 613) % 5000) } : {}),
         },
       },
@@ -147,11 +155,14 @@ writeFileSync(
       keywords: tags,
       shortDescription: text(3, 1500),
       viewCount: "123456",
+      author: "Some Channel",
+      channelId: channelId(0),
       isLiveContent: false,
     },
     microformat: {
       playerMicroformatRenderer: {
         category: "Travel & Events",
+        ownerProfileUrl: "http://www.youtube.com/@channel0",
         publishDate: "2026-12-20T05:35:50-08:00",
         uploadDate: "2026-12-20T05:35:50-08:00",
         isShortsEligible: false,
@@ -170,7 +181,12 @@ writeFileSync(
             contents: [
               {
                 videoSecondaryInfoRenderer: {
-                  owner: { videoOwnerRenderer: { subscriberCountText: { simpleText: "1.66M subscribers" } } },
+                  owner: {
+                    videoOwnerRenderer: {
+                      subscriberCountText: { simpleText: "1.66M subscribers" },
+                      badges: [{ metadataBadgeRenderer: { style: "BADGE_STYLE_TYPE_VERIFIED" } }],
+                    },
+                  },
                 },
               },
             ],

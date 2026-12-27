@@ -593,7 +593,7 @@ fn clock(secs: f64) -> String {
 /// One row of a plain list (the feed, history, Watch Later): title, channel and length.
 pub fn row_text(r: &Row) -> String {
     let mut t = r.title().to_string();
-    if let Some(ch) = &r.channel {
+    if let Some(ch) = r.channel() {
         t.push_str(&format!("  ·  {ch}"));
     }
     if r.live {
@@ -1485,7 +1485,7 @@ struct Fetcher {
     /// Those of `tried` that YouTube answered with nothing (the others failed), for the cells of a later list.
     gone: std::collections::HashSet<(Box<str>, crate::rows::Source)>,
     /// Channels' subscribers, so other videos of a channel need no request for them (also kept in the cache).
-    channels: std::collections::HashMap<Box<str>, u64>,
+    channels: Channels,
     current: Option<(String, crate::rows::Source)>,
     /// Counts cache clears: a worker reopens its connection when it changed (it never writes into a removed file).
     cache_generation: u64,
@@ -1524,11 +1524,17 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
         live_end: None,
         live_now: m.live_status.as_deref() == Some("is_live"),
         short: false,
+        channel: m.channel.as_deref().map(Into::into),
+        channel_id: m.channel_id.as_deref().map(Into::into),
+        handle: m.handle.as_deref().map(Into::into),
+        channel_asked: m.channel.is_some() && m.channel_id.is_some(),
     };
     let social = Social {
         fetched: now,
         comments: m.comment_count,
         subscribers: m.channel_follower_count,
+        verified: m.channel_is_verified,
+        verified_asked: false,
     };
     let mut codecs: Vec<&str> = vec![];
     for f in &r.formats {
@@ -1569,8 +1575,21 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
     update_row(&r.id, |row| {
         // Keep the short flag a search or the details gave (yt-dlp does not say).
         let short = row.details.as_ref().is_some_and(|x| x.short);
-        row.details = Some(Box::new(Details { short, ..d }));
-        row.social = Some(Box::new(social));
+        let mut d = Details { short, ..d };
+        // The same for the channel, when this answer lacks it.
+        if let Some(old) = row.details.as_mut().filter(|_| !d.channel_asked) {
+            d.channel = d.channel.take().or(old.channel.take());
+            d.channel_id = d.channel_id.take().or(old.channel_id.take());
+            d.handle = d.handle.take().or(old.handle.take());
+            d.channel_asked = old.channel_asked;
+        }
+        let badge = row.social.as_ref().map(|x| (x.verified, x.verified_asked)).unwrap_or_default();
+        row.details = Some(Box::new(d));
+        row.social = Some(Box::new(Social {
+            verified: social.verified.or(badge.0),
+            verified_asked: badge.1,
+            ..social
+        }));
         if has_formats {
             row.streams = Some(Box::new(streams));
         }
@@ -1586,14 +1605,7 @@ fn seed_from_cache(c: &mut Ctl, rows: &mut [Row]) {
     let cache = crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
     let now = crate::rows::now_unix();
     for r in rows {
-        let e = cache.as_ref().and_then(|k| k.get(&r.id, now).ok()).unwrap_or_default();
-        if let Some(ch) = &r.channel_id
-            && let Some(cache) = &cache
-            && !c.fetcher.channels.contains_key(ch)
-            && let Ok(Some(s)) = cache.channel(ch, now)
-        {
-            c.fetcher.channels.insert(ch.clone(), s);
-        }
+        c.fetcher.from_cache += u64::from(seed_row(r, cache.as_ref(), &mut c.fetcher.channels, now));
         for source in [Source::Details, Source::Social, Source::Streams] {
             let key = (r.id.clone(), source);
             if c.fetcher.gone.contains(&key) {
@@ -1602,15 +1614,76 @@ fn seed_from_cache(c: &mut Ctl, rows: &mut [Row]) {
                 r.failed |= source.bit();
             }
         }
-        let subs = r.channel_id.as_ref().and_then(|ch| c.fetcher.channels.get(ch).copied());
-        // Counted only when the cache had the video itself; a channel's known subscribers alone do not count.
-        c.fetcher.from_cache += u64::from(e.details.is_some() || e.social.is_some() || e.streams.is_some());
-        r.details = e.details.map(Box::new).or(r.details.take());
-        r.social = e.social.map(Box::new).or(r.social.take());
-        r.streams = e.streams.map(Box::new).or(r.streams.take());
-        if let Some(s) = subs {
-            r.social.get_or_insert_with(Default::default).subscribers.get_or_insert(s);
+    }
+}
+
+type Channels = std::collections::HashMap<Box<str>, u64>;
+
+/// Fill one row from the cache. Whether the cache had the video itself (its channel's known subscribers alone do not
+/// count).
+fn seed_row(r: &mut Row, cache: Option<&crate::cache::Cache>, channels: &mut Channels, now: i64) -> bool {
+    let e = cache.and_then(|k| k.get(&r.id, now).ok()).unwrap_or_default();
+    let had = e.details.is_some() || e.social.is_some() || e.streams.is_some();
+    r.details = e.details.map(Box::new).or(r.details.take());
+    r.social = e.social.map(Box::new).or(r.social.take());
+    r.streams = e.streams.map(Box::new).or(r.streams.take());
+    // After the details: a Short's channel comes from them.
+    if let Some(s) = r.channel_id().and_then(|ch| known_subscribers(ch, cache, channels, now))
+        && r.social.as_ref().is_none_or(|x| x.subscribers.is_none())
+    {
+        r.learn_channel(Some(s), None);
+    }
+    had
+}
+
+/// A channel's subscribers when some video's request already gave them: from this session, else from the cache.
+fn known_subscribers(ch: &str, cache: Option<&crate::cache::Cache>, channels: &mut Channels, now: i64) -> Option<u64> {
+    if let Some(&n) = channels.get(ch) {
+        return Some(n);
+    }
+    let n = cache?.channel(ch, now).ok()??;
+    channels.insert(ch.into(), n);
+    Some(n)
+}
+
+/// Every listed row of a channel gets what one video's request said about the channel.
+fn share_channel(channels: &mut Channels, ch: &str, subscribers: Option<u64>, verified: Option<bool>) {
+    if let Some(n) = subscribers {
+        channels.insert(ch.into(), n);
+    }
+    if subscribers.is_none() && verified.is_none() {
+        return;
+    }
+    let same: Vec<Box<str>> = table()
+        .rows()
+        .iter()
+        .filter(|r| r.channel_id() == Some(ch))
+        .map(|r| r.id.clone())
+        .collect();
+    for id in same {
+        update_row(&id, |r| r.learn_channel(subscribers, verified));
+    }
+}
+
+/// A row's details came, and with them perhaps its channel (a Short's): its subscribers need no request when they are
+/// known, and those this row already had serve the channel's other videos.
+fn channel_arrived(id: &str, cache: Option<&crate::cache::Cache>, channels: &mut Channels, now: i64) {
+    let (ch, own) = {
+        let t = table();
+        let Some(r) = t.row(id) else { return };
+        let Some(ch) = r.channel_id() else { return };
+        let own = r.social.as_ref().and_then(|s| Some((s.subscribers?, s.fetched)));
+        (ch.to_string(), own)
+    };
+    if let Some(n) = known_subscribers(&ch, cache, channels, now) {
+        if own.is_none() {
+            update_row(id, |r| r.learn_channel(Some(n), None));
         }
+    } else if let Some((n, at)) = own {
+        if let Some(k) = cache {
+            let _ = k.put_channel(&ch, n, at).inspect_err(|e| log(e));
+        }
+        share_channel(channels, &ch, Some(n), None);
     }
 }
 
@@ -1688,28 +1761,20 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
                     let _ = k.put_details(&id, &d).inspect_err(|e| log(e));
                 }
                 update_row(&id, |r| r.details = Some(Box::new(d)));
+                channel_arrived(&id, cache.as_ref(), &mut c.fetcher.channels, crate::rows::now_unix());
                 c.fetcher.done[0] += 1;
                 c.fetcher.failures_in_a_row = 0;
             }
             Ok(Outcome::Social(s)) => {
-                let chan = table().row(&id).and_then(|r| r.channel_id.clone());
+                let chan = table().row(&id).and_then(|r| r.channel_id().map(str::to_string));
                 if let Some(k) = &cache {
                     let _ = k.put_social(&id, &s).inspect_err(|e| log(e));
                     if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
                         let _ = k.put_channel(ch, n, s.fetched).inspect_err(|e| log(e));
                     }
                 }
-                if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
-                    c.fetcher.channels.insert(ch.clone(), n);
-                    let same: Vec<String> = table()
-                        .rows()
-                        .iter()
-                        .filter(|r| r.channel_id.as_ref() == Some(ch))
-                        .map(|r| r.id.to_string())
-                        .collect();
-                    for other in same {
-                        update_row(&other, |r| r.social.get_or_insert_with(Default::default).subscribers = Some(n));
-                    }
+                if let Some(ch) = &chan {
+                    share_channel(&mut c.fetcher.channels, ch, s.subscribers, s.verified);
                 }
                 update_row(&id, |r| r.social = Some(Box::new(s)));
                 c.fetcher.done[1] += 1;
@@ -2270,6 +2335,70 @@ mod tests {
         ] {
             assert_eq!(Cursor::decode(junk), None, "{junk}");
         }
+    }
+
+    /// Subscribers are fetched once per channel, so a Short finds them under the channel its details name.
+    #[test]
+    fn a_shorts_subscribers_come_from_its_channel() {
+        use crate::enrich::{Wants, needs};
+        use crate::rows::Details;
+        let dir = std::env::temp_dir().join(format!("vf-seed-test-{}", std::process::id()));
+        let path = dir.join("c.sqlite");
+        let now = crate::rows::now_unix();
+        let subs = Wants {
+            subscribers: true,
+            ..Default::default()
+        };
+        {
+            let k = crate::cache::Cache::open(&path).unwrap();
+            let d = Details {
+                fetched: now,
+                channel: Some("Fetched".into()),
+                channel_id: Some("UCfetched".into()),
+                channel_asked: true,
+                ..Default::default()
+            };
+            k.put_details("sssssssss01", &d).unwrap();
+            k.put_channel("UCfetched", 1000, now).unwrap();
+            let mut channels = Channels::new();
+            let mut r = result("sssssssss01");
+            assert!(seed_row(&mut r, Some(&k), &mut channels, now));
+            assert_eq!(r.channel(), Some("Fetched"));
+            assert_eq!(r.social.as_ref().and_then(|s| s.subscribers), Some(1000));
+            assert!(!needs(&r, Source::Social, subs, &channels, now), "no request");
+            let mut unseen = result("sssssssss02");
+            assert!(!seed_row(&mut unseen, Some(&k), &mut channels, now));
+            assert!(needs(&unseen, Source::Social, subs, &channels, now));
+
+            // The same in the window's list, where the channel arrives later, with the details.
+            table().replace(ListKind::Search("q".into()), vec![result("sssssssss03"), result("sssssssss04")]);
+            let arrive = |id: &str, channels: &mut Channels| {
+                update_row(id, |r| {
+                    r.details = Some(Box::new(Details {
+                        channel_id: Some("UCother".into()),
+                        ..Default::default()
+                    }))
+                });
+                channel_arrived(id, Some(&k), channels, now);
+            };
+            update_row("sssssssss03", |r| {
+                r.social = Some(Box::new(crate::rows::Social {
+                    fetched: now,
+                    subscribers: Some(7),
+                    ..Default::default()
+                }))
+            });
+            arrive("sssssssss03", &mut channels);
+            assert_eq!(channels.get("UCother"), Some(&7), "what a video had serves its channel");
+            assert_eq!(k.channel("UCother", now).unwrap(), Some(7));
+            arrive("sssssssss04", &mut channels);
+            let of = |id: &str| table().row(id).and_then(|r| r.social.as_ref()?.subscribers);
+            assert_eq!(of("sssssssss04"), Some(7));
+            share_channel(&mut channels, "UCother", Some(8), Some(true));
+            assert_eq!((of("sssssssss03"), of("sssssssss04")), (Some(8), Some(8)));
+            assert_eq!(table().row("sssssssss04").unwrap().verified(), Some(true));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn result(id: &str) -> Row {

@@ -27,9 +27,9 @@ A row is one video, found by its video id: picking, appending and updating alway
 
 A field gets its value from one of these sources:
 
-- **search:** YouTube's search page, known as soon as the row is listed. Besides title, channel, length and views, the page also gives the exact view count (a Short's is rounded, "7.5K"), people watching a live stream, the age text ("3 days ago"), the description snippet, the badges (New, 4K, CC, LIVE), the verified badge, the channel's @handle, chapters, and an upcoming stream's start. Shorts are results too: search no longer asks YouTube for videos only, and a Shorts shelf's Shorts are listed where the shelf stands. Channels, playlists and "People also watched" shelves are left out.
-- **details:** InnerTube `player`, WEB client. Gives the publish date and time to the second, likes, category, live start and end, whether it is a Short, tags, the original title and the full description. Fetched for every loaded row.
-- **social:** InnerTube `next`. Gives the comment count and the channel's subscribers, both rounded as YouTube shows them. Fetched only while a column, the filter or the sort uses them. A channel's subscribers are kept per channel, so other videos of that channel need no request for them.
+- **search:** YouTube's search page, known as soon as the row is listed. Besides title, channel, length and views, the page also gives the exact view count (a Short's is rounded, "7.5K"), people watching a live stream, the age text ("3 days ago"), the description snippet, the badges (New, 4K, CC, LIVE), the verified badge, the channel's @handle, chapters, and an upcoming stream's start. Shorts are results too: search no longer asks YouTube for videos only, and a Shorts shelf's Shorts are listed where the shelf stands. A Shorts shelf gives a Short's title, rounded views and age only, never its channel or length. Channels, playlists and "People also watched" shelves are left out.
+- **details:** InnerTube `player`, WEB client. Gives the publish date and time to the second, likes, category, live start and end, whether it is a Short, tags, the original title and the full description, and the channel's name, id and @handle for a row whose list did not give them (a Short). A name the list gave stays, since it can name several collaborating channels. Fetched for every loaded row.
+- **social:** InnerTube `next`. Gives the comment count and the channel's subscribers, both rounded as YouTube shows them. Fetched only while a column, the filter or the sort uses them. A channel's subscribers are kept per channel, so other videos of that channel need no request for them. The same answer says whether the channel is verified, which is fetched only for rows whose list does not say (Shorts, the feed) and only while the verified field is used.
 - **streams:** InnerTube `player`, IOS client, metadata only. Gives the caption languages and the highest resolution, frame rate and the codecs. Fetched only while used.
 - **computed:** views per day and likes per 100 views.
 
@@ -46,7 +46,7 @@ A value that is not known yet is left out of a row's JSON. `rows --cells` gives 
 - **During playback:** it keeps going, at Darwin's background priority (low CPU, disk and network priority). Anything that needs yt-dlp waits until no video plays.
 - **Threads:** there is no worker thread at start. One starts when there is something to fetch and ends when nothing is left, so an idle app has none. It has its own stop flag, not the one-slot flag of the extractor's jobs.
 - **Refusals:** an HTTP 429 or 403, or a bot check ("confirm you're not a bot", Google's "sorry" page) stops all fetching. The fetcher says why in `enrich`, in the window's footer ("Details stopped: …") and in app.log, and stays stopped until `enrich start` or the window's button. It never retries around a refusal and never switches to another client to get past it. Three failed requests in a row (the network, an unreadable answer) stop it the same way. A video YouTube has nothing for (removed, private, members only, behind an age gate) is skipped for the session; it does not stop the rest.
-- **Refresh:** views and likes are fetched again when the details are more than a day old.
+- **Refresh:** views and likes are fetched again when the details are more than a day old. Details cached by a version that did not keep the channel are fetched once more for a row that has none (`channel_asked` in the cached entry); a video YouTube names no channel for is not asked again.
 - **Plays:** the answer yt-dlp already gives for a played video (its JSON) fills that video's details, exact comment and subscriber counts, captions and formats, in its row and in the cache, at no request of its own.
 
 `enrich status` gives the progress: state, the current request, what is still pending per source, what was done this session, requests in the last hour, and seconds until the budget allows the next. The socket has no push, so clients poll it; the window gets each change as it happens and has no timer.
@@ -101,7 +101,7 @@ One line, in the style of the Everything search tool, applied to the loaded rows
 | `is:short`, `live:no`, `has:captions`       | yes-or-no fields; a known, non-empty field                    |
 | `likes:unknown`                             | rows whose value is not known yet                             |
 
-A plain word searches the titles (the original and the listed one) and the channel's name. A word with a colon that is not a field (`re:zero`) is an error; put it in quotes to search for the text.
+A plain word searches the titles (the original and the listed one) and the channel's name. While a Short's channel is not known, a word its titles lack leaves it unknown rather than not a match. A word with a colon that is not a field (`re:zero`) is an error; put it in quotes to search for the text.
 
 **Unknown values.** A row whose value is not known yet is never counted as a match, not even under `!`. Every row is a match, not a match, or unknown, and the summary counts them: "12 match among 160 loaded results · 30 not known yet".
 
@@ -165,4 +165,4 @@ The window and these methods work on the same table, so a change from either sho
 
 The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`) and shows either a table or a plain list of lines, which is how the feed, history and Watch Later use it.
 
-`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-scroll.ts` measures scrolling.
+`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.
