@@ -226,10 +226,10 @@ The results used to be hidden while a video played; now both windows are on scre
 | Idle, no window (app) | 12.1 | 12.0 |
 | 20 results (app) | 22.8 | 22.8 |
 | 500 results (app) | 24.2 | 24.1 |
-| Playing: app | 25.1, results hidden | 24.9, results on screen |
+| Playing the first video: app | 25.1, results hidden | 24.9, results on screen |
 | Playing: player process | 17.1 | 17.2 |
 | Playing: decoder service | 95.6 | 95.5 |
-| After stop (app) | 25.2, results hidden | 25.0, results on screen |
+| After its stop (app) | 25.2, results hidden | 25.0, results on screen |
 | After a second video and stop (app) | 25.2 | 25.5 |
 
 - **The second window on screen costs nothing measurable**, and neither does keeping the results visible: they are drawn once and not again while the video plays (`video-window.ts` counts the draws: none in 3 s). The app used 0.02 % of a CPU core while playing, before and after.
