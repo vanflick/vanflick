@@ -937,8 +937,11 @@ pub fn cell_text(v: &Val, kind: Kind) -> String {
 pub fn default_width(f: usize) -> u32 {
     match FIELDS[f].name {
         "rank" => 40,
-        "title" | "title_search" => 290,
-        "channel" => 150,
+        // The columns shown at first fit the window's first width together (855 points).
+        "title" => 230,
+        "channel" => 120,
+        "language" => 90,
+        "title_search" => 290,
         "snippet" | "description" | "tags" | "chapters" | "url" => 260,
         "likes_per_100_views" => 110,
         "captions" | "category" | "handle" | "codecs" | "channel_id" => 140,
@@ -1317,6 +1320,8 @@ mod tests {
         );
         let at = |n: &str| FIELDS.iter().filter(|f| f.shown).position(|f| f.name == n).unwrap();
         assert_eq!(at("language"), at("duration_s") + 1, "shown beside the length");
+        let first: u32 = (0..FIELDS.len()).filter(|&i| FIELDS[i].shown).map(default_width).sum();
+        assert!(first <= 855, "the columns shown at first fit the window: {first}");
         assert!(FIELDS.len() < 63, "the window keeps a bit per field");
     }
 

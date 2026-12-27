@@ -17,7 +17,7 @@
 //   ax                        the first rows as accessibility gives them: each row's cells with label, value and help
 //   axkept                    the cells the last ax gave, read again: a client may hold them after the list has changed
 //   axwalk                    walks every row and cell; how many, and what the walk cost
-//   hover X Y | tip           puts the pointer there; the text of the tooltip that shows now, if any
+//   tip X Y                   the text of the tooltip area there, if there is one
 //   shot PATH                 the window as drawn, as a PNG
 //   scroll SECONDS            scrolls the list down and up, a step per display refresh; CPU and missed refreshes
 //   resize W H | close | show | top (scrolls the list to its first row)
@@ -308,21 +308,17 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       [out addObject:@{@"class" : [r className], @"role" : value_of(r, @selector(accessibilityRole)) ?: @"", @"cells" : cells}];
     }
     reply(@{@"table" : find_table().accessibilityRole ?: @"", @"rows" : @(ax_rows().count), @"first" : out});
-  } else if ([cmd isEqualToString:@"hover"]) {
-    NSPoint p = [w convertPointToScreen:in_window(num(1), num(2))];
-    CGWarpMouseCursorPosition(CGPointMake(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y));
-    after();
   } else if ([cmd isEqualToString:@"tip"]) {
-    __block NSString *text = @"";
-    for (NSWindow *t in NSApp.windows) {
-      if (!t.visible || ![t.className containsString:@"ToolTip"]) continue;
-      each_view(t.contentView, ^(NSView *v) {
-        if ([v respondsToSelector:@selector(string)]) text = [(NSText *)v string] ?: text;
-        else if ([v respondsToSelector:@selector(stringValue)]) text = [(NSTextField *)v stringValue] ?: text;
-      });
-      if (!text.length) text = value_of(t.contentView, @selector(accessibilityValue)) ?: t.className;
-    }
-    reply(@{@"text" : text});
+    NSTableView *t = find_table();
+    NSPoint p = [t convertPoint:in_window(num(1), num(2)) fromView:nil];
+    NSInteger r = [t rowAtPoint:p], c = [t columnAtPoint:p];
+    NSView *v = r >= 0 ? [t rowViewAtRow:r makeIfNecessary:NO] : nil;
+    NSPoint at = [v convertPoint:p fromView:t];
+    NSString *text = @"";
+    for (NSTrackingArea *a in v.trackingAreas)
+      if (c >= 0 && [[a.owner className] containsString:@"ToolTip"] && NSPointInRect(at, a.rect))
+        text = [(id<NSViewToolTipOwner>)v view:v stringForToolTip:0 point:at userData:(void *)t.tableColumns[(NSUInteger)c].identifier.integerValue];
+    reply(@{@"text" : text ?: @""});
   } else if ([cmd isEqualToString:@"axkept"]) {
     long texts = 0, parents = 0;
     for (id<NSAccessibility> c in kept_cells) {

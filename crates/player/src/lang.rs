@@ -71,10 +71,10 @@ fn name_in(l: &Owned, code: &str) -> Option<String> {
 }
 
 struct Names {
-    /// In the system's language.
-    system: String,
-    /// In lower case, for the filter: in the system's language and in English.
-    lower: [String; 2],
+    /// In the system's language, a country by its code: "English (US)", as YouTube writes it and short enough for a cell.
+    shown: String,
+    /// In lower case, for the filter: as shown, and in full in the system's language and in English.
+    lower: [String; 3],
 }
 
 /// The names of a code, looked up once: a table has few languages and draws them often.
@@ -84,11 +84,17 @@ fn names(code: &str) -> &'static Names {
     if let Some(n) = known.get(code) {
         return n;
     }
-    let system = name_in(&locale(None), code).unwrap_or_else(|| code.to_string());
+    let l = locale(None);
+    let system = name_in(&l, code).unwrap_or_else(|| code.to_string());
+    let shown = match code.split_once('-') {
+        Some((language, country)) if country.len() == 2 => name_in(&l, language).map(|n| format!("{n} ({})", country.to_uppercase())),
+        _ => None,
+    }
+    .unwrap_or_else(|| system.clone());
     let english = name_in(&locale(Some("en")), code).unwrap_or_default();
     let n: &'static Names = Box::leak(Box::new(Names {
-        lower: [system.to_lowercase(), english.to_lowercase()],
-        system,
+        lower: [shown.to_lowercase(), system.to_lowercase(), english.to_lowercase()],
+        shown,
     }));
     known.insert(code.into(), n);
     n
@@ -96,7 +102,7 @@ fn names(code: &str) -> &'static Names {
 
 /// "Japanese" for "ja", in the system's language; the code itself when macOS has no name for it.
 pub fn name(code: &str) -> &'static str {
-    &names(code).system
+    &names(code).shown
 }
 
 /// The language without its region or script: "en" of "en-US".
@@ -153,7 +159,7 @@ mod tests {
         assert_eq!(name_in(&en, "ja").as_deref(), Some("Japanese"));
         assert_eq!(name_in(&en, "en-US").as_deref(), Some("English (United States)"));
         assert_eq!(name_in(&locale(Some("de")), "ja").as_deref(), Some("Japanisch"));
-        assert!(!name("ja").is_empty());
+        assert!(!name("ja").is_empty() && name("en-US").ends_with(" (US)"));
     }
 
     #[test]
@@ -174,5 +180,6 @@ mod tests {
         assert!(!matches("en", "en-us", false) && matches("en-US", "en-us", false));
         assert!(matches("he", "iw", false));
         assert!(!matches("en-US", "en", true) && matches("en-US", "en-us", true) && matches("ja", "japanese", true));
+        assert!(matches("en-US", "united states", false));
     }
 }

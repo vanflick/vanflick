@@ -304,7 +304,7 @@ await sleep(0.3);
 t = await table();
 check(
   "dragging an edge resizes it",
-  Math.abs((t.columns.find((c) => c.field === "title")?.width ?? 0) - 210) <= 4,
+  Math.abs((t.columns.find((c) => c.field === "title")?.width ?? 0) - 150) <= 4,
   t.columns,
 );
 v = await views();
@@ -324,7 +324,7 @@ check(
 await drive("resize 1250 520");
 await shot("07-more-columns");
 await drive("mainmenu Table|Columns|Default Columns");
-check("the default columns come back", (await table()).columns.length === 7);
+check("the default columns come back", (await table()).columns.length === 8);
 
 // ---- Each header menu's terms
 const chosen = (await ids())[1] ?? "";
@@ -435,13 +435,10 @@ check("or that the original track gives it", language(2)?.help.includes("origina
 check("a cell with nothing more to say has no help", one?.cells[1]?.help === "", one?.cells[1]);
 v = await views();
 const cell = v.columns.find((c) => c.title === "Language") ?? { x: 0, w: 0 };
-await drive(`hover ${cell.x + 20} ${v.row0_y + v.row_h}`);
-let tip = "";
-for (let i = 0; i < 25 && !tip; i++) {
-  await sleep(0.2);
-  tip = String((await drive("tip")).text);
-}
+const tipAt = async (c: { x: number }) => String((await drive(`tip ${c.x + 20} ${v.row0_y + v.row_h}`)).text);
+const tip = await tipAt(cell);
 check("the tooltip says it too", tip.startsWith("Inferred"), tip);
+check("other cells have none", (await tipAt(v.columns[1] ?? { x: 0 })) === "");
 await drive("ax");
 await cli("search", "tokyo", "--show");
 const old = await drive("axkept");
@@ -487,7 +484,7 @@ await until("a row opens its own video", async () => app.asked().includes(feed[3
 await cli("stop");
 await app.front();
 await cli("search", "tokyo", "--show");
-await until("a search again", async () => (await views()).columns.length === 7, 5);
+await until("a search again", async () => (await views()).columns.length === 8, 5);
 t = await table();
 check("with its sort and filter back", t.filter === "length>5m" && keys(t) === "-views", t);
 await app.quit();
