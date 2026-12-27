@@ -68,10 +68,56 @@ After:
 | H.264 60 fps, 2, 160 | 2 | 6 | 4 | -18 | 5 | 4 | 2 | |
 | VP9 60 fps, file, 2, 160 | 7 | 23 | 12 | 4 | 4 | | see below | 8 |
 
-**Open: changing the output at a speed other than 1 can stop the player.** In the one cell marked "see below" the new sink took no sound and the picture stopped, or the player process crashed on memory that had been overwritten. Six tries each on that cell alone (speed 2): the build before this change failed 2 and the one after 3; without GStreamer's scaletempo 6 and 5. So it is older than this change, and is in moving the sound to another sink (`Session::reroute_audio`), or in the made-up second device: no real second output was available. A crash was also seen once on starting again at another speed after such a move at speed 1. When it did not fail, sound and picture were in step (-1 to 4 ms). Apple's guard allocator (`libgmalloc`) did not catch it in four runs. To be looked at on its own, with two real devices.
+In the one cell marked "see below" the player stopped or crashed; that is fixed since, see [Moving to another output](#moving-to-another-output).
 
 At a speed other than 1 a single marker moves by some 10 ms: scaletempo joins pieces of 30 ms. The first frame after a seek is shown at once and then stands for the device's delay, until its sound is heard.
 
 From a seek to the first new frame, eight places in a real video, keyframes 5.3 s apart at 2160p30 and 2 s at 1080p60: 29 ms before and 37 ms after at 2160p, 13 and 19 ms at 1080p (medians).
 
 Memory (MB, physical footprint of the whole tree, medians, two runs each, the build before and after in alternating order, the 1080p60 VP9 fixture): idle 16.8 · 12.0 before, 11.9 · 12.0 after; playing 129.6 · 129.4 before, 129.6 · 129.1 after; after `stop` 16.2 · 16.1 before, 16.1 · 15.9 after. No timer was added: the delay comes from property listeners, and the reading is taken in the watchdog's tick, which only runs while a video is loaded.
+
+## Moving to another output
+
+Until 2026-12-27 a change of the output device could crash the player process on overwritten memory, or leave the picture standing with no sound. It was found at speed 2 and is not tied to a speed: the speed only changes who is waiting for what at that moment. The cause was the way this app moved the sound to a new sink (`Session::reroute_audio`), against two properties of GStreamer's clocks. The device, real or made up, has no part in it.
+
+**1. The old sink was closed while its clock was still in use.** The pipeline's clock is the audio sink's own. After the swap it stays the old sink's for some 20 ms: the new sink waits on it before its first sample, and the thread that hands frames to the layer reads it for every frame. Reading it goes into the sink's ring buffer with no lock and no reference (`gst_audio_base_sink_get_time`, 1.28.8), and closing a sink frees that ring buffer. The app closed the old sink at once, on another thread. Who was reading then used freed memory: locking and unlocking a mutex in memory that by then belonged to something else is what overwrote it. That is why the earlier crash reports named so many places (freeing caps in audioconvert, in the audio sink and in playsink, and once an Objective-C method cache on the main thread): they are where the damage was found, not where it was done. AddressSanitizer, loaded into the player, stopped it at the place itself, in the eighth move:
+
+```
+pthread_mutex_unlock                    (the mutex pointer is freed memory)
+gst_audio_ring_buffer_is_acquired
+gst_audio_ring_buffer_delay
+gst_audio_base_sink_get_time            the old sink's clock
+gst_clock_get_time
+gst_system_clock_id_wait_jitter
+gst_base_sink_wait_clock
+gst_audio_base_sink_sync_latency        the new sink, before its first sample
+gst_audio_base_sink_render
+```
+
+A third form of it, seen once and sampled while it lasted: the same call waited for good on that freed mutex, and the player answered nothing any more.
+
+Now the old sink stays open, playing silence, until nothing holds its clock any more (`retire` in `engine.rs`: the clock's reference count is down to the sink's own and the one doing the counting), and is closed then. The same could happen, less often, wherever a pipeline is closed while the picture's thread still reads its clock: on a restart for a new option or speed, and on the retry of a refused start. Readings and closing now exclude each other (`CLOCK` in `engine.rs`).
+
+**2. The pipeline took the new clock with an old time.** With the first fault gone the picture still stood still, or sound and picture parted, in 6 of 16 moves. A sink that joins a playing pipeline starts asynchronously: the pipeline goes to PAUSED and back to PLAYING by itself, and that way does not note how far it had come, which it does only on a real pause. It then set the new clock to the running time of the last real pause: 3.2 s when the last frame shown was at 5.9 s. Sound and picture waited until that time had passed again. The new sink now joins without a preroll (`async` off until it has joined), so the pipeline stays in PLAYING and the pause and play that follow the lost clock note the time.
+
+**Before and after**, on the same machine (`moon run measure:moves`: 72 moves, 6 each playing and paused in every cell, one player per cell; the second output is made up, the first under another name):
+
+| Speed, clip, device delay | failed before | failed after | sound late after, ms |
+| --- | --- | --- | --- |
+| 1, VP9 30 fps, 160 | 2 of 12 | 0 of 12 | 1 |
+| 1, H.264 60 fps, 0 | 0 of 12 | 0 of 12 | -11 to 0 |
+| 1.25, VP9 60 fps, 160 | 6 of 12 | 0 of 12 | -12 to 7 |
+| 1.25, H.264 30 fps, 160 | 1 of 12 | 0 of 12 | -16 to 6 |
+| 2, VP9 60 fps in one file, 160 | 0 of 12 | 0 of 12 | 3 to 14 |
+| 2, H.264 60 fps, 0 | 0 of 12 | 0 of 12 | -4 to 14 |
+| all | 9 of 72 | 0 of 72 | |
+
+"Before" is the build of pull request 35. A failure there also starts a new player, and one that hung (ended by hand after 9 minutes) counts for several moves, so its rate is rough; the earlier runs on the fifth cell alone failed 3 of 30. Another 72 moves of the new build under AddressSanitizer: no failure and no report. With an output that goes silent at the moment of the move, as headphones that are switched off (`AVSYNC_GONE=1`), 12 of 12 worked; the old sink then does not let go, and the stream restarts at its position instead (`how: restarted`), as it does while paused.
+
+Not covered: two real devices, and Bluetooth, whose devices can take seconds to come and go. The stand-in runs the same code in the app and in GStreamer, and both causes were found there, not in a device.
+
+Memory (MB, physical footprint of the whole tree, medians, two runs each in alternating order, the 1080p60 VP9 fixture, the build before and after): idle 11.9 before, 12.1 after; playing 130.3 · 130.1 before, 130.6 · 130.3 after; after `stop` 17.5 · 17.0 before, 17.4 · 17.1 after.
+
+## When the player process dies all the same
+
+The player tells the app its position about once a second. If its process ends unexpectedly, the video's window says "The player stopped unexpectedly at 1:23. Press Space to go on from there."; Space, Play/Pause in the menu, `resume` and `toggle` play the video again from that place, with the same codec, sound language and mute. `status` has the place in `resume_s`. Before, it said to play the video again and the place was lost. The last cell of `measure:moves` kills a player and goes on; so does `video-window.ts`.

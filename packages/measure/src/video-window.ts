@@ -369,9 +369,20 @@ check("which keeps its place", same(place(await video()), small), await video())
 await cli("options", "--reset");
 await playing("the picture again");
 
-// ---- The player process dies
+// ---- The player process dies: the app says so, and Space goes on from the same place
+await cli("seek", "5");
+await sleep(2.5);
+const was = Number((await status()).position_s);
 Bun.spawnSync(["/bin/kill", "-9", String((await status()).player_pid)]);
-await until("a player that dies says so in its window", async () => (await said()).includes("ended unexpectedly"), 5);
+await until("a player that dies says so in its window", async () => (await said()).includes("stopped unexpectedly"), 5);
+const kept = Number((await status()).resume_s);
+check("and the place is kept", Math.abs(kept - was) < 1.6, { was, kept });
+await drive("use video");
+await drive("key 49");
+await playing("Space plays it again");
+check("from that place", Number((await status()).position_s) >= kept - 0.1, { kept, now: (await status()).position_s });
+Bun.spawnSync(["/bin/kill", "-9", String((await status()).player_pid)]);
+await until("a second death says so too", async () => (await said()).includes("stopped unexpectedly"), 5);
 await cli("stop");
 check("stop closes it", (await video()) === null);
 const file = join(app.scratch, "video-window.json");
