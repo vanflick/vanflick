@@ -141,3 +141,21 @@ The table keeps fetched details for 30 days (docs/table.md). Two ways to keep th
 - **SQLite's cost stays flat** (its pages stay on disk; only the capped page cache and a statement are in memory), while an index grows with every video the cache holds. Thirty days of browsing reach thousands of videos, so the cache uses SQLite (`crates/player/src/cache.rs`).
 - **Its code costs nothing extra.** `/usr/lib/libsqlite3.dylib` is in the shared cache and already mapped into the app by AppKit (`vmmap`), so only its heap counts.
 - Neither gives the memory back to macOS when closed: malloc keeps the freed pages for the process's next allocations. The connection is opened when rows are listed or details are fetched and closed when the fetching ends.
+
+## The search results table, 2026-12-26 (M1)
+
+The table's rows, their fetched details and the fetcher (docs/table.md), measured with `packages/measure/src/table.ts` on an M1 Mac mini (16 GB, macOS 26.7.2). The builds were debug builds answering from synthetic replay files (`table-fixtures.ts`: a description of about 1.5 KB, 15 tags, 21 formats and 2 caption tracks per video), so nothing went to YouTube. "Before" is main from before the table (70e765b); "after" is main with it (3925875). In the after build, each row count was measured once every row had its details, comments, subscribers, captions and formats (the columns shown asked for all three requests). Values are the app process's physical footprint in MB, medians of 10 one-second samples. Raw numbers: [memory-2026-12-26-table.json](memory-2026-12-26-table.json).
+
+|                                                    | Before (rows as text) | After (typed rows, filled) |
+| -------------------------------------------------- | --------------------- | -------------------------- |
+| Idle, no window                                    | 12.1                  | 11.8                       |
+| 20 rows                                            | 19.1                  | 19.2                       |
+| 160 rows                                           | 19.5                  | 19.7                       |
+| 500 rows (before: 488, it drops Shorts)            | 19.5                  | 20.9                       |
+| Playing the local fixture while 500 rows are fetched: app | 19.7 (search refused) | 22.3                |
+| the same: player process                           | 22.1                  | 23.0                       |
+
+- **500 fully filled rows cost 1.4 MB more** than 488 rows of text, and 20 rows cost nothing measurable: the window's views dominate (12 to 19 MB when it opens). Details are kept in boxed groups that cost nothing until filled.
+- **No thread at idle:** the fetcher's thread ran only while there was work (8 threads at start, 9 while fetching, 6 once idle in a local run).
+- **During playback** the before build refused the search, so its app held no new list. The after build listed 500 new rows and fetched their details while the video played (at background priority), at 2.6 MB more for the app. The player process was within 1 MB.
+- The cache (SQLite) adds about 0.35 MB once opened, measured above.
