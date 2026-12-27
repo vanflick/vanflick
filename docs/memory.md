@@ -201,3 +201,18 @@ Scrolling 500 filled rows with the default columns, 40 points per display refres
 - **Nothing runs while nothing changes:** no timer and no thread were added.
 - "Missed" counts display-link callbacks that came late in the app. Frames the window server dropped later are not visible to an app.
 - Raw numbers: [memory-2026-12-27-table-view.json](memory-2026-12-27-table-view.json).
+
+## The remembered layout, 2026-12-27 (M1)
+
+Before (main at c4659d8) and after, on the M1 Mac mini with `packages/measure/src/table.ts` as in the section above, one run each. App process, MB:
+
+|                                               | Before | After |
+| --------------------------------------------- | ------ | ----- |
+| Idle, no window                               | 12.0   | 12.0  |
+| 20 rows                                       | 23.2   | 23.3  |
+| 160 rows                                      | 23.6   | 23.9  |
+| 500 rows                                      | 24.7   | 25.0  |
+| Playing while 500 rows are fetched            | 25.9   | 26.2  |
+| Largest while the rows were listed and filled | 27.6   | 27.8  |
+
+The app keeps the text it last wrote (under 3 KB). A write is a thread that lives for about a second after a change; nothing runs otherwise. An earlier run of the same build, stopped because another test was running beside it, read 14.2 MB idle, so take differences of a few tenths as equal. Raw numbers: [memory-2026-12-27-layout.json](memory-2026-12-27-layout.json).

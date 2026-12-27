@@ -11,6 +11,7 @@ mod extractor;
 mod feeds;
 mod ffi;
 mod filter;
+mod layout;
 mod link;
 mod locate;
 mod mcp;
@@ -676,6 +677,7 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let columns = take_opt(&mut args, "--columns");
     let visible = take_opt(&mut args, "--visible");
     let resort = take_flag(&mut args, "--resort");
+    let reset = take_flag(&mut args, "--reset");
     let select = take_opt(&mut args, "--select");
     if !args.is_empty() {
         return usage();
@@ -712,6 +714,9 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
     if resort {
         p["resort"] = json!(true);
+    }
+    if reset {
+        p["reset"] = json!(true);
     }
     if let Some(ids) = select {
         p["select"] = json!(list_arg(&ids));

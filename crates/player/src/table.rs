@@ -72,6 +72,11 @@ pub struct Table {
     /// The search's sort and filter while another list (the feed, history, Watch Later) is shown: those start in their
     /// own order, unfiltered, and the next search gets its own back.
     search_setup: Option<(Vec<SortKey>, String, Filter)>,
+    /// Counts changes of the columns, the sort and the filter, so layout.rs knows when there is something to write.
+    pub revision: u64,
+    /// The filter was set before this list was: from the last time the app ran, or for an earlier list. The window then
+    /// says that it hides rows (`filter_notice`).
+    filter_kept: bool,
 }
 
 impl Default for Table {
@@ -96,6 +101,8 @@ impl Table {
             selected: Vec::new(),
             fetching: true,
             search_setup: None,
+            revision: 0,
+            filter_kept: false,
         }
     }
 
@@ -114,6 +121,7 @@ impl Table {
             );
             self.search_setup.get_or_insert(own);
         }
+        self.filter_kept = !self.filter.is_empty();
         self.kind = Some(kind);
         self.selected.clear();
         self.rows.clear();
@@ -298,6 +306,7 @@ impl Table {
     /// new order now. An empty list is YouTube's order.
     pub fn set_sort(&mut self, keys: Vec<SortKey>) {
         self.sort = keys;
+        self.revision += 1;
         self.resort();
     }
 
@@ -305,6 +314,8 @@ impl Table {
     pub fn set_filter(&mut self, text: &str) -> Result<(), filter::ParseError> {
         self.filter = filter::parse(text)?;
         self.filter_text = text.trim().to_string();
+        self.filter_kept = false;
+        self.revision += 1;
         self.resort();
         Ok(())
     }
@@ -312,6 +323,21 @@ impl Table {
     /// The shown columns, in order.
     pub fn set_columns(&mut self, cols: Vec<Column>) {
         self.columns = cols;
+        self.revision += 1;
+    }
+
+    /// The columns, the sort and the filter of a new table.
+    pub fn reset(&mut self) {
+        self.columns = default_columns();
+        self.sort.clear();
+        self.filter_text.clear();
+        self.filter = Filter::default();
+        self.filter_kept = false;
+        if let Some(search) = &mut self.search_setup {
+            *search = Default::default();
+        }
+        self.revision += 1;
+        self.resort();
     }
 
     /// Work the shown order out again from the filter and the sort (the Re-sort button).
@@ -460,7 +486,7 @@ impl Table {
                 Some(w) => json!({"field": FIELDS[c.field].name, "width": w}),
                 None => json!({"field": FIELDS[c.field].name}),
             }).collect::<Vec<_>>(),
-            "sort": self.sort.iter().map(|k| json!({"field": FIELDS[k.field].name, "descending": k.descending})).collect::<Vec<_>>(),
+            "sort": sort_json(&self.sort),
             "filter": self.filter_text,
         })
     }
@@ -492,9 +518,52 @@ impl Table {
         if let (Some(t), Some(f)) = (filter_text, filter) {
             self.filter_text = t;
             self.filter = f;
+            self.filter_kept = false;
         }
+        self.revision += 1;
         self.resort();
         Ok(())
+    }
+
+    /// What layout.rs keeps: each kind of list's columns, sort and filter, without what is as in a new table (so a later
+    /// version's default columns arrive). Only a search has a layout; the other lists are plain.
+    pub fn layout_json(&self) -> Value {
+        let mut v = self.view_json();
+        if let Some((sort, filter, _)) = &self.search_setup {
+            v["sort"] = sort_json(sort);
+            v["filter"] = json!(filter);
+        }
+        let o = v.as_object_mut().expect("an object");
+        if self.columns == default_columns() {
+            o.remove("columns");
+        }
+        o.retain(|_, x| *x != json!([]) && *x != json!(""));
+        if o.is_empty() { json!({}) } else { json!({"search": v}) }
+    }
+
+    /// Take the layout back (all of it or nothing), before the first list.
+    pub fn restore_layout(&mut self, lists: &Value) -> Result<(), String> {
+        let lists = lists.as_object().ok_or("no lists")?;
+        match lists.get("search") {
+            Some(v) if v.is_object() => self.apply_view(v),
+            Some(_) => Err("the search's layout is not an object".into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Said in the window while a filter that was there before this list hides rows of it, so they never look missing;
+    /// empty otherwise. A filter typed for the list says it by itself.
+    pub fn filter_notice(&self) -> String {
+        let (all, hidden) = (self.rows.len(), self.rows.len() - self.order.len());
+        if !self.filter_kept || hidden == 0 {
+            return String::new();
+        }
+        let what = match (hidden == all, hidden) {
+            (true, 1) => "the only loaded result".to_string(),
+            (true, n) => format!("all {n} loaded results"),
+            (false, n) => format!("{n} of {all} loaded results"),
+        };
+        format!("Your earlier filter is still on and hides {what}")
     }
 
     /// How much of the loaded rows is shown: "12 match among 160 loaded results · 30 not known yet".
@@ -530,6 +599,14 @@ impl Table {
             "text": text,
         })
     }
+}
+
+fn sort_json(keys: &[SortKey]) -> Value {
+    json!(
+        keys.iter()
+            .map(|k| json!({"field": FIELDS[k.field].name, "descending": k.descending}))
+            .collect::<Vec<_>>()
+    )
 }
 
 /// "3 rows out of order".
@@ -758,6 +835,45 @@ mod tests {
         );
         assert_eq!(ids(&t), ["b", "a"]);
         assert_eq!(t.filter_text(), "views>=5");
+    }
+
+    #[test]
+    fn a_filter_from_before_says_that_it_hides_rows() {
+        let mut t = Table::new();
+        t.restore_layout(&json!({"search": {"filter": "views>=5"}})).unwrap();
+        assert_eq!(t.filter_notice(), "", "nothing is listed yet");
+        let rows = || vec![row("a", "a", Some(5)), row("b", "b", Some(1)), row("c", "c", None)];
+        t.replace(ListKind::Search("q".into()), rows());
+        assert_eq!(t.filter_notice(), "Your earlier filter is still on and hides 2 of 3 loaded results");
+        t.set_sort(parse_sort(&json!(["title"])).unwrap());
+        assert!(!t.filter_notice().is_empty(), "a sort does not make the filter new");
+        t.set_filter("views>=5").unwrap();
+        assert_eq!(t.filter_notice(), "", "typed for this list");
+        t.replace(ListKind::Search("r".into()), vec![row("b", "b", Some(1)), row("d", "d", None)]);
+        assert!(t.filter_notice().ends_with("hides all 2 loaded results"));
+        t.set_filter("").unwrap();
+        assert_eq!((t.filter_notice().as_str(), t.len()), ("", 2));
+        t.replace(ListKind::Search("s".into()), rows());
+        assert_eq!(t.filter_notice(), "", "no filter, nothing to say");
+    }
+
+    #[test]
+    fn a_reset_is_a_new_table_with_the_same_rows() {
+        let mut t = table();
+        t.set_filter("views>=5").unwrap();
+        t.set_sort(parse_sort(&json!(["-views"])).unwrap());
+        t.set_columns(parse_columns(&json!([{"field": "title", "width": 90}])).unwrap());
+        let before = t.revision;
+        t.reset();
+        assert!(t.revision > before);
+        assert_eq!(t.view_json(), Table::new().view_json());
+        assert_eq!(t.layout_json(), json!({}), "nothing to keep");
+        assert_eq!(ids(&t), ["a", "b", "c", "d"]);
+        // While another list is shown, the search's sort and filter that wait are reset too.
+        t.set_filter("views>=5").unwrap();
+        t.replace(ListKind::Feed, vec![]);
+        t.reset();
+        assert_eq!(t.layout_json(), json!({}));
     }
 
     #[test]

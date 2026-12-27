@@ -1271,6 +1271,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
     };
     json!({
         "summary": if t.is_search() || t.arranged() { t.counts_text(&t.counts()) } else { String::new() },
+        "filter_notice": t.filter_notice(),
         "out_of_order": stale,
         "details": details,
         "details_stopped": stopped.is_some() || c.fetcher.paused,
@@ -1339,7 +1340,8 @@ fn table_state(c: &Ctl) -> Value {
     v
 }
 
-/// The `table` method: set any of sort, filter, columns, visible and select, or resort; all checked before anything changes.
+/// The `table` method: reset, then set any of sort, filter, columns, visible and select, or resort; all checked before
+/// anything changes.
 fn table_method(params: &Value) -> Result<Value, String> {
     let sort = params.get("sort").map(crate::table::parse_sort).transpose()?;
     let columns = params.get("columns").map(crate::table::parse_columns).transpose()?;
@@ -1355,6 +1357,7 @@ fn table_method(params: &Value) -> Result<Value, String> {
         None => None,
     };
     let resort = params.get("resort").and_then(Value::as_bool).unwrap_or(false);
+    let reset = params.get("reset").and_then(Value::as_bool).unwrap_or(false);
     let select: Option<Vec<&str>> = match params.get("select") {
         Some(v) => Some(
             v.as_array()
@@ -1364,9 +1367,12 @@ fn table_method(params: &Value) -> Result<Value, String> {
         None => None,
     };
     let mut c = ctl().lock().unwrap();
-    let changes = columns.is_some() || sort.is_some() || filter.is_some() || select.is_some() || resort;
+    let changes = columns.is_some() || sort.is_some() || filter.is_some() || select.is_some() || resort || reset;
     {
         let mut t = table();
+        if reset {
+            t.reset();
+        }
         if let Some(cols) = columns {
             t.set_columns(cols);
         }
@@ -1385,6 +1391,7 @@ fn table_method(params: &Value) -> Result<Value, String> {
         if let Some(ids) = select {
             t.select(&ids);
         }
+        crate::layout::touch(t.revision);
     }
     kick_fetcher(&mut c); // a column, the filter or the sort may use fields fetched only while used
     if changes {
@@ -1907,7 +1914,11 @@ fn view_method(params: &Value) -> Result<Value, String> {
         }
         "load" => {
             let v = crate::views::find(&data, &c.config_dir, need()?)?;
-            table().apply_view(&v)?;
+            {
+                let mut t = table();
+                t.apply_view(&v)?;
+                crate::layout::touch(t.revision);
+            }
             kick_fetcher(&mut c);
             show_table(&c);
             Ok(table_state(&c))
@@ -1952,6 +1963,7 @@ fn forward(method: &str, params: &Value) -> Result<Value, String> {
 
 fn quit(why: &str) {
     log(&format!("quitting: {why}"));
+    crate::layout::flush();
     {
         let mut c = ctl().lock().unwrap();
         if let Some(x) = c.fetcher.cancel.take() {
@@ -2213,6 +2225,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let extractor_settings = settings.extractor.clone();
     let prefs = Prefs::load(&crate::options::state_path(), Prefs::from_settings(&settings));
     tableview::init(&config_dir);
+    crate::layout::start();
     let _ = CTL.set(Arc::new(Mutex::new(Ctl {
         player: None,
         error: None,

@@ -1,0 +1,136 @@
+{
+  "before": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 23.2,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 20,
+        "fetch_s": 10,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 20,
+          "streams": 20,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.6,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 160,
+        "fetch_s": 67,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 160,
+          "streams": 160,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24.7,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 500,
+        "fetch_s": 161,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 500,
+          "streams": 500,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 25.9,
+        "player_mb": 23,
+        "peak_mb": 27.6,
+        "enrich": "running"
+      }
+    ]
+  },
+  "after": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 23.3,
+        "player_mb": null,
+        "peak_mb": 27.8,
+        "loaded": 20,
+        "fetch_s": 10,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 20,
+          "streams": 20,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.9,
+        "player_mb": null,
+        "peak_mb": 27.8,
+        "loaded": 160,
+        "fetch_s": 67,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 160,
+          "streams": 160,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 25,
+        "player_mb": null,
+        "peak_mb": 27.8,
+        "loaded": 500,
+        "fetch_s": 161,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 500,
+          "streams": 500,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 26.2,
+        "player_mb": 23,
+        "peak_mb": 27.8,
+        "enrich": "running"
+      }
+    ]
+  }
+}

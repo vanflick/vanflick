@@ -17,7 +17,15 @@ The window lists search results as a table you can sort, filter and copy like a 
 
 New Videos, History and Watch Later are listed as before, one line per video in their own order, without the filter bar. The search's sort and filter wait until the next search.
 
-The columns, the sort and the filter are not kept when the app quits; save them as a view.
+## The layout is remembered
+
+After quitting and opening the app again, the table has the last columns with their order and widths, the last sort and the last filter. Nothing needs to be saved for that; a saved view is for switching between layouts.
+
+- **A filter from before never hides rows silently.** While a filter that was there before the list (from the last time, or from an earlier search) hides rows of it, a line under the filter bar says "Your earlier filter is still on and hides 14 of 20 loaded results", with a Clear Filter button. Typing another filter ends it.
+- **Reset Table Layout** (Table menu, or `vanflick table --reset`) goes back to the default columns and widths, YouTube's order and no filter. Saved views stay.
+- **Where:** `layout.json` in the app's data folder (`crates/player/src/layout.rs`), not `state.json`, whose writer keeps only the playback options and drops every other key, and never the settings folder. It holds field names, widths, the sort and the filter bar's text. Search words are never written.
+- **When:** about a second after a change, once for many changes in a row (dragging a column's edge, typing), and when the app quits. A thread does it and ends; there is no timer, and nothing is written when the layout is the one the file has.
+- **A file that cannot be read,** or that another version wrote, is left out: the table starts with the default layout, app.log says why, and no error window appears.
 
 ## Rows
 
@@ -58,8 +66,6 @@ Checked against YouTube on 2026-12-26 with a debug build, 9 requests spaced 4.5 
 Details stay on this Mac for 30 days in `table-cache.sqlite` in the app's data folder, so a video seen again costs no request. Rows are filled from it as soon as they are listed. It holds video ids, their fetched fields, and channel ids with their subscribers; search words are never stored. `vanflick cache clear` (or the app menu's Clear Table Cache) removes the file.
 
 It uses macOS's own SQLite (`/usr/lib/libsqlite3.dylib`, which AppKit has loaded already) with a 256 KB page cache, and the connection is closed when no fetching runs. A compact file of our own was measured against it (docs/memory.md): SQLite held about 0.35 MB whatever the cache's size, while an index of offsets grew with it (2.5 MB at 20,000 videos).
-
-The table's state stays out of `state.json`: `Prefs::save` writes only the playback options and drops every other key.
 
 ## Saved views
 
@@ -127,7 +133,7 @@ While the table is sorted or filtered, scrolling to the end no longer loads the 
 
 | Method  | Command line                                                                                                           | What it does                                                                                                                                                                        |
 | ------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `table` | `vanflick table [--sort views,-published] [--filter '…'] [--columns title,views:90,likes] [--resort] [--visible 0-24] [--select id,id]` | Sets up the table: the shown columns (with widths; `default` for the usual ones), the sort, the filter and the selected rows. Every value is checked before anything changes. Prints the table's state, its summary, what the window says (`window`) and every field. |
+| `table` | `vanflick table [--sort views,-published] [--filter '…'] [--columns title,views:90,likes] [--resort] [--reset] [--visible 0-24] [--select id,id]` | Sets up the table: the shown columns (with widths; `default` for the usual ones), the sort, the filter and the selected rows. Every value is checked before anything changes. Prints the table's state, its summary, what the window says (`window`) and every field. |
 | `rows`  | `vanflick rows [--offset n] [--limit n] [--fields a,b] [--cells]`                                                      | The rows in the shown order, as JSON values or as the text each cell shows.                                                                                                         |
 | `copy`  | `vanflick copy --ids a,b \| --selected \| --all`                                                                                     | Rows as tab-separated text with a header line, which Excel and Numbers paste as cells.                                                                                              |
 | `enrich` | `vanflick enrich [start\|stop\|status]` | The fetcher's progress; start (also after a refusal), stop. |
@@ -145,6 +151,8 @@ The window and these methods work on the same table, so a change from either sho
 | The filter bar and the headers' terms       | `table --filter`                                             |
 | Columns shown, hidden, moved, resized       | `table --columns`                                            |
 | Re-sort                                     | `table --resort`                                             |
+| Clear Filter                                | `table --filter ''`                                          |
+| Reset Table Layout                          | `table --reset`                                              |
 | Selected rows, ⌘C                           | `table --select`, `copy --selected`                          |
 | Return or a double-click                    | `play` with the row's `url`                                  |
 | Search YouTube with These Limits            | `search <query> --youtube-filter --show`                     |
