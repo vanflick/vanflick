@@ -160,8 +160,8 @@ fn is_codec(vcodec: &str, codec: &str) -> bool {
 /// volume-compressed copy (DRC), then the highest bit rate; a dub is never taken for its codec or bit rate. It goes with
 /// each video codec in order, as the best video within the caps, then with any video; best is the highest resolution,
 /// then frame rate, then bit rate. A single stream with both is taken when there is no such pair, or when the separate
-/// sound is only a dub and the single stream is not. A chosen language leaves only the sound in that language. Returns (video or the single stream, separate audio); for audio
-/// only, the sound alone.
+/// sound is only a dub and the single stream is not. A chosen language leaves only the sound in that language. Returns
+/// (video or the single stream, separate audio); for audio only, the sound alone.
 pub fn pick(formats: &[Format], w: &Want) -> Option<(Format, Option<Format>)> {
     let bits = |f: &Format| (f.tbr.unwrap_or(0.0) * 1000.0) as u64;
     let key = |f: &Format| (f.height.unwrap_or(0), (f.fps.unwrap_or(0.0) * 1000.0) as u64, bits(f));
