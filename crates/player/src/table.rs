@@ -301,6 +301,20 @@ impl Table {
         self.filter.counts(self.rows.iter(), rows::now_unix())
     }
 
+    /// Every field in use: the shown columns, the filter's and the sort's.
+    pub fn used_fields(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self
+            .columns
+            .iter()
+            .map(|c| c.field)
+            .chain(self.filter.fields())
+            .chain(self.sort.iter().map(|k| k.field))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// The fields fetched only while used (a shown column, the filter or the sort) that are in use now.
     pub fn on_demand_sources(&self) -> Vec<Source> {
         let mut v: Vec<Source> = self

@@ -72,6 +72,11 @@ pub fn valid_token(t: &str) -> bool {
 /// processes on a playing video.
 static LANE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Wait for the lane and hold it for one request (search pages here, the table's details in enrich.rs).
+pub fn lane() -> std::sync::MutexGuard<'static, ()> {
+    LANE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Fetch one page. `cancel` stops it early. `background`: a video plays, so curl runs at background priority.
 pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>, background: bool) -> Result<Page, Error> {
     let other = Error::Other;
@@ -85,7 +90,7 @@ pub fn fetch(want: &Want, visitor: Option<&str>, cancel: Option<&AtomicBool>, ba
     if let Some(page) = replay(want) {
         return page;
     }
-    let _lane = LANE.lock().unwrap_or_else(|e| e.into_inner());
+    let _lane = lane();
     let mut cmd = Command::new("/usr/bin/curl");
     if background {
         crate::net::background(&mut cmd);

@@ -127,3 +127,17 @@ The video window moved from the player process to the app (docs/playback-options
 - **Audio only is the lightest mode:** 48 MB for the whole tree instead of 172, because no video is decoded and Apple's decoder service does not run.
 - **Software decoding costs 82 MB more for the tree** (231 MB in the player instead of the decoder service's 122), and it stays in the player until it exits, which is why turning hardware decoding back on starts a new player process.
 - **The buffer setting does not change a local file** (no network buffer); it bounds playbin3's network queue for streams.
+
+## The table's cache: SQLite or a file of our own, 2026-12-26 (MacBook, Apple silicon)
+
+The table keeps fetched details for 30 days (docs/table.md). Two ways to keep them were measured with `crates/player/examples/cache_memory.rs`, on synthetic entries of about 2 KB each (the size of a real video's details), 500 lookups per run, two runs each. The MacBook Pro was an Apple M3 Max on macOS 27.3.1. The figure is the process's physical footprint during the lookups, minus before; libsqlite3 was loaded first in both, as AppKit has loaded it in the app.
+
+| Videos in the cache | macOS's SQLite (256 KB page cache) | One JSON line per video, with an index of offsets in memory |
+| ------------------- | ---------------------------------- | ----------------------------------------------------------- |
+| 500                 | 0.34–0.36 MB                       | 0.20–0.22 MB                                                |
+| 5,000               | 0.33–0.36 MB                       | 0.75–0.77 MB                                                |
+| 20,000              | 0.33–0.34 MB                       | 2.33–2.58 MB                                                |
+
+- **SQLite's cost stays flat** (its pages stay on disk; only the capped page cache and a statement are in memory), while an index grows with every video the cache holds. Thirty days of browsing reach thousands of videos, so the cache uses SQLite (`crates/player/src/cache.rs`).
+- **Its code costs nothing extra.** `/usr/lib/libsqlite3.dylib` is in the shared cache and already mapped into the app by AppKit (`vmmap`), so only its heap counts.
+- Neither gives the memory back to macOS when closed: malloc keeps the freed pages for the process's next allocations. The connection is opened when rows are listed or details are fetched and closed when the fetching ends.

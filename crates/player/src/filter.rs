@@ -275,6 +275,194 @@ impl Test {
     }
 }
 
+// ---- What YouTube's own search can do of it
+
+/// The part of a filter (and the sort) that YouTube's search understands, as its search parameters (`params`, the
+/// base64 of a small protobuf, as YouTube's web page sends it), with a description of each term sent and of the terms
+/// kept local. YouTube's limits are coarser (upload date: hour, day, week, month, year; length: under 4, 4 to 20, over
+/// 20 minutes), so the local filter still applies to what comes back.
+#[derive(Debug, Default, PartialEq)]
+pub struct YouTubeLimits {
+    pub params: Option<String>,
+    pub sent: Vec<String>,
+    pub local: Vec<String>,
+}
+
+pub fn youtube_limits(f: &Filter, sort: Option<(usize, bool)>, now: i64) -> YouTubeLimits {
+    let mut out = YouTubeLimits::default();
+    let (mut upload, mut duration) = (0u64, 0u64);
+    let mut features: Vec<u64> = vec![];
+    let field = |n: &str| rows::field(n).unwrap_or(usize::MAX);
+    for group in &f.all {
+        // Only a plain term ANDed with the rest can be sent; ORs and NOTs stay local.
+        let [t] = group.as_slice() else {
+            out.local.push("an OR group".into());
+            continue;
+        };
+        if t.negated {
+            out.local.push("a NOT term".into());
+            continue;
+        }
+        let since = |b: &Bound| match b {
+            Bound::Since(a) => Some(now - a),
+            Bound::Interval(a, _) => Some(now - a),
+            Bound::Num(_) => None,
+        };
+        let sent = |what: &str, out: &mut YouTubeLimits| out.sent.push(what.to_string());
+        match &t.test {
+            Test::Text(_) => {}
+            Test::Num(fi, op, b) if *fi == field("published") && matches!(op, Op::Is | Op::Gt | Op::Ge) => match since(b) {
+                Some(ago) => {
+                    // YouTube's windows: the last hour, day, week, month, year; the smallest that holds the filter's.
+                    let windows = [
+                        (3600, 1, "uploaded in the last hour"),
+                        (86400, 2, "uploaded today"),
+                        (604_800, 3, "uploaded this week"),
+                        (2_678_400, 4, "uploaded this month"),
+                        (31_622_400, 5, "uploaded this year"),
+                    ];
+                    let (code, name) = windows.iter().find(|w| ago <= w.0).map_or((0, ""), |w| (w.1, w.2));
+                    if code > 0 {
+                        upload = code;
+                        sent(name, &mut out);
+                    } else {
+                        out.local.push("a publish date older than a year".into());
+                    }
+                }
+                None => out.local.push("a publish date".into()),
+            },
+            Test::Num(fi, op, b) if *fi == field("duration_s") => {
+                let (lo, hi) = match (op, b) {
+                    (Op::Lt | Op::Le, Bound::Num(n)) => (0.0, *n),
+                    (Op::Gt | Op::Ge, Bound::Num(n)) => (*n, f64::INFINITY),
+                    (Op::Range(lo, hi), _) => (
+                        match lo {
+                            Some(Bound::Num(n)) => *n,
+                            _ => 0.0,
+                        },
+                        match hi {
+                            Some(Bound::Num(n)) => *n,
+                            _ => f64::INFINITY,
+                        },
+                    ),
+                    _ => (0.0, f64::INFINITY),
+                };
+                let (code, name) = if hi <= 240.0 {
+                    (1, "under 4 minutes")
+                } else if lo >= 1200.0 {
+                    (2, "over 20 minutes")
+                } else if lo >= 240.0 && hi <= 1200.0 {
+                    (3, "4 to 20 minutes")
+                } else {
+                    (0, "")
+                };
+                if code > 0 {
+                    duration = code;
+                    sent(name, &mut out);
+                } else {
+                    out.local.push("a length YouTube's groups do not fit".into());
+                }
+            }
+            Test::Bool(fi, true) if *fi == field("live") => {
+                features.push(8);
+                sent("live", &mut out);
+            }
+            Test::Num(fi, Op::Ge | Op::Gt | Op::Is | Op::Eq, Bound::Num(h)) if *fi == field("resolution") => {
+                if *h >= 2160.0 {
+                    features.push(14);
+                    sent("4K", &mut out);
+                } else if *h >= 720.0 {
+                    features.push(4);
+                    sent("HD", &mut out);
+                } else {
+                    out.local.push("a resolution".into());
+                }
+            }
+            // has:captions stays local: it matches automatic captions too, which YouTube's Subtitles/CC filter leaves out.
+            Test::Str(fi, _, v) if *fi == field("badges") && (v == "4k" || v == "cc") => {
+                features.push(if v == "4k" { 14 } else { 5 });
+                sent(if v == "4k" { "4K" } else { "subtitles/CC" }, &mut out);
+            }
+            _ => out.local.push(FIELDS[t.test.field().unwrap_or(0)].name.to_string()),
+        }
+    }
+    let sort_code = match sort {
+        Some((fi, true)) if fi == field("published") => {
+            out.sent.push("newest first".into());
+            2
+        }
+        Some((fi, true)) if fi == field("views") => {
+            out.sent.push("most viewed first".into());
+            3
+        }
+        _ => 0,
+    };
+    // SearchParams { 1: sort, 2: Filters { 1: upload date, 3: duration, features as booleans } }
+    let mut filters: Vec<u8> = vec![];
+    let varint = |buf: &mut Vec<u8>, field: u64, v: u64| {
+        buf.push((field << 3) as u8);
+        let mut v = v;
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                buf.push(b);
+                break;
+            }
+            buf.push(b | 0x80);
+        }
+    };
+    if upload > 0 {
+        varint(&mut filters, 1, upload);
+    }
+    if duration > 0 {
+        varint(&mut filters, 3, duration);
+    }
+    features.sort();
+    features.dedup();
+    for feat in features {
+        varint(&mut filters, feat, 1);
+    }
+    let mut msg: Vec<u8> = vec![];
+    if sort_code > 0 {
+        varint(&mut msg, 1, sort_code);
+    }
+    if !filters.is_empty() {
+        msg.push(0x12);
+        msg.push(filters.len() as u8);
+        msg.extend(&filters);
+    }
+    if !msg.is_empty() {
+        out.params = Some(base64(&msg));
+    }
+    out
+}
+
+impl Test {
+    fn field(&self) -> Option<usize> {
+        match self {
+            Test::Text(_) => None,
+            Test::Unknown(f) | Test::Has(f) | Test::Str(f, ..) | Test::Num(f, ..) | Test::Count(f, ..) | Test::Bool(f, _) => Some(*f),
+        }
+    }
+}
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
 // ---- Parsing
 
 /// One whitespace-separated piece of the input: its start (in characters) and text, or a `|`.
@@ -854,6 +1042,31 @@ mod tests {
         let names: Vec<&str> = f.fields().iter().map(|&i| FIELDS[i].name).collect();
         assert_eq!(names.len(), 3);
         assert!(names.contains(&"resolution") && names.contains(&"fps") && names.contains(&"subscribers"));
+    }
+
+    #[test]
+    fn youtube_gets_the_limits_it_understands() {
+        let now = rows::now_unix();
+        let y =
+            |f: &str, sort: Option<(&str, bool)>| youtube_limits(&parse(f).unwrap(), sort.map(|(n, d)| (rows::field(n).unwrap(), d)), now);
+        assert_eq!(y("tokyo", None), YouTubeLimits::default());
+        // Filters { type: video } is EgIQAQ== as yt-dlp sends it; here: upload date this week (1: 3), over 20 minutes (3: 2).
+        let l = y("tokyo published:7days length>20m", None);
+        assert_eq!(l.params.as_deref(), Some("EgQIAxgC"));
+        assert_eq!(l.sent, ["uploaded this week", "over 20 minutes"]);
+        let l = y("is:live res>=4k", Some(("published", true)));
+        assert_eq!(l.params.as_deref(), Some("CAISBEABcAE="), "sort by upload date, live (8), 4K (14)");
+        let l = y("views>1m !is:short a|b", None);
+        assert!(l.params.is_none());
+        assert_eq!(l.local, ["views", "a NOT term", "an OR group"]);
+        assert_eq!(base64(b"Ma"), "TWE=");
+        let l = y("has:captions badge:cc", None);
+        assert_eq!(
+            l.sent,
+            ["subtitles/CC"],
+            "only the CC badge is sent; automatic captions are matched locally"
+        );
+        assert_eq!(l.local, ["captions"]);
     }
 
     #[test]

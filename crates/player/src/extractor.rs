@@ -33,6 +33,28 @@ pub struct Resolved {
     /// rate, codec or audio only picks again here (`pick`) without asking YouTube again. Empty for direct media.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formats: Vec<Format>,
+    /// The video's details from the same answer, which the app keeps in the table's cache (no request of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
+/// The details yt-dlp's answer for a played video already holds: what the table fetches otherwise (enrich.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Meta {
+    pub timestamp: Option<i64>,
+    /// A stream's start (scheduled or actual).
+    pub release_timestamp: Option<i64>,
+    pub live_status: Option<String>,
+    pub view_count: Option<u64>,
+    pub like_count: Option<u64>,
+    pub comment_count: Option<u64>,
+    pub channel_follower_count: Option<u64>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub description: String,
+    /// Caption languages: the uploaded ones, then YouTube's automatic one in the video's own language as "xx (auto)".
+    pub captions: Vec<String>,
 }
 
 /// One stream from yt-dlp's `formats`.
@@ -167,6 +189,7 @@ impl Resolved {
             extractor_ms: 0,
             extractor_peak_mb: None,
             formats: Vec::new(),
+            meta: None,
         }
     }
 
@@ -482,7 +505,43 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
         extractor_ms: 0,
         extractor_peak_mb: None,
         formats: parse_formats(info),
+        meta: Some(parse_meta(info)),
     })
+}
+
+fn parse_meta(info: &Value) -> Meta {
+    let n = |k: &str| info.get(k).and_then(Value::as_u64);
+    let i = |k: &str| info.get(k).and_then(Value::as_i64);
+    let keys = |k: &str| -> Vec<String> {
+        info.get(k)
+            .and_then(Value::as_object)
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut captions: Vec<String> = keys("subtitles").into_iter().filter(|l| l != "live_chat").collect();
+    // yt-dlp lists every language YouTube would translate to as automatic; the original track is marked "-orig".
+    captions.extend(
+        keys("automatic_captions")
+            .into_iter()
+            .filter_map(|l| l.strip_suffix("-orig").map(|l| format!("{l} (auto)"))),
+    );
+    Meta {
+        timestamp: i("timestamp"),
+        release_timestamp: i("release_timestamp"),
+        live_status: info.get("live_status").and_then(Value::as_str).map(str::to_string),
+        view_count: n("view_count"),
+        like_count: n("like_count"),
+        comment_count: n("comment_count"),
+        channel_follower_count: n("channel_follower_count"),
+        category: info.pointer("/categories/0").and_then(Value::as_str).map(str::to_string),
+        tags: info
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        description: info.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+        captions,
+    }
 }
 
 /// The plain-HTTPS streams in yt-dlp's `formats` (HLS, DASH manifests and storyboards are left out).

@@ -3,8 +3,10 @@
 mod app;
 mod audio;
 mod brand;
+mod cache;
 mod collate;
 mod engine;
+mod enrich;
 mod extractor;
 mod feeds;
 mod ffi;
@@ -23,6 +25,7 @@ mod signin;
 mod start;
 mod table;
 mod timing;
+mod views;
 mod watchdog;
 mod ytdlp;
 mod ytsearch;
@@ -228,6 +231,7 @@ fn search(g: &Global, mut args: Vec<String>) -> ExitCode {
     let cursor = take_opt(&mut args, "--cursor");
     let more = take_flag(&mut args, "--more");
     let show = take_flag(&mut args, "--show");
+    let youtube_filter = take_flag(&mut args, "--youtube-filter");
     // One of: a query, --cursor (an earlier answer's next), --more (the next page of the window's search).
     let mut params = match (args.is_empty(), cursor, more) {
         (false, None, false) => json!({"query": args.join(" ")}),
@@ -236,6 +240,9 @@ fn search(g: &Global, mut args: Vec<String>) -> ExitCode {
         _ => return usage(),
     };
     params["show"] = json!(show);
+    if youtube_filter {
+        params["youtube_filter"] = json!(true);
+    }
     if let Some(l) = limit {
         match l.parse::<u32>() {
             Ok(n) => params["limit"] = json!(n),
@@ -556,6 +563,17 @@ fn main() -> ExitCode {
         "table" => table_cmd(&g, args),
         "rows" => rows_cmd(&g, args),
         "copy" => copy_cmd(&g, args),
+        "enrich" => match args.as_slice() {
+            [] => client(&g, "enrich", json!({"action": "status"})),
+            [a] if ["start", "stop", "status"].contains(&a.as_str()) => client(&g, "enrich", json!({"action": a})),
+            _ => usage(),
+        },
+        "cache" => match args.as_slice() {
+            [] => client(&g, "cache", json!({"action": "status"})),
+            [a] if a == "status" || a == "clear" => client(&g, "cache", json!({"action": a})),
+            _ => usage(),
+        },
+        "view" => view_cmd(&g, args),
         "schema" => {
             out(&rpc::schema());
             ExitCode::SUCCESS
@@ -693,6 +711,24 @@ fn table_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
         p["resort"] = json!(true);
     }
     client(g, "table", p)
+}
+
+/// `view`: save, load, list or delete saved views through the app; `export` copies one into the settings folder.
+fn view_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let no_commit = take_flag(&mut args, "--no-commit");
+    match args.as_slice() {
+        [a] if a == "list" => client(g, "view", json!({"action": "list"})),
+        [a, name] if ["save", "load", "delete"].contains(&a.as_str()) => client(g, "view", json!({"action": a, "name": name})),
+        [a, name] if a == "export" => match views::export(&views::dir(), &g.config_dir, name) {
+            Ok(path) => {
+                let committed = !no_commit && commit(&g.config_dir, &path, "view");
+                out(&json!({"exported": path, "committed": committed}));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(1, e),
+        },
+        _ => usage(),
+    }
 }
 
 /// `rows`: the window's table rows in the shown order.

@@ -29,7 +29,7 @@ vanflick stop            # closes the window and gives back all the memory the v
 vanflick quit
 ```
 
-`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 14 MB.
+`play` starts the app when it is not running and waits until the first frame is on screen. In the window, Space pauses and resumes, the arrow keys seek by 10 seconds, and Q quits. Closing the window stops playback, like `stop`; between videos the app uses about 23 MB (13 MB before the first video and before its window is shown; the difference is what macOS 26 builds for any window, measured in [docs/memory.md](docs/memory.md)).
 
 The menu bar's Playback menu, and the same menu on a right-click or Control-click on the video, set the quality and frame rate, the codec, audio only, mute, volume and speed, the buffer size and hardware decoding, and show Stats. Each change applies to the video that is playing (it restarts at the same position, with no new request to YouTube) and is remembered for the next ones. The command line sets the same options:
 
@@ -83,7 +83,7 @@ Then `vanflick history` and `vanflick watch-later` list those videos (also `--sh
 `moon run player:install` builds `VanFlick.app` (the same binary, in a normal app bundle with an icon), copies it to `~/Applications`, links `vanflick` into `~/.local/bin` so the command line and the app are one program, and adds the app to the end of your Dock once.
 
 - Copy a YouTube link (a video, a youtu.be link, a Short, a live stream, or a video inside a playlist), then click VanFlick in the Dock. It plays that video, replacing what was playing.
-- Click it with no YouTube link copied and it shows "Copy a YouTube link, then click VanFlick" and waits, using about 15 MB.
+- Click it with no YouTube link copied and it shows "Copy a YouTube link, then click VanFlick" and waits, using about 26 MB once its window is shown.
 - VanFlick reads the clipboard only when you click it. It keeps only the video's ID, rebuilds a plain `youtube.com/watch` link from it, and hands that link to yt-dlp. Nothing else from your clipboard is kept or sent anywhere.
 - macOS may ask once whether VanFlick may paste from other apps; allow it so clicks work without asking again.
 
@@ -96,7 +96,7 @@ Then `vanflick history` and `vanflick watch-later` list those videos (also `--sh
 
 ## How it works
 
-- **Two processes:** the app (the Dock icon, the menu bar, the windows and the control socket, about 14 MB) starts a player process for each video, which owns the engine, and ends it when the video stops or its window closes. Ending the process is the only way to give back all the memory a video used: GStreamer keeps its plugins and caches for the life of a process. The player draws into a Core Animation context that the app's video window shows, so the window and the menus are the app's ([docs/playback-options.md](docs/playback-options.md)).
+- **Two processes:** the app (the Dock icon, the menu bar, the windows and the control socket, 13 MB before its first window and about 23 to 26 MB after) starts a player process for each video, which owns the engine, and ends it when the video stops or its window closes. Ending the process is the only way to give back all the memory a video used: GStreamer keeps its plugins and caches for the life of a process. The player draws into a Core Animation context that the app's video window shows, so the window and the menus are the app's ([docs/playback-options.md](docs/playback-options.md)).
 - **Engine:** GStreamer `playbin3` fetches and decodes with the Mac's hardware decoder (VideoToolbox, `vtdechw`).
 - **Picture:** our own presenter puts each decoded frame (an IOSurface-backed buffer straight from the decoder, never copied) on an `AVSampleBufferDisplayLayer` in a plain AppKit window. AppKit owns the main thread.
 - **Extractor:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (with [Deno](https://deno.com) for YouTube's challenges) runs as a separate process once per video to find the stream addresses, never during playback, behind an interface that lets it be replaced. VanFlick keeps its own copy of yt-dlp, the official standalone macOS build from yt-dlp's nightly channel, verified against the release's published checksums and updated by itself at most once a day (`extractor.update` chooses `stable` or turns this `off`; [docs/yt-dlp.md](docs/yt-dlp.md)). A yt-dlp you installed yourself is never changed.
