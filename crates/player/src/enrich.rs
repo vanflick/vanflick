@@ -803,6 +803,18 @@ mod tests {
     use super::*;
     use crate::table::ListKind;
 
+    /// Details are asked for signed out, whatever list the video is in: a request is made from its id alone.
+    #[test]
+    fn requests_carry_no_account() {
+        for source in [Source::Details, Source::Social, Source::Streams] {
+            let (url, body, headers) = request(source, "aaaaaaaaaaa", Some("CgtWaXNpdG9ySWQxMjM0"));
+            let all = format!("{url}\n{body}\n{}", headers.join("\n")).to_lowercase();
+            for word in ["cookie", "authorization", "sapisid", "authuser", "goog-pageid"] {
+                assert!(!all.contains(word), "{word} in the {} request", source.name());
+            }
+        }
+    }
+
     #[test]
     fn details_from_a_masked_player_answer() {
         let a = r#"{"playabilityStatus": {"status": "UNPLAYABLE", "reason": "The page needs to be reloaded."},

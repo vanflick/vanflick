@@ -324,7 +324,6 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   const vf_source *src;
   uint32_t order[MAX_SHOWN];
   uint64_t generation;
-  BOOL plain;       // a plain list: one line per row, no header
   BOOL applying;    // a change made here, not by the user: not reported back
   VFGridHeader *header;
   uint64_t rightFields, noteFields;
@@ -439,24 +438,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 }
 
 - (void)applyColumns:(NSDictionary *)state {
-  BOOL wantPlain = [state[@"plain"] boolValue];
-  if (wantPlain != plain || !_table.tableColumns.count) {
-    plain = wantPlain;
-    for (NSTableColumn *c in _table.tableColumns.copy) [_table removeTableColumn:c];
-    _table.headerView = plain ? nil : header;
-    _table.columnAutoresizingStyle = plain ? NSTableViewUniformColumnAutoresizingStyle : NSTableViewNoColumnAutoresizing;
-    [_scroll tile];
-  }
-  if (plain) {
-    if (!_table.tableColumns.count) {
-      NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:@(VF_FIELD_LINE).stringValue];
-      c.resizingMask = NSTableColumnAutoresizingMask;
-      c.title = @"Video";
-      [_table addTableColumn:c];
-      [_table sizeLastColumnToFit];
-    }
-    return;
-  }
+  _table.accessibilityLabel = state[@"list_title"];
   NSArray<NSDictionary *> *want = state[@"columns"];
   NSMutableSet *ids = [NSMutableSet new];
   for (NSDictionary *w in want) [ids addObject:[w[@"f"] stringValue]];
@@ -509,10 +491,6 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   if (g != generation) return;
   [_table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *v, NSInteger r) {
     if (((VFGridRow *)v)->row != row) return;
-    if (self->plain) {
-      v.needsDisplay = YES;
-      return;
-    }
     NSInteger i = 0;
     for (NSTableColumn *c in self->_table.tableColumns) {
       NSRect cell = [self->_table rectOfColumn:i++];
@@ -581,7 +559,6 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   return v;
 }
 - (void)tableView:(NSTableView *)t didClickTableColumn:(NSTableColumn *)c {
-  if (plain) return;
   NSEventModifierFlags m = NSApp.currentEvent.modifierFlags;
   [self.owner grid:self clicked:c.identifier.integerValue add:(m & (NSEventModifierFlagShift | NSEventModifierFlagCommand)) != 0];
 }
@@ -592,7 +569,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
     [(VFGridRow *)v placeTips];
     v.needsDisplay = YES;
   }];
-  if (!applying && !plain) [self.owner gridColumnsChanged:self];
+  if (!applying) [self.owner gridColumnsChanged:self];
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)n {
   if (applying) return;

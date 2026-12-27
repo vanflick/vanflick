@@ -1,7 +1,7 @@
 //! The table's layout, kept across restarts: the columns with their order and widths, the sort and the filter, in
-//! `layout.json` in the app's data folder. It is not in `state.json`, whose writer (options.rs) keeps only the playback
+//! `layout.json` in the app's data folder, one layout for each kind of list (search, new videos, history, Watch Later). It is not in `state.json`, whose writer (options.rs) keeps only the playback
 //! options and drops every other key, and never in the settings folder. Search words are never written: the file holds
-//! what the filter bar says and nothing of the search field.
+//! what the filter bar says, nothing of the search field and nothing of the listed videos.
 //!
 //! A change is written about a second after it (dragging a column's edge or typing a filter is many changes, one write)
 //! by a thread that exists only for that, and at once when the app quits. Nothing is written when the layout is the one
@@ -125,7 +125,7 @@ pub fn flush() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::{ListKind, default_columns, parse_columns, parse_sort};
+    use crate::table::{ListKind, parse_columns, parse_sort};
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vf-layout-{name}-{}", std::process::id()));
@@ -179,7 +179,7 @@ mod tests {
         load(&p, &mut t).unwrap();
         assert_eq!(
             (t.filter_text(), t.sort().len(), t.columns()),
-            ("views>5", 1, &default_columns()[..])
+            ("views>5", 1, Table::new().columns())
         );
         std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }

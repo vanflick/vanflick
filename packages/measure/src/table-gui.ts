@@ -463,26 +463,12 @@ check("the table is there again", same(await ids(), kept) && (await views()).row
 await drive("resize 560 360");
 await shot("11-narrow");
 
-// ---- The feed is still a plain list in its own order; the search's sort and filter wait for the next search
+// ---- Another kind of list has its own columns, sort and filter (table-lists.ts tests them); the search's come back
 await drive("resize 862 485");
 await cli("table", "--filter", "length>5m", "--sort", "-views");
 await cli("feed", "--show");
 await until("the feed", async () => (await views()).rows === 12, 5);
-await sleep(0.3); // laid out on the next pass
-v = await views();
-const only = (c: { class: string; title: string }) => c.title.includes("Views ") || c.title.includes("Filter the");
-check(
-  "a plain list: one line per video, no filter bar",
-  v.columns.length === 1 && v.header_y > 480 && !v.controls.some(only),
-  v,
-);
 await shot("12-feed");
-const feed = await ids();
-check("in its own order", feed[0] === "f0000aaaaaa" && feed[11] === "f0011aaaaaa", feed);
-await row(3, "-", 2);
-await until("a row opens its own video", async () => app.asked().includes(feed[3] ?? "?"), 10);
-await cli("stop");
-await app.front();
 await cli("search", "tokyo", "--show");
 await until("a search again", async () => (await views()).columns.length === 8, 5);
 t = await table();

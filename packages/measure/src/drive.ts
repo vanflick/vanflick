@@ -58,6 +58,7 @@ export async function start(bin: string, fixtures: string, home?: string, extrac
     [`${prefix}_SEARCH_REPLAY`]: join(fixtures, "search"),
     [`${prefix}_ENRICH_REPLAY`]: join(fixtures, "enrich"),
     [`${prefix}_FEED_REPLAY`]: join(fixtures, "feed"),
+    [`${prefix}_ACCOUNT_REPLAY`]: join(fixtures, "account"),
   };
   const where = ["--socket", sock, "--config-dir", cfg];
   const drive = join(scratch, "d.sock");

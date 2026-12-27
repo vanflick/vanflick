@@ -2,8 +2,8 @@
 // process never builds it. What it shows comes from the table (tableview.rs, read here on the main thread) and from the
 // app's status (app.rs `window_status`), sent when something changed: there is no timer here.
 //
-// Three lists stay as they were, one line per video in the list's own order: the feed, history and Watch Later. They
-// use the same table control without its header, and the filter bar is hidden.
+// A search, the new videos, the history and Watch Later are the same table; each comes back with its own columns, sort
+// and filter. Only a search has the button that sends YouTube its limits.
 #import "grid.h"
 #import "presenter.h"
 
@@ -33,7 +33,8 @@ static NSTextField *small_label(void) {
   NSTextField *footer;                    // under the table
   NSButton *resort, *more20, *more100, *again;  // each made when first needed (0.3 MB while hidden)
   NSMutableDictionary *status;            // app.rs `window_status`
-  BOOL plain, arranged, asked;            // asked: the next page was asked for and no status has answered yet
+  NSString *list;                         // the kind listed ("search", "feed", "history", "watch_later")
+  BOOL arranged, asked;                   // asked: the next page was asked for and no status has answered yet
   NSString *applied;                      // the filter in use, as the table has it
   NSString *typed;                        // the filter bar's text when it was last applied (or did not parse)
   NSString *busy, *note, *error;          // for `info`, the most urgent first: error, busy, note, then the limits
@@ -69,12 +70,10 @@ static NSTextField *small_label(void) {
   [self addSubview:search];
 
   filter = [NSSearchField new];
-  filter.placeholderString = @"Filter the loaded results: length>20m published:7days views>10k !live";
   filter.delegate = self;
   filter.target = self;
   filter.action = @selector(filterTyped:);  // its clear button
   filter.sendsSearchStringImmediately = YES;
-  filter.accessibilityLabel = @"Filter the loaded results";
   ((NSSearchFieldCell *)filter.cell).searchButtonCell.accessibilityElement = NO;
   [self addSubview:filter];
   views = [self button:@"Views \u25be" action:@selector(popViews:) tip:@"Saved views: the columns, the sort and the filter under a name"];
@@ -90,7 +89,6 @@ static NSTextField *small_label(void) {
 
   footer = small_label();
   [self addSubview:footer];
-  views.hidden = limits.hidden = YES;
   search.nextKeyView = filter;
   filter.nextKeyView = grid.table;
   grid.table.nextKeyView = search;
@@ -104,16 +102,16 @@ static NSTextField *small_label(void) {
   CGFloat w = self.bounds.size.width, h = self.bounds.size.height, x = 12, y = 12;
   search.frame = NSMakeRect(x, y, w - 2 * x, 24);
   y += 24 + 8;
-  filter.hidden = views.hidden = limits.hidden = plain;
-  if (!plain) {
-    CGFloat lw = NSWidth([self fit:limits]), vw = NSWidth([self fit:views]);
-    CGFloat fw = MAX(140, w - 2 * x - lw - vw - 12);
+  limits.hidden = ![self isSearch];
+  {
+    CGFloat lw = limits.hidden ? 0 : NSWidth([self fit:limits]) + 6, vw = NSWidth([self fit:views]);
+    CGFloat fw = MAX(140, w - 2 * x - lw - vw - 6);
     filter.frame = NSMakeRect(x, y, fw, 24);
     views.frame = NSMakeRect(x + fw + 6, y, vw, 24);
     limits.frame = NSMakeRect(x + fw + 6 + vw + 6, y, lw, 24);
     y += 24 + 6;
   }
-  if (!plain && kept && !kept.hidden) {
+  if (kept && !kept.hidden) {
     CGFloat bw = NSWidth([self fit:clear]), tw = MIN(ceil([kept.cell cellSize].width) + 4, w - 2 * x - bw - 8);
     kept.frame = NSMakeRect(x, y, tw, 16);
     clear.frame = NSMakeRect(x + tw + 8, y - 3, bw, 22);
@@ -167,7 +165,6 @@ static NSTextField *small_label(void) {
 - (void)showInfo {
   NSString *t = error ? [@"\u25b2 " stringByAppendingString:error] : busy ?: note ?: status[@"youtube_limits"];
   if (![t isKindOfClass:NSString.class]) t = @"";
-  if (plain && !busy) t = note ?: @"";
   info.textColor = error ? [NSColor colorWithRed:1 green:0.45 blue:0.4 alpha:1] : [NSColor colorWithWhite:0.75 alpha:1];
   info.stringValue = info.toolTip = t;
   info.hidden = !t.length;
@@ -178,7 +175,7 @@ static NSTextField *small_label(void) {
 // Rows that a filter from before hides never look missing: said under the filter bar, with one click to show them.
 - (void)showKept {
   NSString *t = status[@"filter_notice"];
-  BOOL on = !plain && [t isKindOfClass:NSString.class] && t.length;
+  BOOL on = [t isKindOfClass:NSString.class] && t.length;
   if (on && !kept) {
     kept = small_label();
     kept.textColor = [NSColor colorWithRed:1 green:0.8 blue:0.35 alpha:1];
@@ -219,13 +216,14 @@ static NSTextField *small_label(void) {
                    tip:@"The fetching of details stopped; start it again"];
   // In YouTube's order scrolling loads the next page; otherwise, or after a page that failed, these do.
   BOOL loading = asked || [status[@"loading"] boolValue];
-  BOOL offer = !plain && [status[@"more"] boolValue] && ![self loadsByScrolling];
+  BOOL offer = [status[@"more"] boolValue] && ![self loadsByScrolling];
   more20 = [self button:more20 show:offer title:@"Load 20 More" action:@selector(load20:) tip:@"New rows go at the end; Re-sort puts them in their place"];
   more100 = [self button:more100 show:offer title:@"Load up to 100 More" action:@selector(load100:) tip:@"Up to five more pages of YouTube's results"];
   more20.enabled = more100.enabled = !loading;
   [self showKept];
   self.needsLayout = YES;
 }
+- (BOOL)isSearch { return !list || [list isEqualToString:@"search"]; }
 - (BOOL)loadsByScrolling { return [status[@"loads_by_scrolling"] boolValue] && !arranged; }
 
 // When the end of the list is within `rows` rows of the view and scrolling loads more: ask for the next page, once.
@@ -244,9 +242,16 @@ static NSTextField *small_label(void) {
 - (void)sync:(NSDictionary *)state {
   if (!state) state = [grid act:@{@"do" : @"state"}][@"state"];
   [grid sync:state];
-  plain = [state[@"plain"] boolValue];
   arranged = [state[@"arranged"] boolValue];
   NSString *now = state[@"filter"] ?: @"";
+  if (![list isEqualToString:state[@"list"]]) {  // another kind of list, with its own filter: nothing typed for the last one stays
+    list = state[@"list"];
+    filter.stringValue = typed = applied = now;
+    error = nil;
+    NSString *what = [self isSearch] ? @"Filter the loaded results" : @"Filter the loaded videos";
+    filter.placeholderString = [what stringByAppendingString:@": length>20m published:7days views>10k !live"];
+    filter.accessibilityLabel = what;
+  }
   // The filter changed elsewhere (the command line, a saved view, a header's menu): say it in the bar. While someone
   // types, the bar keeps their text: only a change that did not come from it replaces it.
   if (![now isEqualToString:applied]) {
@@ -292,7 +297,7 @@ static NSTextField *small_label(void) {
   NSString *t = filter.stringValue;
   if ([t isEqualToString:typed]) return;
   typed = t.copy;
-  NSDictionary *a = [grid act:@{@"do" : @"filter", @"text" : t}];
+  NSDictionary *a = [grid act:@{@"do" : @"filter", @"text" : t, @"list" : list ?: @""}];
   if (a[@"state"]) applied = a[@"state"][@"filter"];  // the bar has it already, spaces and all
   [self took:a];
   [self toTop];
@@ -340,7 +345,7 @@ static NSTextField *small_label(void) {
   [self took:[grid act:@{@"do" : @"click", @"f" : @(f), @"add" : @(add)}]];
   [self toTop];
 }
-- (void)gridColumnsChanged:(VFGrid *)g { [grid act:@{@"do" : @"columns", @"columns" : [grid columns]}]; }
+- (void)gridColumnsChanged:(VFGrid *)g { [grid act:@{@"do" : @"columns", @"columns" : [grid columns], @"list" : list ?: @""}]; }
 - (void)gridScrolled:(VFGrid *)g { [self checkEnd:5]; }
 
 // ---- Menus
@@ -402,10 +407,10 @@ static NSTextField *small_label(void) {
 - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)i {
   SEL a = i.action;
   if (a == @selector(resortNow:)) return resort && !resort.hidden;
-  if (a == @selector(load20:) || a == @selector(load100:)) return !plain && [status[@"more"] boolValue] && !asked && ![status[@"loading"] boolValue];
+  if (a == @selector(load20:) || a == @selector(load100:)) return [status[@"more"] boolValue] && !asked && ![status[@"loading"] boolValue];
   // The last column stays.
   if (a == @selector(toggleColumn:) && grid.table.numberOfColumns == 1 && [[grid columns][0][@"field"] isEqual:((NSMenuItem *)i).representedObject]) return NO;
-  if (a == @selector(focusFilter:) || a == @selector(searchWithLimits:) || a == @selector(saveView:) || a == @selector(loadView:) || a == @selector(toggleColumn:) || a == @selector(defaultColumns:) || a == @selector(resetLayout:)) return !plain;
+  if (a == @selector(searchWithLimits:)) return [self isSearch];
   return YES;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i { return [self validateUserInterfaceItem:i]; }

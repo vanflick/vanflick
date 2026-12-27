@@ -58,6 +58,9 @@ struct Ctl {
     fetcher: Fetcher,
     /// The search listed in the window, when the list is a search.
     window_search: Option<WindowSearch>,
+    /// The listed new videos, history or Watch Later reached the number asked for, so there may be more: said in the
+    /// window, since those lists have no further pages.
+    list_limit: Option<usize>,
     /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
     visitor: Option<String>,
 }
@@ -134,7 +137,9 @@ fn remember_locked(c: &mut Ctl) {
     let Ok(r) = serde_json::from_value::<crate::extractor::Resolved>(v["resolved"].clone()) else {
         return;
     };
-    seed_from_play(&r);
+    // Signed in, the answer is the account's (it can describe a private video): into the row only, never the cache.
+    let cache = (!c.settings.signin.enabled).then(crate::cache::path);
+    seed_from_play(&r, cache.as_deref());
     let expires = r.expires_at().unwrap_or(now_unix() + 3600);
     if expires > now_unix() + 600 {
         c.resolved_cache.retain(|(k, _, e)| *k != key && *e > now_unix() + 600);
@@ -624,22 +629,6 @@ fn clock(secs: f64) -> String {
     }
 }
 
-/// One row of a plain list (the feed, history, Watch Later): title, channel and length.
-pub fn row_text(r: &Row) -> String {
-    let mut t = r.title().to_string();
-    if let Some(ch) = r.channel() {
-        t.push_str(&format!("  ·  {ch}"));
-    }
-    if r.live {
-        t.push_str("  ·  live");
-    } else if let Some(d) = r.duration_s.or(r.details.as_ref().and_then(|d| d.duration_s)) {
-        t.push_str(&format!("  ·  {}", clock(f64::from(d))));
-    } else if let Some((p, _)) = r.listed_published {
-        t.push_str(&format!("  ·  {}", ago(p)));
-    }
-    t
-}
-
 /// A row from the extractor's lists (its search, history, Watch Later).
 fn row_of(r: &SearchResult) -> Row {
     Row {
@@ -802,12 +791,13 @@ fn search(params: &Value) -> Result<Value, String> {
         .and_then(Value::as_u64)
         .map(|l| l.clamp(1, MAX_SEARCH_LIMIT) as usize);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
-    // The search button beside the filter: YouTube gets the limits of the table's filter and sort it understands.
+    // The search button beside the filter: YouTube gets the limits of the search's filter and sort it understands.
     let limits = if params.get("youtube_filter").and_then(Value::as_bool) == Some(true) {
         let t = table();
-        let f = crate::filter::parse(t.filter_text()).map_err(|e| format!("filter: {e}"))?;
-        let sort: Vec<(usize, bool)> = t.sort().iter().map(|k| (k.field, k.descending)).collect();
-        Some(crate::filter::youtube_limits(&f, &sort, crate::rows::now_unix()))
+        // The search's own, even when another list is shown: a filter typed for the history never goes to YouTube.
+        let (f, sort) = t.search_limits();
+        let sort: Vec<(usize, bool)> = sort.iter().map(|k| (k.field, k.descending)).collect();
+        Some(crate::filter::youtube_limits(f, &sort, crate::rows::now_unix()))
     } else {
         None
     };
@@ -1094,28 +1084,15 @@ fn replace_list(c: &mut Ctl, kind: ListKind, mut rows: Vec<Row>) {
     seed_from_cache(c, &mut rows);
     table().replace(kind, rows);
     c.window_search = None;
+    c.list_limit = None;
     kick_fetcher(c);
-}
-
-/// "3 h ago", "2 d ago" from a time in seconds since 1970.
-fn ago(unix: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(unix);
-    let s = (now - unix).max(0);
-    match s {
-        0..3600 => format!("{} min ago", s / 60),
-        3600..86400 => format!("{} h ago", s / 3600),
-        _ => format!("{} d ago", s / 86400),
-    }
 }
 
 /// New videos from the subscribed channels (the settings folder's `channels.d/`): each channel's public feed, read with
 /// curl, nothing signed in. Returns the JSON answer and the videos.
 pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVideo>), String> {
     let days = params.get("days").and_then(Value::as_u64).unwrap_or(7).clamp(1, 365) as u32;
-    let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 500) as usize;
+    let limit = feed_limit(params);
     let subs = crate::settings::list(config_dir, "channel")?;
     let ids: Vec<String> = subs
         .iter()
@@ -1125,6 +1102,10 @@ pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVi
     let videos = feeds::recent(&channels, days, limit);
     let v = json!({"days": days, "channels": channels, "videos": videos});
     Ok((v, videos))
+}
+
+fn feed_limit(params: &Value) -> usize {
+    params.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 500) as usize
 }
 
 fn feed(params: &Value) -> Result<Value, String> {
@@ -1141,6 +1122,7 @@ fn feed(params: &Value) -> Result<Value, String> {
         // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
         // click on a row always plays that row's video.
         replace_list(&mut c, ListKind::Feed, videos.iter().map(row_of_feed).collect());
+        c.list_limit = Some(feed_limit(params)).filter(|&l| videos.len() >= l);
         ffi::library_sync(Some(""));
         push_status(&c);
         let msg = if v["channels"].as_array().is_none_or(|a| a.is_empty()) {
@@ -1176,6 +1158,13 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         .unwrap_or(20)
         .clamp(1, MAX_RESULTS as u64) as u32;
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    #[cfg(debug_assertions)]
+    if let Some(results) = account_replay(method, limit) {
+        if show {
+            show_window();
+        }
+        return Ok(list_account(method, limit, &results?, show, 0));
+    }
     let (settings, cancel) = begin_extractor_job(title).inspect_err(|e| {
         if show {
             ffi::window_message(e);
@@ -1208,6 +1197,12 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             ffi::window_message(&format!("{title} could not be loaded: {e}"));
         }
     })?;
+    Ok(list_account(method, limit, &results, show, run.ms))
+}
+
+/// Put an account list into the window (when it is shown) and give the answer. From here on nothing is signed in: the
+/// rows' details are fetched as any other list's, and kept in the cache by video id with no word of the list.
+fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, ms: u128) -> Value {
     let rows: Vec<Row> = results.iter().map(row_of).collect();
     if show || ffi::window_visible() {
         let mut c = ctl().lock().unwrap();
@@ -1217,11 +1212,27 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
             ListKind::WatchLater
         };
         replace_list(&mut c, kind, rows.clone()); // with the rows only, as in feed
+        c.list_limit = Some(limit as usize).filter(|&l| rows.len() >= l);
         ffi::library_sync(Some(""));
         push_status(&c);
         ffi::window_message(if results.is_empty() { "Nothing here" } else { "" });
     }
-    Ok(json!({"list": method, "results": rows_json(&rows), "extractor_ms": run.ms}))
+    json!({"list": method, "results": rows_json(&rows), "extractor_ms": ms})
+}
+
+/// Debug builds only: a made-up account's list from the folder in <PREFIX>_ACCOUNT_REPLAY (`history.json`,
+/// `watch_later.json`, as the extractor answers), so the window can be tested without signing in.
+#[cfg(debug_assertions)]
+fn account_replay(method: &str, limit: u32) -> Option<Result<Vec<SearchResult>, String>> {
+    let dir = std::env::var_os(brand::env_var("ACCOUNT_REPLAY"))?;
+    let text = std::fs::read_to_string(Path::new(&dir).join(format!("{method}.json")));
+    Some(match text {
+        Ok(t) => {
+            let v = serde_json::from_str(&t).unwrap_or(Value::Null);
+            Ok(crate::extractor::parse_search(&v).into_iter().take(limit as usize).collect())
+        }
+        Err(e) => Err(format!("no saved {method}: {e}")),
+    })
 }
 
 /// A request from the window, a menu or the Dock: nobody reads its answer, so a failure is logged (the method itself
@@ -1241,12 +1252,11 @@ fn load_more(params: &Value) {
     }
 }
 
-/// Play a video of the window's list, named by its id (never by its row: the list may have changed since it was shown).
+/// Play a video of the window's list, named by its id: the row's own video, whatever is listed by the time this runs.
 fn pick(id: &str) {
-    let url = table().row(id).map(Row::url);
-    match url {
+    match link::canonical(&format!("https://www.youtube.com/watch?v={id}")) {
         Some(url) => from_window("play", &json!({"url": url})),
-        None => log(&format!("pick: {id} is no longer listed")),
+        None => log("pick: not a video id"),
     }
 }
 
@@ -1283,6 +1293,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         Some(w) if w.load_error.is_some() => format!("Could not load more: {}", w.load_error.as_deref().unwrap_or_default()),
         Some(w) if w.capped => format!("The first {MAX_ROWS} videos are listed; a narrower search finds others"),
         Some(w) if w.next.is_none() && t.loaded() > 0 => "End of results".to_string(),
+        None => c.list_limit.map(|l| format!("The first {l} are listed")).unwrap_or_default(),
         _ => String::new(),
     };
     let stopped = c.fetcher.stopped.as_ref().and_then(|s| s["reason"].as_str());
@@ -1304,7 +1315,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         None => String::new(),
     };
     json!({
-        "summary": if t.is_search() || t.arranged() { t.counts_text(&t.counts()) } else { String::new() },
+        "summary": t.counts_text(&t.counts()),
         "filter_notice": t.filter_notice(),
         "out_of_order": stale,
         "details": details,
@@ -1555,7 +1566,7 @@ fn spoken_in(formats: &[crate::extractor::Format], captions: &[String]) -> (Opti
 
 /// What yt-dlp's answer for a played video already says goes into the table's cache, and into its row when listed:
 /// the details, exact comment and subscriber counts, captions and the formats. No request of its own.
-fn seed_from_play(r: &crate::extractor::Resolved) {
+fn seed_from_play(r: &crate::extractor::Resolved, cache: Option<&Path>) {
     use crate::rows::{Details, Social, Streams};
     let Some(m) = &r.meta else { return };
     if r.id.is_empty() {
@@ -1617,22 +1628,23 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
         fps: r.formats.iter().filter_map(|f| f.fps).map(|f| f.round() as u32).max(),
         codecs: codecs.join("\n").into(),
     };
-    match crate::cache::Cache::open(&crate::cache::path()) {
-        Ok(k) => {
-            let _ = k
-                .put_details(&r.id, &d)
-                .and_then(|()| k.put_social(&r.id, &social))
-                .inspect_err(|e| log(e));
-            if !r.formats.is_empty() {
-                if !streams.language_asked
-                    && let Some(old) = k.get(&r.id, now).ok().and_then(|e| e.streams).filter(|s| s.language_asked)
-                {
-                    (streams.language, streams.dubs, streams.language_asked) = (old.language, old.dubs, true);
-                }
-                let _ = k.put_streams(&r.id, &streams).inspect_err(|e| log(e));
+    if let Some(path) = cache {
+        let kept = crate::cache::Cache::open(path).and_then(|k| {
+            k.put_details(&r.id, &d)?;
+            k.put_social(&r.id, &social)?;
+            if r.formats.is_empty() {
+                return Ok(());
             }
+            if !streams.language_asked
+                && let Some(old) = k.get(&r.id, now)?.streams.filter(|s| s.language_asked)
+            {
+                (streams.language, streams.dubs, streams.language_asked) = (old.language, old.dubs, true);
+            }
+            k.put_streams(&r.id, &streams)
+        });
+        if let Err(e) = kept {
+            log(&e);
         }
-        Err(e) => log(&e),
     }
     let has_formats = !r.formats.is_empty();
     update_row(&r.id, |row| {
@@ -1654,6 +1666,12 @@ fn seed_from_play(r: &crate::extractor::Resolved) {
             ..social
         }));
         if has_formats {
+            // The language the table's own request gave stays when this answer does not say it.
+            if !streams.language_asked
+                && let Some(old) = row.streams.take().filter(|s| s.language_asked)
+            {
+                (streams.language, streams.dubs, streams.language_asked) = (old.language, old.dubs, true);
+            }
             row.streams = Some(Box::new(streams));
         }
     });
@@ -1882,7 +1900,8 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
 
 /// Stop by itself: say why (log, the window's footer, `enrich` status) and stay stopped until started again by hand.
 fn stop_fetcher(c: &mut Ctl, why: &str, source: crate::rows::Source, id: &str) {
-    log(&format!("details stopped ({} for {id}): {why}", source.name()));
+    // Without the video: the list may be the history.
+    log(&format!("details stopped ({}): {why}", source.name()));
     c.fetcher.stopped = Some(json!({"reason": why, "source": source.name(), "video_id": id, "unix_s": crate::rows::now_unix()}));
     if let Some(x) = c.fetcher.cancel.take() {
         x.store(true, Relaxed);
@@ -2316,6 +2335,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         search_cancel: None,
         fetcher: Fetcher::default(),
         window_search: None,
+        list_limit: None,
         visitor: None,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
@@ -2516,6 +2536,28 @@ mod tests {
             (None, 0),
             "uploaded captions say nothing"
         );
+    }
+
+    /// A signed-in answer can describe a private video, so it stays out of the file; a signed-out one is kept.
+    #[test]
+    fn a_signed_in_play_is_not_cached() {
+        let dir = std::env::temp_dir().join(format!("vf-play-test-{}", std::process::id()));
+        let path = dir.join("c.sqlite");
+        let r: crate::extractor::Resolved = serde_json::from_value(json!({
+            "id": "ppppppppp01", "title": "Mine", "duration_s": 5.0, "video_url": "", "audio_url": null, "video_format": "",
+            "audio_format": null, "vcodec": "", "width": null, "height": null, "fps": null, "extractor_ms": 0,
+            "meta": {"like_count": 3}
+        }))
+        .unwrap();
+        seed_from_play(&r, None);
+        assert!(!path.exists());
+        seed_from_play(&r, Some(&path));
+        let kept = crate::cache::Cache::open(&path)
+            .unwrap()
+            .get("ppppppppp01", crate::rows::now_unix())
+            .unwrap();
+        assert_eq!(kept.details.unwrap().likes, Some(3));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn result(id: &str) -> Row {

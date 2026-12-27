@@ -11,7 +11,8 @@
 // --shorts puts a Shorts shelf (videos 5 and 6) on the first page too: YouTube gives a Short's channel only in its details,
 // which here name the channel of video 1 for the first and none for the second.
 // Start the debug app with <PREFIX>_SEARCH_REPLAY=<dir>/search, <PREFIX>_ENRICH_REPLAY=<dir>/enrich and
-// <PREFIX>_FEED_REPLAY=<dir>/feed (one channel's feed with 12 videos).
+// <PREFIX>_FEED_REPLAY=<dir>/feed (one channel's feed with 12 videos, or --feed <n>, one every five hours), and
+// <PREFIX>_ACCOUNT_REPLAY=<dir>/account (a made-up history of 30 videos, one of them twice, and a Watch Later of 8).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -239,13 +240,31 @@ streams(
   [auto("de"), auto("en"), auto("ja")],
 );
 streams("streams-v0003aaaaaa", [], []);
-// A channel's feed with 12 new videos, for <PREFIX>_FEED_REPLAY=<dir>/feed.
+// A channel's feed, for <PREFIX>_FEED_REPLAY=<dir>/feed.
 const entry = (i: number) =>
   `<entry><yt:videoId>f${String(i).padStart(4, "0")}aaaaaa</yt:videoId><yt:channelId>UC${"f".repeat(22)}</yt:channelId>` +
   `<title>New video ${i}: ${text(i, 40)}</title><published>${new Date(Date.now() - (i + 1) * 5 * 3600_000).toISOString()}</published></entry>`;
 mkdirSync(join(out, "feed"), { recursive: true });
 writeFileSync(
   join(out, "feed", "feed.xml"),
-  `<feed><title>Some Channel</title>${Array.from({ length: 12 }, (_, i) => entry(i)).join("\n")}</feed>`,
+  `<feed><title>Some Channel</title>${Array.from({ length: Number(opt("feed", "12")) }, (_, i) => entry(i)).join("\n")}</feed>`,
+);
+// The history and Watch Later of nobody, as the extractor lists them, for <PREFIX>_ACCOUNT_REPLAY=<dir>/account.
+const account = join(out, "account");
+mkdirSync(account, { recursive: true });
+const listed = (kind: string, i: number) => ({
+  id: `${kind}${String(i).padStart(4, "0")}aaaaaa`,
+  title: `${kind === "h" ? "Watched" : "Saved"} ${i}: ${text(i, 30)}`,
+  channel: `Channel ${i % 5}`,
+  channel_id: `UC${String(i % 5).repeat(22)}`,
+  duration: 100 + ((i * 397) % 3000),
+  view_count: (i * 7919) % 100_000,
+});
+const history = Array.from({ length: 30 }, (_, i) => listed("h", i));
+history.splice(9, 0, listed("h", 2)); // watched twice
+writeFileSync(join(account, "history.json"), JSON.stringify({ entries: history }));
+writeFileSync(
+  join(account, "watch_later.json"),
+  JSON.stringify({ entries: Array.from({ length: 8 }, (_, i) => listed("w", i)) }),
 );
 console.log(JSON.stringify({ search, enrich, rows, pages: page }));

@@ -1,7 +1,8 @@
 //! The table's cache: details fetched for a video stay on this Mac for 30 days (views and likes are fetched again after
 //! a day, enrich.rs), so a video seen again costs no request. It lives in the app's data folder (`table-cache.sqlite`),
 //! in macOS's own SQLite (`/usr/lib/libsqlite3.dylib`, which AppKit has loaded already). Search words are never stored:
-//! only video ids, the fetched fields, and channel ids with their subscribers.
+//! only video ids, the fetched fields, and channel ids with their subscribers. Rows of the history and Watch Later are
+//! kept the same way, with no mark of the list they came from (`seen` is when an entry was last fetched, for any list).
 //!
 //! Why SQLite rather than a compact file of our own: measured in docs/memory.md. A lookup reads a few pages from disk;
 //! nothing is held in memory but a page cache capped at 256 KB, and the connection is closed when no fetching runs.
@@ -304,6 +305,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vf-cache-test-{}-{}", std::process::id(), crate::rows::now_unix()));
         std::fs::create_dir_all(&d).unwrap();
         d.join("c.sqlite")
+    }
+
+    /// The history's and Watch Later's rows are cached as any other list's: by video id, and nothing in the file says
+    /// which list a video was in or that it was watched.
+    #[test]
+    fn the_file_does_not_say_where_a_video_was_listed() {
+        let p = tmp().with_file_name("origin.sqlite");
+        {
+            let c = Cache::open(&p).unwrap();
+            c.put_details("aaaaaaaaaaa", &Details::default()).unwrap();
+            c.put_social("aaaaaaaaaaa", &Social::default()).unwrap();
+            c.put_streams("aaaaaaaaaaa", &Streams::default()).unwrap();
+        }
+        let file = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).to_lowercase();
+        assert!(file.contains("aaaaaaaaaaa"));
+        for word in ["watch", "history", "later", "feed", "search", "origin", "list"] {
+            assert!(!file.contains(word), "{word}");
+        }
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

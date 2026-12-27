@@ -42,8 +42,7 @@ pub fn set_playing(id: Option<&str>) {
     }
 }
 
-/// Pseudo fields for `cell`: the whole row as one line (the plain lists), and the video id.
-const LINE: c_int = -1;
+/// A pseudo field for `cell`: the video id.
 const ID: c_int = -2;
 /// Added to a field: more about its cell (`Row::note`), for the tooltip and VoiceOver.
 const NOTE: c_int = 1000;
@@ -105,7 +104,6 @@ extern "C" fn cell_fn(generation: u64, row: u32, field: c_int, out: *mut c_char,
     let (text, state) = match t.row_by_index(row).filter(|_| generation == t.generation) {
         None => (String::new(), -1),
         Some(r) => match field {
-            LINE => (crate::app::row_text(r), 0),
             ID => (r.id.to_string(), 0),
             f if (NOTE..NOTE + FIELDS.len() as c_int).contains(&f) => (r.note((f - NOTE) as usize).to_string(), 0),
             f if (0..FIELDS.len() as c_int).contains(&f) => {
@@ -138,8 +136,10 @@ fn one_line(s: &str) -> String {
 
 /// How the table is set up, for the window.
 fn state_json(t: &Table) -> Value {
+    let (list, title) = t.list_names();
     json!({
-        "plain": !t.is_search(),
+        "list": list,
+        "list_title": title,
         "filter": t.filter_text(),
         "arranged": t.arranged(),
         "sort": t.sort().iter().map(|k| json!({"f": k.field, "descending": k.descending})).collect::<Vec<_>>(),
@@ -206,6 +206,10 @@ fn act(t: &mut Table, v: &Value) -> (Value, bool) {
             (json!({"error": {"at": at, "message": e.message}}), false)
         }
     };
+    // Done to a list that another kind has replaced a moment ago (the window has not heard yet): not for the new one.
+    if v["list"].as_str().is_some_and(|l| l != t.list_names().0) {
+        return (json!({}), false);
+    }
     match v["do"].as_str().unwrap_or_default() {
         "filter" => set_filter(t, v["text"].as_str().unwrap_or_default()),
         // A header menu's term, written into the filter bar's text (into the applied filter when that does not parse).
@@ -388,6 +392,9 @@ mod tests {
         assert_eq!(state_json(&t)["selected"], json!([0, 2]));
         let (a, changed) = act(&mut t, &json!({"do": "reset"}));
         assert!(changed && a["state"]["columns"].as_array().unwrap().len() == 8);
+        let late = json!({"do": "filter", "list": "history", "text": "views>9"});
+        assert_eq!(act(&mut t, &late), (json!({}), false));
+        assert_eq!(t.filter_text(), "", "meant for another list");
         assert!(act(&mut t, &json!({"do": "nonsense"})).0["message"].is_string());
     }
 

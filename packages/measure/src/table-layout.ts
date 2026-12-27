@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { opt, sleep, start } from "./drive.ts";
+import { check, finish, same, type Table, tools, until } from "./window.ts";
 
 const shots = opt("shots", join("measurements", "table-layout"));
 mkdirSync(shots, { recursive: true });
@@ -18,45 +19,15 @@ const made = Bun.spawnSync(
 );
 if (made.exitCode !== 0) throw new Error("no fixtures");
 
-interface Views {
-  controls: { class: string; title: string; value: string; x: number; y: number; w: number; h: number }[];
-  columns: { title: string; x: number; w: number; arrow: string }[];
-  rows: number;
-  header_y: number;
-  sheet: boolean;
-}
-interface Table {
-  columns: { field: string; width?: number }[];
-  sort: { field: string; descending: boolean }[];
-  filter: string;
-  summary: { loaded: number; shown: number };
-  window: { filter_notice: string; details: string };
-}
 let app = await start(opt("bin"), fx);
 const file = join(app.scratch, "data", "layout.json");
-const views = async () => (await app.drive("views")) as unknown as Views;
-const table = async (...a: string[]) => (await app.cli("table", ...a)) as unknown as Table;
 const again = async (between = () => {}) => {
   await app.quit(true);
   between();
   app = await start(opt("bin"), fx, app.scratch);
 };
-let failed = 0;
-const check = (what: string, ok: boolean, got?: unknown) => {
-  if (!ok) failed++;
-  console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `: ${JSON.stringify(got)}`}`);
-};
-const until = async (what: string, f: () => Promise<boolean>, secs = 15) => {
-  for (let i = 0; i < secs * 5; i++) {
-    if (await f()) return;
-    await sleep(0.2);
-  }
-  check(`${what} (waited ${secs} s)`, false);
-};
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const { views, table, button, press, said } = tools(() => app);
 const shot = (name: string) => app.drive(`shot ${join(shots, `${name}.png`)}`);
-const button = async (title: string) => (await views()).controls.find((c) => c.title === title);
-const said = async (text: string) => (await views()).controls.some((c) => c.value.includes(text));
 const search = async () => {
   await app.cli("search", "secretquery", "--show");
   await app.front();
@@ -117,8 +88,7 @@ check("some rows are hidden", hidden > 0 && hidden < 20, after.summary);
 const notice = `Your earlier filter is still on and hides ${hidden} of 20 loaded results`;
 check("which the window says", (await said(notice)) && after.window.filter_notice === notice, after.window);
 await shot("20-earlier-filter");
-const b = await button("Clear Filter");
-await app.drive(`click ${(b?.x ?? 0) + (b?.w ?? 0) / 2} ${(b?.y ?? 0) + (b?.h ?? 0) / 2}`);
+await press("Clear Filter");
 const cleared = await table();
 check(
   "one click shows every row",
@@ -171,5 +141,4 @@ for (const [what, bad] of [
 }
 await app.quit();
 rmSync(fx, { recursive: true, force: true });
-console.log(failed ? `${failed} checks failed` : "all checks passed");
-process.exit(failed ? 1 : 0);
+finish();

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 /// At most this many rows in a table.
 pub const MAX_ROWS: usize = 500;
 
-/// What the table lists. Search first; the others use the same rows.
+/// What the table lists. Every kind is the same table; each keeps a layout (columns, sort, filter) of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListKind {
     Search(String),
@@ -35,6 +35,105 @@ impl ListKind {
             ListKind::History => json!({"list": "history"}),
             ListKind::WatchLater => json!({"list": "watch_later"}),
         }
+    }
+    /// Its place in `LISTS` and `Table::setups`.
+    fn index(&self) -> usize {
+        match self {
+            ListKind::Search(_) => SEARCH,
+            ListKind::Feed => 1,
+            ListKind::History => 2,
+            ListKind::WatchLater => 3,
+        }
+    }
+}
+
+/// What is fixed about a kind of list.
+struct List {
+    /// Its key in the layout file, and the name the control protocol uses.
+    key: &'static str,
+    /// What the window calls it.
+    title: &'static str,
+    /// The columns of a new table; none: the fields marked `shown` in the row schema (a search). Every list's rows get the same details, so any field can be added to any list.
+    columns: &'static [&'static str],
+}
+const SEARCH: usize = 0;
+/// The order of the rows without a sort is the list's own: YouTube's order for a search, newest first for new videos,
+/// the most recently watched first for the history, the playlist's order for Watch Later.
+const LISTS: [List; 4] = [
+    List {
+        key: "search",
+        title: "Search results",
+        columns: &[],
+    },
+    // Newest first, so when it was published comes early and a row number says nothing.
+    List {
+        key: "feed",
+        title: "New Videos",
+        columns: &["title", "channel", "published", "duration_s", "language", "views", "likes"],
+    },
+    List {
+        key: "history",
+        title: "History",
+        columns: &["rank", "title", "channel", "duration_s", "language", "published", "views"],
+    },
+    List {
+        key: "watch_later",
+        title: "Watch Later",
+        columns: &["rank", "title", "channel", "duration_s", "language", "published", "views"],
+    },
+];
+
+/// The layout of one kind of list.
+struct Setup {
+    columns: Vec<Column>,
+    sort: Vec<SortKey>,
+    filter_text: String,
+    filter: Filter,
+}
+
+impl Setup {
+    fn new(list: usize) -> Setup {
+        Setup {
+            columns: default_columns(list),
+            sort: Vec::new(),
+            filter_text: String::new(),
+            filter: Filter::default(),
+        }
+    }
+
+    /// The columns, the sort and the filter as a saved view keeps them.
+    fn to_json(&self) -> Value {
+        json!({
+            "columns": self.columns.iter().map(|c| match c.width {
+                Some(w) => json!({"field": FIELDS[c.field].name, "width": w}),
+                None => json!({"field": FIELDS[c.field].name}),
+            }).collect::<Vec<_>>(),
+            "sort": self.sort.iter().map(|k| json!({"field": FIELDS[k.field].name, "descending": k.descending})).collect::<Vec<_>>(),
+            "filter": self.filter_text,
+        })
+    }
+
+    /// Take a saved view's columns, sort and filter (all of it or nothing). No columns are `list`'s usual ones.
+    fn apply(&mut self, v: &Value, list: usize) -> Result<(), String> {
+        let columns = v.get("columns").map(parse_columns).transpose()?;
+        let sort = v.get("sort").map(parse_sort).transpose()?;
+        let filter = match v.get("filter") {
+            Some(f) => {
+                let t = f.as_str().ok_or("filter must be text")?;
+                Some((t.to_string(), filter::parse(t).map_err(|e| format!("filter: {e}"))?))
+            }
+            None => None,
+        };
+        if let Some(c) = columns {
+            self.columns = if c.is_empty() { default_columns(list) } else { c };
+        }
+        if let Some(s) = sort {
+            self.sort = s;
+        }
+        if let Some((t, f)) = filter {
+            (self.filter_text, self.filter) = (t, f);
+        }
+        Ok(())
     }
 }
 
@@ -57,10 +156,8 @@ pub struct Table {
     by_id: HashMap<Box<str>, u32>,
     /// The rows shown, as indexes into `rows`, in the held order.
     order: Vec<u32>,
-    sort: Vec<SortKey>,
-    filter_text: String,
-    filter: Filter,
-    columns: Vec<Column>,
+    /// Each kind of list's columns, sort and filter, by `ListKind::index`: every list comes back as it was left.
+    setups: [Setup; 4],
     /// The positions the window shows now (first, last), for fetching their details first.
     visible: Option<(usize, usize)>,
     /// Counts the lists put in the table, so work for an older list is dropped.
@@ -69,9 +166,6 @@ pub struct Table {
     selected: Vec<Box<str>>,
     /// Missing details are on their way (the fetcher was not stopped): empty cells say "loading" rather than "unknown".
     pub fetching: bool,
-    /// The search's sort and filter while another list (the feed, history, Watch Later) is shown: those start in their
-    /// own order, unfiltered, and the next search gets its own back.
-    search_setup: Option<(Vec<SortKey>, String, Filter)>,
     /// Counts changes of the columns, the sort and the filter, so layout.rs knows when there is something to write.
     pub revision: u64,
     /// The filter was set before this list was: from the last time the app ran, or for an earlier list. The window then
@@ -92,37 +186,33 @@ impl Table {
             rows: Vec::new(),
             by_id: HashMap::new(),
             order: Vec::new(),
-            sort: Vec::new(),
-            filter_text: String::new(),
-            filter: Filter::default(),
-            columns: default_columns(),
+            setups: std::array::from_fn(Setup::new),
             visible: None,
             generation: 0,
             selected: Vec::new(),
             fetching: true,
-            search_setup: None,
             revision: 0,
             filter_kept: false,
         }
     }
 
-    /// A new list: these rows (in YouTube's order, duplicates dropped, at most MAX_ROWS), shown with the current
-    /// columns; a search also with the current sort and filter, any other list in its own order.
+    /// The listed kind (a search before the first list).
+    fn list(&self) -> usize {
+        self.kind.as_ref().map_or(SEARCH, ListKind::index)
+    }
+    fn setup(&self) -> &Setup {
+        &self.setups[self.list()]
+    }
+    fn setup_mut(&mut self) -> &mut Setup {
+        let i = self.list();
+        &mut self.setups[i]
+    }
+
+    /// A new list: these rows (in the list's own order, duplicates dropped, at most MAX_ROWS), shown with the columns,
+    /// the sort and the filter this kind of list was left with.
     pub fn replace(&mut self, kind: ListKind, rows: Vec<Row>) {
-        if matches!(kind, ListKind::Search(_)) {
-            if let Some((s, t, f)) = self.search_setup.take() {
-                (self.sort, self.filter_text, self.filter) = (s, t, f);
-            }
-        } else {
-            let own = (
-                std::mem::take(&mut self.sort),
-                std::mem::take(&mut self.filter_text),
-                std::mem::take(&mut self.filter),
-            );
-            self.search_setup.get_or_insert(own);
-        }
-        self.filter_kept = !self.filter.is_empty();
         self.kind = Some(kind);
+        self.filter_kept = !self.setup().filter.is_empty();
         self.selected.clear();
         self.rows.clear();
         self.by_id.clear();
@@ -140,7 +230,7 @@ impl Table {
         self.add(rows);
         let now = rows::now_unix();
         for i in from..self.rows.len() {
-            if self.filter.eval(&self.rows[i], now) == Truth::Yes {
+            if self.setup().filter.eval(&self.rows[i], now) == Truth::Yes {
                 self.order.push(i as u32);
             }
         }
@@ -194,16 +284,13 @@ impl Table {
         let now = rows::now_unix();
         let fetching = self.fetching;
         let look = |r: &Row, f: usize| (rows::cell_text(&r.get(f, now), FIELDS[f].kind), r.cell_state(f, now, fetching));
-        let before: Vec<_> = self.columns.iter().map(|c| look(&self.rows[i as usize], c.field)).collect();
+        let before: Vec<_> = self.setup().columns.iter().map(|c| look(&self.rows[i as usize], c.field)).collect();
         f(&mut self.rows[i as usize]);
         let mut mask = 0;
-        for (c, b) in self.columns.iter().zip(before) {
+        for (c, b) in self.setup().columns.iter().zip(before) {
             if look(&self.rows[i as usize], c.field) != b {
                 mask |= 1u64 << c.field;
             }
-        }
-        if !self.is_search() {
-            mask |= 1 << 63; // shown as one line per row (grid.m), which this may have changed
         }
         Some((i, mask))
     }
@@ -257,21 +344,30 @@ impl Table {
         self.order.iter().map(|&i| &self.rows[i as usize])
     }
     pub fn columns(&self) -> &[Column] {
-        &self.columns
+        &self.setup().columns
     }
     pub fn sort(&self) -> &[SortKey] {
-        &self.sort
+        &self.setup().sort
     }
     pub fn filter_text(&self) -> &str {
-        &self.filter_text
+        &self.setup().filter_text
     }
 
     pub fn is_search(&self) -> bool {
         self.kind.is_none() || matches!(self.kind, Some(ListKind::Search(_)))
     }
+    /// The search's filter and sort, whatever is listed: the only ones YouTube may be sent.
+    pub fn search_limits(&self) -> (&Filter, &[SortKey]) {
+        (&self.setups[SEARCH].filter, &self.setups[SEARCH].sort)
+    }
+    /// The listed kind's key ("history") and what the window calls it ("History").
+    pub fn list_names(&self) -> (&'static str, &'static str) {
+        let l = &LISTS[self.list()];
+        (l.key, l.title)
+    }
     /// Shown in another order than YouTube's, or not all of it: scrolling to the end loads no more by itself.
     pub fn arranged(&self) -> bool {
-        !self.sort.is_empty() || !self.filter.is_empty()
+        !self.sort().is_empty() || !self.setup().filter.is_empty()
     }
 
     /// A click on a column's header. Alone, the column becomes the only key: first in its usual direction (largest or
@@ -282,10 +378,10 @@ impl Table {
             FIELDS[field].kind,
             Kind::Count | Kind::Number | Kind::Date | Kind::Seconds | Kind::Bool
         ) && FIELDS[field].name != "rank";
-        let at = self.sort.iter().position(|k| k.field == field);
-        let mut keys = if add { self.sort.clone() } else { vec![] };
+        let at = self.sort().iter().position(|k| k.field == field);
+        let mut keys = if add { self.sort().to_vec() } else { vec![] };
         // A plain click on one of several keys starts over with that column alone.
-        let now = at.filter(|_| add || self.sort.len() == 1).map(|i| self.sort[i].descending);
+        let now = at.filter(|_| add || self.sort().len() == 1).map(|i| self.sort()[i].descending);
         let next = match now {
             None => Some(first),
             Some(d) if d == first => Some(!first),
@@ -305,37 +401,34 @@ impl Table {
     /// Sort by these keys (the first decides, the next break its ties, YouTube's order breaks the rest) and show the
     /// new order now. An empty list is YouTube's order.
     pub fn set_sort(&mut self, keys: Vec<SortKey>) {
-        self.sort = keys;
+        self.setup_mut().sort = keys;
         self.revision += 1;
         self.resort();
     }
 
     /// Filter with this text (filter.rs) and show the result now. On a parse error nothing changes.
     pub fn set_filter(&mut self, text: &str) -> Result<(), filter::ParseError> {
-        self.filter = filter::parse(text)?;
-        self.filter_text = text.trim().to_string();
+        let filter = filter::parse(text)?;
+        let s = self.setup_mut();
+        (s.filter_text, s.filter) = (text.trim().to_string(), filter);
         self.filter_kept = false;
         self.revision += 1;
         self.resort();
         Ok(())
     }
 
-    /// The shown columns, in order.
+    /// The shown columns, in order; none are the list's usual ones.
     pub fn set_columns(&mut self, cols: Vec<Column>) {
-        self.columns = cols;
+        let list = self.list();
+        self.setup_mut().columns = if cols.is_empty() { default_columns(list) } else { cols };
         self.revision += 1;
     }
 
-    /// The columns, the sort and the filter of a new table.
+    /// The listed kind's columns, sort and filter as in a new table. The other lists keep theirs.
     pub fn reset(&mut self) {
-        self.columns = default_columns();
-        self.sort.clear();
-        self.filter_text.clear();
-        self.filter = Filter::default();
+        let list = self.list();
+        self.setups[list] = Setup::new(list);
         self.filter_kept = false;
-        if let Some(search) = &mut self.search_setup {
-            *search = Default::default();
-        }
         self.revision += 1;
         self.resort();
     }
@@ -349,15 +442,15 @@ impl Table {
     fn fresh_order(&self) -> Vec<u32> {
         let now = rows::now_unix();
         let mut v: Vec<u32> = (0..self.rows.len() as u32)
-            .filter(|&i| self.filter.eval(&self.rows[i as usize], now) == Truth::Yes)
+            .filter(|&i| self.setup().filter.eval(&self.rows[i as usize], now) == Truth::Yes)
             .collect();
-        if self.sort.is_empty() {
+        if self.sort().is_empty() {
             return v; // YouTube's order
         }
         let coll = Collator::new();
         // Text keys are made once per sort, not once per comparison.
         let keys: Vec<Vec<Option<crate::collate::Key>>> = self
-            .sort
+            .sort()
             .iter()
             .map(|k| {
                 if matches!(FIELDS[k.field].kind, Kind::Text | Kind::List | Kind::Language) {
@@ -376,7 +469,7 @@ impl Table {
             .collect();
         v.sort_by(|&a, &b| {
             let (ra, rb) = (&self.rows[a as usize], &self.rows[b as usize]);
-            for (n, k) in self.sort.iter().enumerate() {
+            for (n, k) in self.sort().iter().enumerate() {
                 let (va, vb) = (ra.get(k.field, now), rb.get(k.field, now));
                 // Unknown values go last, whichever the direction.
                 let o = match (&va, &vb) {
@@ -416,17 +509,17 @@ impl Table {
 
     /// Filter counts over every loaded row.
     pub fn counts(&self) -> Counts {
-        self.filter.counts(self.rows.iter(), rows::now_unix())
+        self.setup().filter.counts(self.rows.iter(), rows::now_unix())
     }
 
     /// Every field in use: the shown columns, the filter's and the sort's.
     pub fn used_fields(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self
-            .columns
+            .columns()
             .iter()
             .map(|c| c.field)
-            .chain(self.filter.fields())
-            .chain(self.sort.iter().map(|k| k.field))
+            .chain(self.setup().filter.fields())
+            .chain(self.sort().iter().map(|k| k.field))
             .collect();
         v.sort();
         v.dedup();
@@ -436,11 +529,11 @@ impl Table {
     /// The fields fetched only while used (a shown column, the filter or the sort) that are in use now.
     pub fn on_demand_sources(&self) -> Vec<Source> {
         let mut v: Vec<Source> = self
-            .columns
+            .columns()
             .iter()
             .map(|c| c.field)
-            .chain(self.filter.fields())
-            .chain(self.sort.iter().map(|k| k.field))
+            .chain(self.setup().filter.fields())
+            .chain(self.sort().iter().map(|k| k.field))
             .map(|f| FIELDS[f].source)
             .filter(|s| s.on_demand())
             .collect();
@@ -465,11 +558,11 @@ impl Table {
     pub fn copy(&self, ids: &[&str]) -> String {
         let now = rows::now_unix();
         let clean = |s: String| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = self.columns.iter().map(|c| FIELDS[c.field].title).collect::<Vec<_>>().join("\t");
+        let mut out = self.columns().iter().map(|c| FIELDS[c.field].title).collect::<Vec<_>>().join("\t");
         out.push('\n');
         for r in self.shown().filter(|r| ids.contains(&&*r.id)) {
             let line: Vec<String> = self
-                .columns
+                .columns()
                 .iter()
                 .map(|c| clean(rows::cell_text(&r.get(c.field, now), FIELDS[c.field].kind)))
                 .collect();
@@ -481,43 +574,14 @@ impl Table {
 
     /// The state a saved view keeps: columns, sort and filter.
     pub fn view_json(&self) -> Value {
-        json!({
-            "columns": self.columns.iter().map(|c| match c.width {
-                Some(w) => json!({"field": FIELDS[c.field].name, "width": w}),
-                None => json!({"field": FIELDS[c.field].name}),
-            }).collect::<Vec<_>>(),
-            "sort": sort_json(&self.sort),
-            "filter": self.filter_text,
-        })
+        self.setup().to_json()
     }
 
-    /// Apply a saved view's columns, sort and filter (all of it or nothing).
+    /// Apply a saved view's columns, sort and filter to the listed kind (all of it or nothing).
     pub fn apply_view(&mut self, v: &Value) -> Result<(), String> {
-        let columns = match v.get("columns") {
-            Some(c) => Some(parse_columns(c)?),
-            None => None,
-        };
-        let sort = match v.get("sort") {
-            Some(s) => Some(parse_sort(s)?),
-            None => None,
-        };
-        let filter_text = v
-            .get("filter")
-            .map(|f| f.as_str().ok_or("filter must be text").map(str::to_string))
-            .transpose()?;
-        let filter = match &filter_text {
-            Some(t) => Some(filter::parse(t).map_err(|e| format!("filter: {e}"))?),
-            None => None,
-        };
-        if let Some(c) = columns {
-            self.columns = c;
-        }
-        if let Some(s) = sort {
-            self.sort = s;
-        }
-        if let (Some(t), Some(f)) = (filter_text, filter) {
-            self.filter_text = t;
-            self.filter = f;
+        let list = self.list();
+        self.setup_mut().apply(v, list)?;
+        if v.get("filter").is_some() {
             self.filter_kept = false;
         }
         self.revision += 1;
@@ -526,29 +590,46 @@ impl Table {
     }
 
     /// What layout.rs keeps: each kind of list's columns, sort and filter, without what is as in a new table (so a later
-    /// version's default columns arrive). Only a search has a layout; the other lists are plain.
+    /// version's default columns arrive).
     pub fn layout_json(&self) -> Value {
-        let mut v = self.view_json();
-        if let Some((sort, filter, _)) = &self.search_setup {
-            v["sort"] = sort_json(sort);
-            v["filter"] = json!(filter);
+        let mut out = json!({});
+        for (i, (l, s)) in LISTS.iter().zip(&self.setups).enumerate() {
+            let mut v = s.to_json();
+            let o = v.as_object_mut().expect("an object");
+            if s.columns == default_columns(i) {
+                o.remove("columns");
+            }
+            o.retain(|_, x| *x != json!([]) && *x != json!(""));
+            if !o.is_empty() {
+                out[l.key] = v;
+            }
         }
-        let o = v.as_object_mut().expect("an object");
-        if self.columns == default_columns() {
-            o.remove("columns");
-        }
-        o.retain(|_, x| *x != json!([]) && *x != json!(""));
-        if o.is_empty() { json!({}) } else { json!({"search": v}) }
+        out
     }
 
-    /// Take the layout back (all of it or nothing), before the first list.
+    /// Take the layouts back, before the first list. A list whose layout makes no sense keeps the default one; Err says
+    /// which and why.
     pub fn restore_layout(&mut self, lists: &Value) -> Result<(), String> {
         let lists = lists.as_object().ok_or("no lists")?;
-        match lists.get("search") {
-            Some(v) if v.is_object() => self.apply_view(v),
-            Some(_) => Err("the search's layout is not an object".into()),
-            None => Ok(()),
+        let mut wrong = vec![];
+        for (i, l) in LISTS.iter().enumerate() {
+            match lists.get(l.key) {
+                Some(v) if v.is_object() => {
+                    if let Err(e) = self.setups[i].apply(v, i) {
+                        wrong.push(format!("{}: {e}", l.key));
+                    }
+                }
+                Some(_) => wrong.push(format!("{}: not an object", l.key)),
+                None => {}
+            }
         }
+        if wrong.is_empty() { Ok(()) } else { Err(wrong.join("; ")) }
+    }
+
+    /// "20 loaded results", or videos in a list that is no search.
+    fn loaded_text(&self, n: usize) -> String {
+        let one = if self.is_search() { "result" } else { "video" };
+        format!("{n} loaded {one}{}", if n == 1 { "" } else { "s" })
     }
 
     /// Said in the window while a filter that was there before this list hides rows of it, so they never look missing;
@@ -558,21 +639,29 @@ impl Table {
         if !self.filter_kept || hidden == 0 {
             return String::new();
         }
-        let what = match (hidden == all, hidden) {
-            (true, 1) => "the only loaded result".to_string(),
-            (true, n) => format!("all {n} loaded results"),
-            (false, n) => format!("{n} of {all} loaded results"),
+        let what = if all == 1 {
+            self.loaded_text(1).replacen('1', "the only", 1)
+        } else if hidden == all {
+            format!("all {}", self.loaded_text(all))
+        } else {
+            format!("{hidden} of {}", self.loaded_text(all))
         };
         format!("Your earlier filter is still on and hides {what}")
     }
 
-    /// How much of the loaded rows is shown: "12 match among 160 loaded results · 30 not known yet".
+    /// How much of the loaded rows is shown: "12 match among 160 loaded results · 30 not known yet". A list that is no
+    /// search is named first.
     pub fn counts_text(&self, c: &Counts) -> String {
-        let loaded = self.rows.len();
-        if self.filter.is_empty() {
-            return format!("{} shown among {loaded} loaded results", self.order.len());
+        let loaded = self.loaded_text(self.rows.len());
+        let list = if self.is_search() {
+            String::new()
+        } else {
+            format!("{} · ", self.list_names().1)
+        };
+        if self.setup().filter.is_empty() {
+            return format!("{list}{} shown among {loaded}", self.order.len());
         }
-        let mut t = format!("{} match among {loaded} loaded results", c.matching);
+        let mut t = format!("{list}{} match among {loaded}", c.matching);
         if c.unknown > 0 {
             t.push_str(&format!(" · {} not known yet", c.unknown));
         }
@@ -601,27 +690,20 @@ impl Table {
     }
 }
 
-fn sort_json(keys: &[SortKey]) -> Value {
-    json!(
-        keys.iter()
-            .map(|k| json!({"field": FIELDS[k.field].name, "descending": k.descending}))
-            .collect::<Vec<_>>()
-    )
-}
-
 /// "3 rows out of order".
 pub fn out_of_order(n: usize) -> String {
     format!("{n} {} out of order", if n == 1 { "row" } else { "rows" })
 }
 
-/// The columns of a new table.
-pub fn default_columns() -> Vec<Column> {
-    FIELDS
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| f.shown)
-        .map(|(i, _)| Column { field: i, width: None })
-        .collect()
+/// The columns of a new table of this kind (`ListKind::index`).
+fn default_columns(list: usize) -> Vec<Column> {
+    let own = LISTS[list].columns;
+    let fields: Vec<usize> = if own.is_empty() {
+        (0..FIELDS.len()).filter(|&f| FIELDS[f].shown).collect()
+    } else {
+        own.iter().filter_map(|n| rows::field(n)).collect()
+    };
+    fields.into_iter().map(|field| Column { field, width: None }).collect()
 }
 
 /// Two known values of the same field.
@@ -656,12 +738,9 @@ fn longest_increasing(v: &[u32]) -> usize {
     tails.len()
 }
 
-/// `[{"field": "views", "width": 80}, "title", ...]`; an empty list is the default columns.
+/// `[{"field": "views", "width": 80}, "title", ...]`; an empty list stands for the list's default columns.
 pub fn parse_columns(v: &Value) -> Result<Vec<Column>, String> {
     let a = v.as_array().ok_or("columns must be a list")?;
-    if a.is_empty() {
-        return Ok(default_columns());
-    }
     let mut out = Vec::new();
     for c in a {
         let (name, width) = match c {
@@ -843,19 +922,66 @@ mod tests {
     }
 
     #[test]
-    fn a_search_gets_its_sort_and_filter_back_after_another_list() {
+    fn every_kind_of_list_keeps_its_own_layout() {
         let mut t = table();
         t.set_filter("views>=5").unwrap();
         t.set_sort(parse_sort(&json!(["-views"])).unwrap());
-        t.replace(ListKind::Feed, vec![row("x", "x", None), row("y", "y", Some(9))]);
-        assert_eq!(ids(&t), ["x", "y"], "the feed is shown whole, in its own order");
-        t.replace(ListKind::History, vec![row("h", "h", None)]);
+        let names = |t: &Table| t.columns().iter().map(|c| FIELDS[c.field].name).collect::<Vec<_>>();
+        let search = names(&t);
+        t.replace(ListKind::Feed, vec![row("x", "x", Some(1)), row("y", "y", Some(9))]);
+        assert_eq!(ids(&t), ["x", "y"], "a list starts whole, in its own order");
+        assert_eq!(
+            names(&t),
+            ["title", "channel", "published", "duration_s", "language", "views", "likes"]
+        );
+        assert_eq!(
+            (t.search_limits().0.is_empty(), t.search_limits().1.len()),
+            (false, 1),
+            "only a search's"
+        );
+        t.click_sort(rows::field("views").unwrap(), false);
+        t.set_columns(parse_columns(&json!(["views", {"field": "title", "width": 99}])).unwrap());
+        assert_eq!(ids(&t), ["y", "x"]);
+        t.replace(
+            ListKind::History,
+            vec![row("h", "h", None), row("i", "i", None), row("h", "h", None)],
+        );
+        assert_eq!(
+            ids(&t),
+            ["h", "i"],
+            "a video watched twice is listed once, where it was watched last"
+        );
+        assert_eq!(
+            names(&t),
+            ["rank", "title", "channel", "duration_s", "language", "published", "views"]
+        );
+        t.set_filter("title:i").unwrap();
+        t.replace(ListKind::WatchLater, vec![row("w", "w", None)]);
+        assert_eq!((ids(&t), t.filter_text()), (vec!["w"], ""));
         t.replace(
             ListKind::Search("r".into()),
             vec![row("a", "a", Some(6)), row("b", "b", Some(7)), row("c", "c", Some(1))],
         );
-        assert_eq!(ids(&t), ["b", "a"]);
-        assert_eq!(t.filter_text(), "views>=5");
+        assert_eq!((ids(&t), t.filter_text(), names(&t)), (vec!["b", "a"], "views>=5", search));
+        // The layouts of all of them survive a restart.
+        let mut u = Table::new();
+        u.restore_layout(&t.layout_json()).unwrap();
+        assert_eq!(u.layout_json(), t.layout_json());
+        u.replace(ListKind::Feed, vec![row("x", "x", Some(1)), row("y", "y", Some(9))]);
+        assert_eq!(
+            (ids(&u), names(&u), u.columns()[1].width),
+            (vec!["y", "x"], vec!["views", "title"], Some(99))
+        );
+        u.replace(ListKind::History, vec![row("h", "h", None)]);
+        assert_eq!(u.filter_notice(), "Your earlier filter is still on and hides the only loaded video");
+        assert_eq!(u.summary()["text"], "History · 0 match among 1 loaded video");
+        // One bad layout does not take the others with it.
+        let mut v = t.layout_json();
+        v["feed"]["columns"] = json!(["gone"]);
+        let mut w = Table::new();
+        assert_eq!(w.restore_layout(&v).unwrap_err(), "feed: unknown field gone");
+        assert_eq!(w.filter_text(), "views>=5");
+        assert_eq!(w.layout_json().get("feed"), None);
     }
 
     #[test]
@@ -890,11 +1016,13 @@ mod tests {
         assert_eq!(t.view_json(), Table::new().view_json());
         assert_eq!(t.layout_json(), json!({}), "nothing to keep");
         assert_eq!(ids(&t), ["a", "b", "c", "d"]);
-        // While another list is shown, the search's sort and filter that wait are reset too.
+        // Only the listed kind is reset, to its own columns.
         t.set_filter("views>=5").unwrap();
         t.replace(ListKind::Feed, vec![]);
+        t.set_columns(parse_columns(&json!(["title"])).unwrap());
         t.reset();
-        assert_eq!(t.layout_json(), json!({}));
+        assert_eq!(t.layout_json(), json!({"search": {"filter": "views>=5"}}));
+        assert_eq!(t.columns(), default_columns(1));
     }
 
     #[test]
@@ -917,7 +1045,8 @@ mod tests {
         assert!(t.update_cells("zz", |_| {}).is_none());
         t.select(&["d", "zz", "a"]);
         assert_eq!(t.selected(), ["a", "d"], "in the shown order");
-        assert_eq!(parse_columns(&json!([])).unwrap(), default_columns());
+        t.set_columns(parse_columns(&json!([])).unwrap());
+        assert_eq!(t.columns(), default_columns(SEARCH));
     }
 
     #[test]
