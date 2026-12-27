@@ -79,6 +79,8 @@ unsafe extern "C" {
     fn vf_default_output_device() -> u32;
     fn vf_audio_device_name(dev: u32) -> *mut c_char;
     fn vf_watch_default_output(f: OutputFn);
+    fn vf_output_follow(dev: u32);
+    fn vf_output_delay_ns() -> i64;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -348,6 +350,15 @@ pub fn audio_device_name(dev: u32) -> Option<String> {
 /// Call `f` (on a background thread) whenever the system's default output device changes.
 pub fn watch_default_output(f: OutputFn) {
     unsafe { vf_watch_default_output(f) }
+}
+
+/// Follow how long this output device takes to make a sample heard (None: no delay); `output_delay_ns` has it from then on.
+pub fn output_follow(dev: Option<u32>) {
+    unsafe { vf_output_follow(dev.unwrap_or(0)) }
+}
+/// The followed device's delay now: device plus stream latency, as Core Audio reports them. Any thread.
+pub fn output_delay_ns() -> i64 {
+    unsafe { vf_output_delay_ns() }
 }
 
 /// An owned CVPixelBuffer reference.

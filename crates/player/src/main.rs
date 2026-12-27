@@ -26,6 +26,7 @@ mod rpc;
 mod settings;
 mod signin;
 mod start;
+mod sync;
 mod table;
 mod tableview;
 mod timing;

@@ -23,6 +23,12 @@ tasks:
     # session and a second output device.
     script: "bun src/output.ts --file ../../fixtures/bbb-1080p60-h264.mp4"
     options: { cache: false, runInCI: false }
+  avsync:
+    # End-to-end test of sound against picture, marker by marker, on clips made by scripts/sync-clips.sh: speed 1.25, an
+    # output that adds 160 ms, sound and picture from two addresses; after a start, a seek, a pause, a new quality, a new
+    # output and a new delay. Nothing is heard. Needs a desktop session.
+    script: "bun src/avsync.ts --clips ../../fixtures/sync --clip vp9-30 --speed 1.25 --delay 160"
+    options: { cache: false, runInCI: false }
   table:
     # End-to-end test of the results table in the running app, with real clicks and keys on synthetic answers (nothing
     # goes to YouTube). Needs a desktop session; build first: cargo build -p player.

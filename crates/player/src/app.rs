@@ -83,7 +83,7 @@ fn status_of(c: &Ctl) -> Value {
         json!({
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.prefs.volume, "muted": c.prefs.mute,
-            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null,
+            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null,
             "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
     };

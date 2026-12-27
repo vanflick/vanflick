@@ -1,0 +1,75 @@
+# Sound and picture in step
+
+On 2026-12-27 a video was seen "out of sync" while playing: 4K VP9 with Opus, at speed 1.25, on Bluetooth headphones, after restarts and seeks. Nothing was dropped or late, and the position advanced at the right speed. Measured marker by marker (below), two separate faults were found, and both are fixed.
+
+## What was wrong
+
+**1. A seek reached only the picture.** YouTube serves sound and picture from two addresses. GStreamer's `playbin3` plays them as `uri` and `suburi`, but its `playsink` sends a seek to the video sink only, and from there it reaches the picture's source alone; the sound goes on where it was. This is GStreamer's [issue 2459](https://gitlab.freedesktop.org/gstreamer/gstreamer/-/work_items/2459), open since 2023 ("the video seeks to the proper position but the audio becomes completely out of sync"). In this app a seek is not only the arrow keys: a start position, a speed other than 1, and every restart for a new option (quality, codec, buffer) are applied with one. So:
+
+- after a seek or a restart the sound was off by the whole distance (a restart at 8.4 s: the sound began again at 0, 8,400 ms late);
+- at a speed other than 1 the sound played at speed 1 against a faster picture, so it fell further behind all the time (at 1.25, 400 ms with every 1.6 s).
+
+A single file with both streams was not affected, which is why the tests on local files never showed it. `seek_at` in `engine.rs` now sends the seek to the sound's own stream too, through its sink. For the arrow keys and `seek` the picture still goes to the keyframe before the place asked for, which is fast, and the sound is then sent to where the picture landed (the segment that reaches the presenter says so). Sending both to the same place instead needs an accurate seek, which decodes everything from the keyframe on: at 4K that took 0.6 s (median) and up to 1.3 s until the first frame. Restarts and start positions do use one, as before, so that they go on where they were. A start position waits (up to 5 s) until the sound's stream has reached its sink, since before that there is nowhere to send it.
+
+**2. The output device's own delay was left out.** Frames are timed by the audio sink's clock, and `osxaudiosink` counts a sample as played at the time stamp of Core Audio's render callback, which is when the data "will be passed to the hardware" (`AudioHardware.h`). It asks for the audio unit's latency and then does not use it (`gst_core_audio_get_samples_and_latency`, 1.28.10). What the device adds after that, 160 ms on the headphones in the report, made the sound late by just that much. The display layer's clock is now held behind the pipeline's by the device's delay: the device's latency plus its stream's, as `AudioHardwareBase.h` defines the total. The safety offset is not added: it lies before the time stamp. The delay is read when the output is chosen and again when Core Audio says it changed (property listeners, no timer), and follows the sound to another output.
+
+Not at fault, each measured on its own: scaletempo's delay (it takes it off its time stamps), pausing, moving to another output, the clock (`GstAudioSinkClock` in every phase), and the files' own start times.
+
+## Seeing it
+
+`status.sync`, while sound and picture play:
+
+| Field | What |
+| --- | --- |
+| `sound_late_ms` | How much later the sound is heard than its picture is shown (negative: earlier): `content_ms` + `output_delay_ms` - `picture_delay_ms` |
+| `content_ms` | The part that comes from playing different parts of the video, from the segments that reached the two sinks |
+| `output_delay_ms` | The output device's delay as Core Audio reports it |
+| `picture_delay_ms` | How far the display layer's clock is behind the pipeline's |
+| `sound_rate`, `picture_rate` | The speeds the two are played at |
+| `clock` | The pipeline's clock; another one than the audio sink's own lets the sound wander up to 20 ms |
+
+`player.log` gets one line when this settles after a start and one when it changes (`sync: the sound is +0 ms from the picture; {...}`), at most every 10 s. On the old code it would have said `+8400 ms`.
+
+## The measurement
+
+`moon run measure:avsync` (needs `scripts/sync-clips.sh` once, a minute, and a desktop session). The clips have a white flash and a tone that start together every two seconds, and each says which marker it is (the flash in seven blocks, the tone by its pitch): without that, a sound that is two seconds off looks in step. A small library loaded into the player (`packages/measure/src/avsync.m`; nothing of it is in the app) notes
+
+- for each tone, the host time at which Core Audio passes its first sample to the hardware, from the render callback's time stamp, plus the device's delay;
+- for each flash, the host time at which the display layer's clock reaches its frame.
+
+The library clears the sound after reading it, so nothing is heard. It can also give Core Audio's answers itself: a delay, a change of it, or a second output that is really the first. The 160 and 250 ms below are such injected values, not a real Bluetooth device.
+
+What it cannot see: the time from the layer's clock to light (the next display refresh, up to 17 ms at 60 Hz, and the panel), whether a device's reported delay is true, and what Bluetooth does after that.
+
+## Results, 2026-12-27
+
+An M1 Mac mini (macOS 26.7.2, GStreamer 1.28.8, its built-in output). How late the sound was, in ms, the median of 3 to 12 markers per cell. Sound and picture from two addresses over local HTTP, except where it says file. "Lost": no marker was seen and heard within the phase, the two were in different parts of the clip.
+
+Before:
+
+| Clip, speed, device delay | start | seek | new quality |
+| --- | --- | --- | --- |
+| VP9 30 fps, 1, 0 | 0 | | 8,400 |
+| VP9 30 fps, 1, 160 | 160 | lost | lost |
+| VP9 30 fps, 1.25, 160 | 560, then 400 more with every marker | lost | lost |
+| H.264 60 fps, 1, 0 | 0 | lost | lost |
+
+After:
+
+| Clip, speed, device delay | start | seek | 5 quick seeks | pause | seek while paused | new quality | new output | new delay (250) or speed (1.5) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| VP9 30 fps, 1, 160 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| VP9 60 fps, 1, 0 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | |
+| H.264 60 fps, 1, 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | -2 |
+| H.264 30 fps, file, 1, the device's own | 0 | 0 | 0 | 0 | 0 | | | 9 |
+| VP9 30 fps, 1.25, 160 | 3 | 20 | 25 | 0 | 22 | 5 | 3 | 3 |
+| H.264 60 fps, 1.25, 0 | -6 | 8 | 11 | -3 | 5 | -5 | -2 | |
+| VP9 30 fps, 2, 0 | 10 | 7 | 12 | 4 | 12 | 11 | 3 | 7 |
+| H.264 60 fps, 2, 160 | 2 | 6 | 4 | -18 | 5 | 4 | 2 | |
+| VP9 60 fps, file, 2, 160 | 7 | 23 | 12 | 4 | 4 | | STALL_CELL | 8 |
+
+At a speed other than 1 a single marker moves by some 10 ms: scaletempo joins pieces of 30 ms. The first frame after a seek is shown at once and then stands for the device's delay, until its sound is heard.
+
+From a seek to the first new frame, eight places in a real video, keyframes 5.3 s apart at 2160p30 and 2 s at 1080p60: 29 ms before and 37 ms after at 2160p, 13 and 19 ms at 1080p (medians).
+
+Memory (MB, physical footprint of the whole tree, medians, two runs each, the build before and after in alternating order, the 1080p60 VP9 fixture): idle 16.8 · 12.0 before, 11.9 · 12.0 after; playing 129.6 · 129.4 before, 129.6 · 129.1 after; after `stop` 16.2 · 16.1 before, 16.1 · 15.9 after. No timer was added: the delay comes from property listeners, and the reading is taken in the watchdog's tick, which only runs while a video is loaded.

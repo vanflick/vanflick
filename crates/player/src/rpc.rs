@@ -74,7 +74,17 @@ fn status_schema() -> Value {
     });
     v["properties"]["yt_dlp"] = yt_dlp_schema();
     v["properties"]["options"] = options_schema();
+    v["properties"]["sync"] = sync_schema();
     v
+}
+
+/// `status.sync` (its own value, as yt_dlp above).
+fn sync_schema() -> Value {
+    json!({"type": ["object", "null"], "description": "Where the sound is against the picture while playing (docs/sync.md): sound_late_ms (how much later the sound is heard than its picture is shown; negative: earlier; near 0 when in step), which is content_ms + output_delay_ms - picture_delay_ms: content_ms (the two play different parts of the video, as after a seek that reached only one of them), output_delay_ms (the output device's own delay as Core Audio reports it, device plus stream latency: 150 to 300 ms on Bluetooth headphones), picture_delay_ms (how far the display layer's clock is held behind the pipeline's to make up for it); sound_rate and picture_rate (the speeds the two are played at) and clock (the pipeline's clock; another one than the audio sink's own, GstAudioSinkClock, lets the sound wander up to 20 ms). Null without both sound and picture, and while not playing. The player writes a line to player.log when it settles and when it changes: \"sync: the sound is ... ms from the picture; ...\". A device that reports a wrong delay is not noticed: nothing here hears the sound.",
+        "properties": {
+            "sound_late_ms": {"type": "number"}, "content_ms": {"type": "number"}, "output_delay_ms": {"type": "number"},
+            "picture_delay_ms": {"type": "number"}, "sound_rate": {"type": "number"}, "picture_rate": {"type": "number"},
+            "clock": {"type": "string"}}})
 }
 
 /// The playback options (options.rs): `status.options`, and the params of `options`.

@@ -692,6 +692,69 @@ void vf_watch_default_output(vf_output_fn f) {
                                       });
 }
 
+// ---- How long the output device takes to make a sample heard after it was handed over (player process). Bluetooth
+// headphones take 150 to 300 ms, and GStreamer's audio clock leaves it out: osxaudiosink counts up to the time stamp of
+// the render callback, "the time at which the first frame in the data will be passed to the hardware" (AudioHardware.h).
+// "The total latency for the stream is the device latency summed with the stream latency" (AudioHardwareBase.h). Read
+// when the output is chosen, and again when Core Audio says one of the two, the sample rate or the streams changed.
+static atomic_llong o_delay_ns;
+static AudioObjectID o_dev, o_stream;  // o_queue only
+static dispatch_queue_t o_queue;
+static AudioObjectPropertyListenerBlock o_changed;
+static const AudioObjectPropertyAddress o_dev_props[] = {
+    {kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain},
+    {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+    {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain}};
+static const AudioObjectPropertyAddress o_stream_prop = {kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal,
+                                                         kAudioObjectPropertyElementMain};
+
+static UInt32 audio_u32(AudioObjectID o, const AudioObjectPropertyAddress *a) {  // the first value of a list
+  UInt32 v = 0, size = 0;
+  if (!o || AudioObjectGetPropertyDataSize(o, a, 0, NULL, &size) != noErr || size < sizeof v) return 0;
+  size = sizeof v;
+  return AudioObjectGetPropertyData(o, a, 0, NULL, &size, &v) == noErr ? v : 0;
+}
+
+static void output_read(void) {  // o_queue
+  AudioObjectID stream = audio_u32(o_dev, &o_dev_props[2]);
+  if (stream != o_stream) {
+    if (o_stream) AudioObjectRemovePropertyListenerBlock(o_stream, &o_stream_prop, o_queue, o_changed);
+    o_stream = stream;
+    if (o_stream) AudioObjectAddPropertyListenerBlock(o_stream, &o_stream_prop, o_queue, o_changed);
+  }
+  double rate = 0;
+  UInt32 size = sizeof rate;
+  if (!o_dev || AudioObjectGetPropertyData(o_dev, &o_dev_props[1], 0, NULL, &size, &rate) != noErr || rate <= 0) {
+    atomic_store(&o_delay_ns, 0);
+    return;
+  }
+  double s = ((double)audio_u32(o_dev, &o_dev_props[0]) + audio_u32(o_stream, &o_stream_prop)) / rate;
+  atomic_store(&o_delay_ns, (long long)(MIN(s, 2.0) * 1e9));  // more than 2 s is a wrong answer, not a delay
+}
+
+// Follow this device's delay (0: none, no delay). Returns once it has been read.
+void vf_output_follow(uint32_t dev) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    o_queue = dispatch_queue_create("output-delay", DISPATCH_QUEUE_SERIAL);
+    o_changed = ^(UInt32 n, const AudioObjectPropertyAddress *addrs) {
+      output_read();
+    };
+  });
+  dispatch_sync(o_queue, ^{
+    if (dev != o_dev) {
+      for (int i = 0; i < 3; i++) {
+        if (o_dev) AudioObjectRemovePropertyListenerBlock(o_dev, &o_dev_props[i], o_queue, o_changed);
+        if (dev) AudioObjectAddPropertyListenerBlock(dev, &o_dev_props[i], o_queue, o_changed);
+      }
+      o_dev = dev;
+    }
+    output_read();
+  });
+}
+
+int64_t vf_output_delay_ns(void) { return atomic_load(&o_delay_ns); }
+
 // accessory: the player process: no Dock icon or menu bar; it renders into a context the app hosts (or, as a fallback,
 // into a window of its own).
 void vf_app_init(const char *app_name, int w, int h, vf_event_fn handler, int accessory) {
