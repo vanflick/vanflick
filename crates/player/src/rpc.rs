@@ -168,6 +168,39 @@ fn copy_method() -> Value {
         "result": {"type": "object", "properties": {"text": {"type": "string"}, "rows": {"type": "integer"}}}})
 }
 
+fn enrich_method() -> Value {
+    json!({"name": "enrich", "summary": "The fetcher of the table's details (docs/table.md): it starts by itself when rows are listed and fetches the details of the rows on screen first, then of every loaded row, and comments, subscribers, captions and formats only while a shown column, the filter or the sort uses them. One request at a time, about 500 an hour for all three requests together, at background priority while a video plays; never yt-dlp. A refusal (HTTP 429 or 403, a bot check) stops it, and so do 3 failed requests in a row; it stays stopped, and says why, until start. The socket has no push: poll status.",
+        "cli": "enrich [start|stop|status]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "action": {"enum": ["start", "stop", "status"], "default": "status", "description": "start: run again (after a refusal or stop), trying again what failed; stop: stop now and stay stopped; status: progress only."}}},
+        "result": {"type": "object", "properties": {
+            "state": {"enum": ["running", "idle", "paused", "stopped"], "description": "idle: nothing left to fetch; paused: stopped with stop; stopped: stopped by itself (see stopped)."},
+            "stopped": {"type": ["object", "null"], "description": "Why it stopped by itself: reason, source (details, social, streams), video_id, unix_s."},
+            "current": {"type": ["object", "null"], "description": "The request on its way or waiting for the budget: video_id, source."},
+            "pending": {"type": "object", "description": "Requests still needed among the loaded rows, per source: details, social, streams."},
+            "done": {"type": "object", "description": "This session: details, social, streams fetched; from_cache (rows filled from the cache); unavailable (YouTube had nothing for the video); failed."},
+            "requests_last_hour": {"type": "integer"}, "per_hour": {"type": "number"},
+            "next_request_in_s": {"type": "number", "description": "Until the budget allows the next request."},
+            "on_demand": {"type": "array", "items": {"enum": ["social", "streams"]}},
+            "last_error": {"type": ["string", "null"]}}}})
+}
+
+fn cache_method() -> Value {
+    json!({"name": "cache", "summary": "The table's cache of fetched details: 30 days on this Mac, in macOS's own SQLite in the app's data folder (table-cache.sqlite). Holds video ids, their fetched fields and channels' subscribers; never search words. clear removes it (also the menu's Clear Table Cache).",
+        "cli": "cache [status|clear]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {"action": {"enum": ["status", "clear"], "default": "status"}}},
+        "result": {"type": "object", "properties": {"path": {"type": "string"}, "videos": {"type": "integer"}, "channels": {"type": "integer"}, "bytes": {"type": "integer"}, "keep_days": {"type": "integer"}}}})
+}
+
+fn view_method() -> Value {
+    json!({"name": "view", "summary": "Saved views: the table's columns, sort and filter under a name, saved into the app's data folder (views/<name>.json). load applies one (looked for in the data folder, then the settings folder's views.d/); list gives both folders' views with their source; delete removes one from the data folder. The command view export copies one into the settings folder.",
+        "cli": "view (save <name> | load <name> | list | delete <name>)",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "action": {"enum": ["save", "load", "list", "delete"], "default": "list"},
+            "name": {"type": "string", "description": "Letters, digits, spaces, - _ and ., up to 64."}}},
+        "result": {"type": "object", "description": "save: saved (the file) and view; load: the table's state, as table gives it; list: views; delete: deleted."}})
+}
+
 /// Every method: name, summary, params (JSON Schema), result (JSON Schema), and the CLI form.
 pub fn schema() -> Value {
     let status = status_schema();
@@ -187,14 +220,16 @@ pub fn schema() -> Value {
                 "mute": {"type": "boolean", "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it."}}},
              "result": status.clone()},
             {"name": "search", "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason.",
-             "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--show]",
+             "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--youtube-filter] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "query": {"type": "string", "minLength": 1, "description": "A new search: its first page. Give exactly one of query, cursor and more."},
                 "cursor": {"type": "string", "description": "Continue where an earlier answer stopped: its next, as it was (opaque)."},
                 "more": {"type": "boolean", "description": "The next page of the search listed in the app's window, appended to that list."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Return this many videos, fetching pages until there are (next then continues inside the last page; at most 10 pages per answer). Without it: one page. With more, it is what the table view's \"Load 20 more\" and \"Load up to 100 more\" buttons send."},
-                "show": {"type": "boolean", "default": false, "description": "Also list the results in the app's window and bring it forward."}}},
+                "show": {"type": "boolean", "default": false, "description": "Also list the results in the app's window and bring it forward."},
+                "youtube_filter": {"type": "boolean", "default": false, "description": "With query: send YouTube the limits of the table's filter and sort that its own search understands (upload date within an hour, day, week, month or year; under 4, 4 to 20 or over 20 minutes; live, HD, 4K, subtitles; newest or most viewed first): the button beside the filter bar. The local filter still applies to what comes back."}}},
              "result": {"type": "object", "required": ["results", "next"], "properties": {
+                "youtube_filter": {"type": ["object", "null"], "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words) and local_only (terms YouTube's search cannot take)."},
                 "query": {"type": ["string", "null"], "description": "Null when a cursor continued a search the app did not list."},
                 "results": {"type": "array", "items": list_row.clone()},
                 "next": {"type": ["string", "null"], "description": "The cursor for the following page; null at the end of the results, or when the window's list is full."},
@@ -246,6 +281,9 @@ pub fn schema() -> Value {
             table_method(),
             rows_method(),
             copy_method(),
+            enrich_method(),
+            cache_method(),
+            view_method(),
             {"name": "stop", "summary": "Stop: the player process exits and its window closes, which gives back everything the video held.", "cli": "stop", "params": {"type": "object", "additionalProperties": false}, "result": status.clone()},
             {"name": "status", "summary": "What is playing, where, and the app's own memory.", "cli": "status", "params": {"type": "object", "additionalProperties": false}, "result": status},
             {"name": "quit", "summary": "Stop and quit the app.", "cli": "quit", "params": {"type": "object", "additionalProperties": false}, "result": {"type": "object"}},
@@ -261,6 +299,7 @@ pub fn schema() -> Value {
             {"name": "list", "summary": "List entries of a kind from the settings folder.", "cli": "list bookmark | list channel"},
             {"name": "yt-dlp", "summary": "The app's own copy of yt-dlp (official standalone macOS build, nightly channel unless extractor.update says stable or off). status: the yt-dlp this command would use, its version and channel, the own copy and the last update check (read from disk; the app need not run; the same object as status.yt_dlp). update: check the channel now and install a newer build, verified against the release's SHA2-256SUMS and swapped in while no extractor runs, keeping the build before it (--force installs the latest even when it is installed). The app checks by itself at most once a day, and after a failure that looks like a YouTube change at most once an hour.", "cli": "yt-dlp status | yt-dlp update [--force]"},
             {"name": "signin", "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket.", "cli": "signin set | signin status | signin remove"},
+            {"name": "view export", "summary": "Copy a view saved in the app's data folder into the settings folder as views.d/<name>.toml (never over an existing file), committed when the folder is a git repository.", "cli": "view export <name> [--no-commit]"},
             {"name": "mcp", "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host).", "cli": "mcp"},
             {"name": "version", "summary": "Version and build facts.", "cli": "version"}
         ],

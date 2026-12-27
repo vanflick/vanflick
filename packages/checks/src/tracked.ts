@@ -33,6 +33,7 @@ export const ALLOW: string[] = [
   "crates/*/src/**/*.h",
   "crates/*/src/**/*.toml",
   "crates/*/tests/**/*.rs",
+  "crates/*/examples/*.rs",
   "crates/*/macos/Info.plist.in",
   "crates/*/macos/*.swift",
   "crates/*/macos/AppIcon.icns",

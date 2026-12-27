@@ -993,7 +993,8 @@ void vf_library_enable(void) {
     NSMenuItem *later = [[NSMenuItem alloc] initWithTitle:@"Watch Later (signed in)" action:@selector(showWatchLater:) keyEquivalent:@"l"];
     later.target = list;
     [appMenu insertItem:later atIndex:5];
-    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:6];
+    [appMenu insertItem:mitem(@"Clear Table Cache", @"cache:clear") atIndex:6];  // the fetched details (cache.rs)
+    [appMenu insertItem:[NSMenuItem separatorItem] atIndex:7];
   });
 }
 

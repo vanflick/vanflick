@@ -590,7 +590,8 @@ pub struct Row {
 }
 
 /// From InnerTube `player` (WEB): everything a row needs beyond the search page, about 1.4 KB per video.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Details {
     /// When fetched (seconds since 1970).
     pub fetched: i64,
@@ -611,7 +612,8 @@ pub struct Details {
 }
 
 /// From InnerTube `next`: counts YouTube shows rounded.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Social {
     pub fetched: i64,
     pub comments: Option<u64>,
@@ -619,7 +621,8 @@ pub struct Social {
 }
 
 /// From InnerTube `player` (IOS), metadata only: caption languages and the formats' sizes and codecs.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Streams {
     pub fetched: i64,
     /// One language per line.
@@ -753,7 +756,6 @@ pub fn rfc3339(unix: i64, offset_min: i16) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}{off}", s / 3600, s / 60 % 60, s % 60)
 }
 
-#[allow(dead_code)] // read by the details fetcher (enrich.rs) in the next change; tested here
 /// Parse RFC 3339 ("2026-12-26T05:35:50-08:00", "...Z", fractions ignored) into seconds and the offset in minutes.
 pub fn parse_rfc3339(s: &str) -> Option<(i64, i16)> {
     let s = s.trim();

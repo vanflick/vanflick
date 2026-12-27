@@ -51,6 +51,11 @@
       "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket."
     },
     {
+      "cli": "view export <name> [--no-commit]",
+      "name": "view export",
+      "summary": "Copy a view saved in the app's data folder into the settings folder as views.d/<name>.toml (never over an existing file), committed when the folder is a git repository."
+    },
+    {
       "cli": "mcp",
       "name": "mcp",
       "summary": "MCP server on stdio that forwards to the app's socket (started by an agent host)."
@@ -537,7 +542,7 @@
       "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file (replaces what is playing)."
     },
     {
-      "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--show]",
+      "cli": "search (<query> | --cursor <next> | --more) [--limit <n>] [--youtube-filter] [--show]",
       "name": "search",
       "params": {
         "additionalProperties": false,
@@ -564,6 +569,11 @@
           "show": {
             "default": false,
             "description": "Also list the results in the app's window and bring it forward.",
+            "type": "boolean"
+          },
+          "youtube_filter": {
+            "default": false,
+            "description": "With query: send YouTube the limits of the table's filter and sort that its own search understands (upload date within an hour, day, week, month or year; under 4, 4 to 20 or over 20 minutes; live, HD, 4K, subtitles; newest or most viewed first): the button beside the filter bar. The local filter still applies to what comes back.",
             "type": "boolean"
           }
         },
@@ -712,6 +722,13 @@
             "enum": [
               "youtube",
               "extractor"
+            ]
+          },
+          "youtube_filter": {
+            "description": "With youtube_filter: params (what was sent, or null), sent (each limit in words) and local_only (terms YouTube's search cannot take).",
+            "type": [
+              "object",
+              "null"
             ]
           }
         },
@@ -3845,6 +3862,153 @@
         "type": "object"
       },
       "summary": "Rows of the window's table as tab-separated text with a header line, the shown columns in their order, as a spreadsheet such as Excel pastes them."
+    },
+    {
+      "cli": "enrich [start|stop|status]",
+      "name": "enrich",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "status",
+            "description": "start: run again (after a refusal or stop), trying again what failed; stop: stop now and stay stopped; status: progress only.",
+            "enum": [
+              "start",
+              "stop",
+              "status"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "current": {
+            "description": "The request on its way or waiting for the budget: video_id, source.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "done": {
+            "description": "This session: details, social, streams fetched; from_cache (rows filled from the cache); unavailable (YouTube had nothing for the video); failed.",
+            "type": "object"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_request_in_s": {
+            "description": "Until the budget allows the next request.",
+            "type": "number"
+          },
+          "on_demand": {
+            "items": {
+              "enum": [
+                "social",
+                "streams"
+              ]
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "Requests still needed among the loaded rows, per source: details, social, streams.",
+            "type": "object"
+          },
+          "per_hour": {
+            "type": "number"
+          },
+          "requests_last_hour": {
+            "type": "integer"
+          },
+          "state": {
+            "description": "idle: nothing left to fetch; paused: stopped with stop; stopped: stopped by itself (see stopped).",
+            "enum": [
+              "running",
+              "idle",
+              "paused",
+              "stopped"
+            ]
+          },
+          "stopped": {
+            "description": "Why it stopped by itself: reason, source (details, social, streams), video_id, unix_s.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "summary": "The fetcher of the table's details (docs/table.md): it starts by itself when rows are listed and fetches the details of the rows on screen first, then of every loaded row, and comments, subscribers, captions and formats only while a shown column, the filter or the sort uses them. One request at a time, about 500 an hour for all three requests together, at background priority while a video plays; never yt-dlp. A refusal (HTTP 429 or 403, a bot check) stops it, and so do 3 failed requests in a row; it stays stopped, and says why, until start. The socket has no push: poll status."
+    },
+    {
+      "cli": "cache [status|clear]",
+      "name": "cache",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "status",
+            "enum": [
+              "status",
+              "clear"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "integer"
+          },
+          "keep_days": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "videos": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "summary": "The table's cache of fetched details: 30 days on this Mac, in macOS's own SQLite in the app's data folder (table-cache.sqlite). Holds video ids, their fetched fields and channels' subscribers; never search words. clear removes it (also the menu's Clear Table Cache)."
+    },
+    {
+      "cli": "view (save <name> | load <name> | list | delete <name>)",
+      "name": "view",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "list",
+            "enum": [
+              "save",
+              "load",
+              "list",
+              "delete"
+            ]
+          },
+          "name": {
+            "description": "Letters, digits, spaces, - _ and ., up to 64.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "description": "save: saved (the file) and view; load: the table's state, as table gives it; list: views; delete: deleted.",
+        "type": "object"
+      },
+      "summary": "Saved views: the table's columns, sort and filter under a name, saved into the app's data folder (views/<name>.json). load applies one (looked for in the data folder, then the settings folder's views.d/); list gives both folders' views with their source; delete removes one from the data folder. The command view export copies one into the settings folder."
     },
     {
       "cli": "stop",

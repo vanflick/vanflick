@@ -55,6 +55,8 @@ struct Ctl {
     /// The rows listed in the window (table.rs), found by video id; its generation counts the lists put in the window,
     /// so a page that loads after its list was replaced is dropped.
     table: Table,
+    /// Fetching the table's details (enrich.rs).
+    fetcher: Fetcher,
     /// The search listed in the window, when the list is a search.
     window_search: Option<WindowSearch>,
     /// YouTube's visitor id from the last search answer, sent with the next request as a browser does (memory only).
@@ -133,6 +135,7 @@ fn remember_locked(c: &mut Ctl) {
     let Ok(r) = serde_json::from_value::<crate::extractor::Resolved>(v["resolved"].clone()) else {
         return;
     };
+    seed_from_play(c, &r);
     let expires = r.expires_at().unwrap_or(now_unix() + 3600);
     if expires > now_unix() + 600 {
         c.resolved_cache.retain(|(k, _, e)| *k != key && *e > now_unix() + 600);
@@ -401,6 +404,7 @@ fn menu_command(cmd: &str) {
         }
         "menu:close" => MENU_OPEN.store(false, Relaxed),
         _ if cmd.starts_with("pick:") => pick(&cmd[5..]),
+        "cache:clear" => from_window("cache", &json!({"action": "clear"})),
         _ => {
             let current = ctl().lock().unwrap().prefs.to_json();
             if let Some((method, params)) = parse_command(cmd, &current) {
@@ -677,14 +681,26 @@ pub struct Cursor {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CursorAt {
     Token(String),
-    Query(String),
+    /// A query, and YouTube's search parameters for it (the limits sent with `youtube_filter`).
+    Query(String, Option<String>),
+}
+
+/// YouTube's search parameters as YouTube writes them (base64).
+fn valid_params(p: &str) -> bool {
+    (2..=200).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(&b))
 }
 
 impl Cursor {
     pub fn encode(&self) -> String {
         match &self.at {
             CursorAt::Token(t) => format!("{}.{t}", self.skip),
-            CursorAt::Query(q) => format!("{}~{}", self.skip, q.bytes().map(|b| format!("{b:02x}")).collect::<String>()),
+            CursorAt::Query(q, p) => {
+                let hex: String = q.bytes().map(|b| format!("{b:02x}")).collect();
+                match p {
+                    Some(p) => format!("{}~{hex}!{p}", self.skip),
+                    None => format!("{}~{hex}", self.skip),
+                }
+            }
         }
     }
     pub fn decode(s: &str) -> Option<Cursor> {
@@ -694,11 +710,15 @@ impl Cursor {
         let at = if s.as_bytes()[i] == b'.' {
             ytsearch::valid_token(rest).then(|| CursorAt::Token(rest.to_string()))?
         } else {
-            let bytes = (0..rest.len())
+            let (hex, params) = match rest.split_once('!') {
+                Some((h, p)) => (h, Some(p.to_string()).filter(|p| valid_params(p))?.into()),
+                None => (rest, None),
+            };
+            let bytes = (0..hex.len())
                 .step_by(2)
-                .map(|j| rest.get(j..j + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+                .map(|j| hex.get(j..j + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
                 .collect::<Option<Vec<u8>>>()?;
-            CursorAt::Query(String::from_utf8(bytes).ok().filter(|q| !q.trim().is_empty())?)
+            CursorAt::Query(String::from_utf8(bytes).ok().filter(|q| !q.trim().is_empty())?, params)
         };
         Some(Cursor { skip, at })
     }
@@ -732,7 +752,15 @@ fn search(params: &Value) -> Result<Value, String> {
         .and_then(Value::as_u64)
         .map(|l| l.clamp(1, MAX_SEARCH_LIMIT) as usize);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
-    // Where to start, whether it continues the window's search, and the query when known.
+    // The search button beside the filter: YouTube gets the limits of the table's filter and sort it understands.
+    let limits = if params.get("youtube_filter").and_then(Value::as_bool) == Some(true) {
+        let c = ctl().lock().unwrap();
+        let f = crate::filter::parse(c.table.filter_text()).map_err(|e| format!("filter: {e}"))?;
+        let sort = c.table.sort().first().map(|k| (k.field, k.descending));
+        Some(crate::filter::youtube_limits(&f, sort, crate::rows::now_unix()))
+    } else {
+        None
+    };
     let (start, continues, known_query) = {
         let c = ctl().lock().unwrap();
         let window_next = c
@@ -748,7 +776,7 @@ fn search(params: &Value) -> Result<Value, String> {
                 Some((n, q, g)) if n == cur => (cur, Some(g), Some(q)),
                 _ => {
                     let q = match &cur.at {
-                        CursorAt::Query(q) => Some(q.clone()),
+                        CursorAt::Query(q, _) => Some(q.clone()),
                         CursorAt::Token(_) => None,
                     };
                     (cur, None, q)
@@ -759,7 +787,7 @@ fn search(params: &Value) -> Result<Value, String> {
             (
                 Cursor {
                     skip: 0,
-                    at: CursorAt::Query(q.clone()),
+                    at: CursorAt::Query(q.clone(), limits.as_ref().and_then(|l| l.params.clone())),
                 },
                 None,
                 Some(q),
@@ -792,7 +820,7 @@ fn search(params: &Value) -> Result<Value, String> {
     let (mut results, next, requests, ms, visitor) = match fetched {
         Ok(x) => x,
         // Not a search page (YouTube changed it): the extractor's search, first page only.
-        Err(ytsearch::Error::Shape(why)) if continues.is_none() && start.skip == 0 && matches!(start.at, CursorAt::Query(_)) => {
+        Err(ytsearch::Error::Shape(why)) if continues.is_none() && start.skip == 0 && matches!(start.at, CursorAt::Query(..)) => {
             log(&format!("search page not read ({why}); using the extractor"));
             let q = known_query.clone().unwrap_or_default();
             return search_with_extractor(&settings, &q, limit.unwrap_or(20).min(MAX_RESULTS as usize) as u32, show);
@@ -819,6 +847,9 @@ fn search(params: &Value) -> Result<Value, String> {
         (results, next, capped) = take_new(&c.table, results, next);
         let shown_before = c.table.len();
         c.table.append(results.clone());
+        let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
+        seed_from_cache(&mut c, &ids);
+        kick_fetcher(&mut c);
         let w = c.window_search.as_mut().expect("checked");
         w.next = next.clone();
         w.pages += 1;
@@ -845,7 +876,7 @@ fn search(params: &Value) -> Result<Value, String> {
     }
     let page = match (appended, &start.at) {
         (true, _) => c.window_search.as_ref().map(|w| w.pages),
-        (false, CursorAt::Query(_)) if start.skip == 0 => Some(1),
+        (false, CursorAt::Query(..)) if start.skip == 0 => Some(1),
         _ => None,
     };
     Ok(json!({
@@ -857,6 +888,7 @@ fn search(params: &Value) -> Result<Value, String> {
         "requests": requests,
         "search_ms": ms,
         "source": "youtube",
+        "youtube_filter": limits.map(|l| json!({"params": l.params, "sent": l.sent, "local_only": l.local})),
     }))
 }
 
@@ -865,7 +897,10 @@ fn search(params: &Value) -> Result<Value, String> {
 /// order at its end, so the row says so instead (the table view's "Load 20 more" buttons do it on purpose).
 fn set_footer(c: &Ctl, more: bool, capped: bool) {
     let sorted = !c.table.sort().is_empty() || !c.table.filter_text().is_empty();
-    if capped {
+    if let Some(why) = c.fetcher.stopped.as_ref().and_then(|s| s["reason"].as_str()) {
+        let t = format!("Details stopped: {why}. `{} enrich start` tries again.", brand::COMMAND);
+        ffi::library_footer(Some(&t), more && !sorted && !capped);
+    } else if capped {
         let t = format!("The first {MAX_ROWS} videos are listed; a narrower search finds others");
         ffi::library_footer(Some(&t), false);
     } else if more && sorted {
@@ -911,7 +946,7 @@ fn fetch_pages(
     let mut requests = 0;
     loop {
         let want = match &at {
-            CursorAt::Query(q) => ytsearch::Want::Query(q, None),
+            CursorAt::Query(q, p) => ytsearch::Want::Query(q, p.as_deref()),
             CursorAt::Token(t) => ytsearch::Want::After(t),
         };
         let page = ytsearch::fetch(&want, visitor.as_deref(), Some(cancel), background)?;
@@ -1004,8 +1039,11 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
 
 /// A new list in the window (a search, the feed, an account list): its rows, a new generation, no search to continue.
 fn replace_list(c: &mut Ctl, kind: ListKind, rows: Vec<Row>) {
+    let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
     c.table.replace(kind, rows);
     c.window_search = None;
+    seed_from_cache(c, &ids);
+    kick_fetcher(c);
 }
 
 /// "3 h ago", "2 d ago" from a time in seconds since 1970.
@@ -1156,13 +1194,7 @@ fn show_table(c: &Ctl) {
         return;
     }
     ffi::library_set(None, &window_rows(&c.table, 0));
-    let more = c
-        .window_search
-        .as_ref()
-        .is_some_and(|w| w.next.is_some() && w.generation == c.table.generation);
-    if c.table.loaded() > 0 {
-        set_footer(c, more, c.table.is_full() && more);
-    }
+    refresh_footer(c);
 }
 
 /// How the table is set up: the list, columns, sort, filter, what is fetched only while used, the summary and every
@@ -1225,6 +1257,7 @@ fn table_method(params: &Value) -> Result<Value, String> {
     if reorder {
         show_table(&c);
     }
+    kick_fetcher(&mut c); // a column, the filter or the sort may use fields fetched only while used
     Ok(table_state(&c.table))
 }
 
@@ -1293,6 +1326,413 @@ fn copy_method(params: &Value) -> Result<Value, String> {
     Ok(json!({"rows": text.lines().count().saturating_sub(1), "text": text}))
 }
 
+// ---- Fetching the table's details (enrich.rs): one request at a time, on a thread that exists only while there is
+// work, within the shared budget; a refusal stops it until it is started again by hand.
+
+/// The fetcher's state, kept with the controller.
+#[derive(Default)]
+struct Fetcher {
+    /// The running worker's own stop flag; None when no worker runs (one ends by itself when nothing is left). A
+    /// worker that was told to stop may still be finishing its request, but it no longer counts: a new one can start.
+    cancel: Option<Arc<AtomicBool>>,
+    /// Why it stopped by itself (a refusal, failures in a row); it stays stopped until `enrich start`.
+    stopped: Option<Value>,
+    /// Stopped with `enrich stop`.
+    paused: bool,
+    budget: crate::enrich::Budget,
+    /// Videos and sources tried this session that brought nothing (not available, failed): not asked again.
+    tried: std::collections::HashSet<(Box<str>, crate::rows::Source)>,
+    /// Channels' subscribers, so other videos of a channel need no request for them (also kept in the cache).
+    channels: std::collections::HashMap<Box<str>, u64>,
+    current: Option<(String, crate::rows::Source)>,
+    done: [u64; 3],
+    from_cache: u64,
+    unavailable: u64,
+    failed: u64,
+    failures_in_a_row: u32,
+    last_error: Option<String>,
+}
+
+/// After this many failed requests in a row (not refusals: the network, unreadable answers) the fetcher stops too.
+const FAILURES_TO_STOP: u32 = 3;
+
+/// What yt-dlp's answer for a played video already says goes into the table's cache, and into its row when listed:
+/// the details, exact comment and subscriber counts, captions and the formats. No request of its own.
+fn seed_from_play(c: &mut Ctl, r: &crate::extractor::Resolved) {
+    use crate::rows::{Details, Social, Streams};
+    let Some(m) = &r.meta else { return };
+    if r.id.is_empty() {
+        return;
+    }
+    let now = crate::rows::now_unix();
+    let stream = matches!(m.live_status.as_deref(), Some("is_live" | "was_live" | "is_upcoming" | "post_live"));
+    let d = Details {
+        fetched: now,
+        title: r.title.as_str().into(),
+        published: m.timestamp.map(|t| (t, 0)),
+        likes: m.like_count,
+        views: m.view_count,
+        duration_s: r.duration_s.map(|d| d as u32).filter(|&d| d > 0),
+        category: m.category.as_deref().map(Into::into),
+        tags: m.tags.join("\n").into(),
+        description: m.description.as_str().into(),
+        live_start: if stream { m.release_timestamp.map(|t| (t, 0)) } else { None },
+        live_end: None,
+        live_now: m.live_status.as_deref() == Some("is_live"),
+        short: false,
+    };
+    let social = Social {
+        fetched: now,
+        comments: m.comment_count,
+        subscribers: m.channel_follower_count,
+    };
+    let mut codecs: Vec<&str> = vec![];
+    for f in &r.formats {
+        for c in [&f.vcodec, &f.acodec] {
+            let name = match c.as_str() {
+                x if x.starts_with("av01") => "av1",
+                x if x.starts_with("vp09") || x == "vp9" => "vp9",
+                x if x.starts_with("avc1") => "h264",
+                x if x.starts_with("opus") => "opus",
+                x if x.starts_with("mp4a") => "aac",
+                _ => continue,
+            };
+            if !codecs.contains(&name) {
+                codecs.push(name);
+            }
+        }
+    }
+    let streams = Streams {
+        fetched: now,
+        captions: m.captions.join("\n").into(),
+        height: r.formats.iter().filter_map(|f| f.height).max(),
+        fps: r.formats.iter().filter_map(|f| f.fps).map(|f| f.round() as u32).max(),
+        codecs: codecs.join("\n").into(),
+    };
+    match crate::cache::Cache::open(&crate::cache::path()) {
+        Ok(k) => {
+            let _ = k
+                .put_details(&r.id, &d)
+                .and_then(|()| k.put_social(&r.id, &social))
+                .inspect_err(|e| log(e));
+            if !r.formats.is_empty() {
+                let _ = k.put_streams(&r.id, &streams).inspect_err(|e| log(e));
+            }
+        }
+        Err(e) => log(&e),
+    }
+    let has_formats = !r.formats.is_empty();
+    c.table.update(&r.id, |row| {
+        // Keep the short flag a search or the details gave (yt-dlp does not say).
+        let short = row.details.as_ref().is_some_and(|x| x.short);
+        row.details = Some(Box::new(Details { short, ..d }));
+        row.social = Some(Box::new(social));
+        if has_formats {
+            row.streams = Some(Box::new(streams));
+        }
+    });
+}
+
+/// Fill rows from the cache (no request): what was fetched in the last 30 days, and channels' subscribers.
+fn seed_from_cache(c: &mut Ctl, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let cache = match crate::cache::Cache::open(&crate::cache::path()) {
+        Ok(x) => x,
+        Err(e) => {
+            log(&e);
+            return;
+        }
+    };
+    let now = crate::rows::now_unix();
+    let mut n = 0;
+    for id in ids {
+        let Ok(e) = cache.get(id, now) else { continue };
+        let chan = c.table.row(id).and_then(|r| r.channel_id.clone());
+        if let Some(ch) = &chan
+            && !c.fetcher.channels.contains_key(ch)
+            && let Ok(Some(s)) = cache.channel(ch, now)
+        {
+            c.fetcher.channels.insert(ch.clone(), s);
+        }
+        let subs = chan.as_ref().and_then(|ch| c.fetcher.channels.get(ch).copied());
+        if e.details.is_none() && e.social.is_none() && e.streams.is_none() && subs.is_none() {
+            continue;
+        }
+        n += 1;
+        c.table.update(id, |r| {
+            if let Some(d) = e.details {
+                r.details = Some(Box::new(d));
+            }
+            if let Some(s) = e.social {
+                r.social = Some(Box::new(s));
+            }
+            if let Some(s) = e.streams {
+                r.streams = Some(Box::new(s));
+            }
+            if let Some(s) = subs {
+                r.social.get_or_insert_with(Default::default).subscribers.get_or_insert(s);
+            }
+        });
+    }
+    c.fetcher.from_cache += n;
+}
+
+/// Start the worker when there is something to fetch and nothing stopped it.
+fn kick_fetcher(c: &mut Ctl) {
+    let f = &c.fetcher;
+    if f.cancel.is_some() || f.stopped.is_some() || f.paused || c.table.loaded() == 0 {
+        return;
+    }
+    let w = crate::enrich::Wants::of(&c.table.used_fields());
+    if crate::enrich::next_job(&c.table, w, &f.tried, &f.channels, crate::rows::now_unix()).is_none() {
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    c.fetcher.cancel = Some(cancel.clone());
+    std::thread::spawn(move || fetch_worker(cancel));
+}
+
+/// The worker: picks the next request, waits for the budget, fetches, and puts the answer into the row (by id) and
+/// the cache. Ends when nothing is left, when stopped, or at a refusal.
+fn fetch_worker(cancel: Arc<AtomicBool>) {
+    use crate::enrich::{Error, Outcome};
+    let cache = crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
+    loop {
+        let (id, source, visitor, background) = {
+            let mut c = ctl().lock().unwrap();
+            let now = crate::rows::now_unix();
+            let w = crate::enrich::Wants::of(&c.table.used_fields());
+            let job = if cancel.load(Relaxed) {
+                None
+            } else {
+                crate::enrich::next_job(&c.table, w, &c.fetcher.tried, &c.fetcher.channels, now)
+            };
+            let Some((id, source)) = job else {
+                // Only the current worker clears the state: one told to stop may end after a new one started.
+                if c.fetcher.cancel.as_ref().is_some_and(|x| Arc::ptr_eq(x, &cancel)) {
+                    c.fetcher.cancel = None;
+                    c.fetcher.current = None;
+                }
+                return;
+            };
+            c.fetcher.current = Some((id.clone(), source));
+            let background = playing_now(&c);
+            (id, source, c.visitor.clone(), background)
+        };
+        // The budget: one request at a time, about 500 an hour for all three requests.
+        loop {
+            let w = ctl().lock().unwrap().fetcher.budget.wait(Instant::now());
+            if w.is_zero() || cancel.load(Relaxed) {
+                break;
+            }
+            std::thread::sleep(w.min(Duration::from_millis(250)));
+        }
+        if cancel.load(Relaxed) {
+            continue; // ends at the top
+        }
+        ctl().lock().unwrap().fetcher.budget.take(Instant::now());
+        let res = crate::enrich::fetch(source, &id, visitor.as_deref(), &cancel, background);
+        let mut c = ctl().lock().unwrap();
+        let key = (Box::from(id.as_str()), source);
+        match res {
+            Ok(Outcome::Details(d)) => {
+                if let Some(k) = &cache {
+                    let _ = k.put_details(&id, &d).inspect_err(|e| log(e));
+                }
+                c.table.update(&id, |r| r.details = Some(Box::new(d)));
+                c.fetcher.done[0] += 1;
+                c.fetcher.failures_in_a_row = 0;
+            }
+            Ok(Outcome::Social(s)) => {
+                let chan = c.table.row(&id).and_then(|r| r.channel_id.clone());
+                if let Some(k) = &cache {
+                    let _ = k.put_social(&id, &s).inspect_err(|e| log(e));
+                    if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
+                        let _ = k.put_channel(ch, n, s.fetched).inspect_err(|e| log(e));
+                    }
+                }
+                if let (Some(ch), Some(n)) = (&chan, s.subscribers) {
+                    c.fetcher.channels.insert(ch.clone(), n);
+                    let same: Vec<String> = c
+                        .table
+                        .rows()
+                        .iter()
+                        .filter(|r| r.channel_id.as_ref() == Some(ch))
+                        .map(|r| r.id.to_string())
+                        .collect();
+                    for other in same {
+                        c.table
+                            .update(&other, |r| r.social.get_or_insert_with(Default::default).subscribers = Some(n));
+                    }
+                }
+                c.table.update(&id, |r| r.social = Some(Box::new(s)));
+                c.fetcher.done[1] += 1;
+                c.fetcher.failures_in_a_row = 0;
+            }
+            Ok(Outcome::Streams(s)) => {
+                if let Some(k) = &cache {
+                    let _ = k.put_streams(&id, &s).inspect_err(|e| log(e));
+                }
+                c.table.update(&id, |r| r.streams = Some(Box::new(s)));
+                c.fetcher.done[2] += 1;
+                c.fetcher.failures_in_a_row = 0;
+            }
+            Ok(Outcome::Unavailable(why)) => {
+                c.fetcher.tried.insert(key);
+                c.fetcher.unavailable += 1;
+                c.fetcher.last_error = Some(format!("{id}: {why}"));
+            }
+            Err(Error::Cancelled) => {}
+            Err(Error::Refused(why)) => {
+                stop_fetcher(&mut c, &why, source, &id);
+                return;
+            }
+            Err(Error::Other(why)) => {
+                c.fetcher.tried.insert(key);
+                c.fetcher.failed += 1;
+                c.fetcher.failures_in_a_row += 1;
+                c.fetcher.last_error = Some(format!("{id}: {why}"));
+                if c.fetcher.failures_in_a_row >= FAILURES_TO_STOP {
+                    let why = format!("{FAILURES_TO_STOP} requests in a row failed, the last: {why}");
+                    stop_fetcher(&mut c, &why, source, &id);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Stop by itself: say why (log, the window's footer, `enrich` status) and stay stopped until started again by hand.
+fn stop_fetcher(c: &mut Ctl, why: &str, source: crate::rows::Source, id: &str) {
+    log(&format!("details stopped ({} for {id}): {why}", source.name()));
+    c.fetcher.stopped = Some(json!({"reason": why, "source": source.name(), "video_id": id, "unix_s": crate::rows::now_unix()}));
+    if let Some(x) = c.fetcher.cancel.take() {
+        x.store(true, Relaxed);
+    }
+    c.fetcher.current = None;
+    refresh_footer(c);
+}
+
+/// The footer as it should be now (after the list, its sort or the fetcher changed).
+fn refresh_footer(c: &Ctl) {
+    if c.table.loaded() == 0 {
+        return;
+    }
+    let more = c
+        .window_search
+        .as_ref()
+        .is_some_and(|w| w.next.is_some() && w.generation == c.table.generation);
+    set_footer(c, more, c.table.is_full() && more);
+}
+
+/// The fetcher's progress, for `enrich` (the socket has no push: clients poll).
+fn fetcher_status(c: &mut Ctl) -> Value {
+    let now = crate::rows::now_unix();
+    let w = crate::enrich::Wants::of(&c.table.used_fields());
+    let f = &mut c.fetcher;
+    let state = if f.cancel.is_some() {
+        "running"
+    } else if f.stopped.is_some() {
+        "stopped"
+    } else if f.paused {
+        "paused"
+    } else {
+        "idle"
+    };
+    let p = crate::enrich::pending(&c.table, w, &f.tried, &f.channels, now);
+    let wait = f.budget.wait(Instant::now());
+    json!({
+        "state": state,
+        "stopped": f.stopped,
+        "current": f.current.as_ref().map(|(id, s)| json!({"video_id": id, "source": s.name()})),
+        "pending": {"details": p[0], "social": p[1], "streams": p[2]},
+        "done": {"details": f.done[0], "social": f.done[1], "streams": f.done[2], "from_cache": f.from_cache,
+            "unavailable": f.unavailable, "failed": f.failed},
+        "requests_last_hour": f.budget.last_hour(),
+        "per_hour": crate::enrich::PER_HOUR,
+        "next_request_in_s": (wait.as_secs_f64() * 10.0).round() / 10.0,
+        "on_demand": w.sources().iter().map(|s| s.name()).collect::<Vec<_>>(),
+        "last_error": f.last_error,
+    })
+}
+
+/// The `enrich` method: start (also after a refusal, and trying again what failed), stop, or status.
+fn enrich_method(params: &Value) -> Result<Value, String> {
+    let action = params.get("action").and_then(Value::as_str).unwrap_or("status");
+    let mut c = ctl().lock().unwrap();
+    match action {
+        "start" => {
+            c.fetcher.stopped = None;
+            c.fetcher.paused = false;
+            c.fetcher.tried.clear();
+            c.fetcher.failures_in_a_row = 0;
+            kick_fetcher(&mut c);
+            refresh_footer(&c);
+        }
+        "stop" => {
+            c.fetcher.paused = true;
+            if let Some(x) = c.fetcher.cancel.take() {
+                x.store(true, Relaxed);
+            }
+            c.fetcher.current = None;
+        }
+        "status" => {}
+        _ => return Err(format!("enrich takes start, stop or status, not {action}")),
+    }
+    Ok(fetcher_status(&mut c))
+}
+
+/// The `view` method: save the table's columns, sort and filter under a name, load one, list them, or delete one.
+fn view_method(params: &Value) -> Result<Value, String> {
+    let action = params.get("action").and_then(Value::as_str).unwrap_or("list");
+    let name = params.get("name").and_then(Value::as_str);
+    let need = || name.ok_or_else(|| format!("view {action} needs a name"));
+    let mut c = ctl().lock().unwrap();
+    let data = crate::views::dir();
+    match action {
+        "save" => {
+            let path = crate::views::save(&data, need()?, &c.table.view_json())?;
+            Ok(json!({"saved": path, "view": c.table.view_json()}))
+        }
+        "load" => {
+            let v = crate::views::find(&data, &c.config_dir, need()?)?;
+            c.table.apply_view(&v)?;
+            show_table(&c);
+            kick_fetcher(&mut c);
+            Ok(table_state(&c.table))
+        }
+        "delete" => Ok(json!({"deleted": crate::views::delete(&data, need()?)?})),
+        "list" => Ok(json!({"views": crate::views::list(&data, &c.config_dir)})),
+        _ => Err(format!("view takes save, load, list or delete, not {action}")),
+    }
+}
+
+/// The `cache` method: status, or clear (also the menu's Clear Table Cache).
+fn cache_method(params: &Value) -> Result<Value, String> {
+    let action = params.get("action").and_then(Value::as_str).unwrap_or("status");
+    let path = crate::cache::path();
+    let mut c = ctl().lock().unwrap();
+    match action {
+        "clear" => {
+            crate::cache::clear(&path)?;
+            c.fetcher.channels.clear();
+            log("table cache cleared");
+        }
+        "status" => {}
+        _ => return Err(format!("cache takes status or clear, not {action}")),
+    }
+    drop(c);
+    let (videos, channels) = if path.exists() {
+        crate::cache::Cache::open(&path)?.counts()?
+    } else {
+        (0, 0)
+    };
+    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+    Ok(json!({"path": path, "videos": videos, "channels": channels, "bytes": bytes, "keep_days": crate::cache::KEEP_S / 86400}))
+}
+
 fn forward(method: &str, params: &Value) -> Result<Value, String> {
     let c = ctl().lock().unwrap();
     let p = c.player.as_ref().ok_or("nothing is playing")?;
@@ -1304,6 +1744,9 @@ fn quit(why: &str) {
     log(&format!("quitting: {why}"));
     {
         let mut c = ctl().lock().unwrap();
+        if let Some(x) = c.fetcher.cancel.take() {
+            x.store(true, Relaxed);
+        }
         stop_locked(&mut c);
         let _ = std::fs::remove_file(&c.socket);
     }
@@ -1349,6 +1792,9 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "table" => table_method(params).map_err(fail),
         "rows" => rows_method(params).map_err(fail),
         "copy" => copy_method(params).map_err(fail),
+        "enrich" => enrich_method(params).map_err(fail),
+        "cache" => cache_method(params).map_err(fail),
+        "view" => view_method(params).map_err(fail),
         "stop" => {
             let mut c = ctl().lock().unwrap();
             stop_locked(&mut c);
@@ -1567,6 +2013,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         settings,
         search_cancel: None,
         table: Table::new(),
+        fetcher: Fetcher::default(),
         window_search: None,
         visitor: None,
     })));
@@ -1656,9 +2103,16 @@ mod tests {
         assert_eq!(Cursor::decode(&t.encode()), Some(t));
         let q = Cursor {
             skip: 5,
-            at: CursorAt::Query("mahler 5 \"Adagietto\" ü".into()),
+            at: CursorAt::Query("mahler 5 \"Adagietto\" ü".into(), None),
         };
         assert_eq!(Cursor::decode(&q.encode()), Some(q));
+        let p = Cursor {
+            skip: 3,
+            at: CursorAt::Query("tokyo".into(), Some("EgQIAxgC".into())),
+        };
+        assert_eq!(p.encode(), "3~746f6b796f!EgQIAxgC");
+        assert_eq!(Cursor::decode(&p.encode()), Some(p));
+        assert_eq!(Cursor::decode("3~746f6b796f!bad params"), None);
         for junk in [
             "",
             "x.EpMDEgZtYWhsZXIa_next",
