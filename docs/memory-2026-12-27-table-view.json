@@ -125,5 +125,19 @@
       "after_mb": 25.4,
       "peak_mb": 28.7
     }
+  },
+  "scale_2x": {
+    "machine": "MacBook Pro, Apple M3 Max, macOS 27.3, installed release build of f951dfc",
+    "window": "862x485 points, 20 rows, default columns, 10 rows with details",
+    "at_1x": {
+      "app_mb": 29.1,
+      "core_animation_mb": 2.5
+    },
+    "at_2x": {
+      "app_mb": 36.7,
+      "core_animation_mb": 8.6,
+      "after_a_sort_mb": 37.2,
+      "peak_mb": 44.2
+    }
   }
 }

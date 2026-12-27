@@ -196,6 +196,7 @@ Scrolling 500 filled rows with the default columns, 40 points per display refres
 | Threads, idle                             | 7      | 7     |
 
 - **The table costs about 4 MB, nearly all of it fixed:** 20 rows cost as much more as 500 do. Taking parts away one at a time (20 rows) put 1.6 MB on the buttons, 1.5 MB on drawing the cells (the row views' surfaces and the Chinese and Japanese fonts), 0.4 MB on the header and 0.2 MB on the filter field. Buttons that are rarely needed are made when they first are, which saved 0.3 MB.
+- **On a 2× display it costs about 8 MB more.** The installed release build on a MacBook Pro (Apple M3 Max, macOS 27.3), one window of 862×485 points with 20 search results listed, ten of them with details: 29.1 MB on a 1× screen, 36.7 MB after the same window moved to the built-in 2× display. Core Animation's share went from 2.5 to 8.6 MB: the surfaces of the rows on screen have four times the pixels, so this grows with the window and not with the number of results. One reading each, on another Mac and a newer macOS than the table above, so compare the two readings with each other only.
 - **Rows are not held twice:** the view keeps 4 bytes per row and reads each cell's text when it draws it.
 - **Nothing runs while nothing changes:** no timer and no thread were added.
 - "Missed" counts display-link callbacks that came late in the app. Frames the window server dropped later are not visible to an app.
