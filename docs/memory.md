@@ -237,3 +237,18 @@ The results used to be hidden while a video played; now both windows are on scre
 - **Frames:** in 12 plays of 12 s, builds alternating, 34 of 4,269 frames were dropped before and 18 of 4,271 after; none was late or copied (`zero_copy`). One of the 4 rounds in the memory runs after the change dropped 371 of 1,220 frames. It did not happen again in those plays, and no cause was found; runs before this change have had such bursts too (349 and 361 frames in the first table of this page).
 - **Found by this measurement:** a first version cost 1.9 MB more with only the results open. Its content view did not take the keyboard, so AppKit gave it to the search field, which then made a text editor. The view takes it again, as before.
 - Raw numbers: [memory-2026-12-27-windows.json](memory-2026-12-27-windows.json).
+
+## New Videos, History and Watch Later as tables, 2026-12-27 (M1)
+
+Those lists were one line of text per video; now they are the table a search has. Before (main at c4659d8) and after, on the M1 Mac mini with `packages/measure/src/table.ts` (`--list feed` for New Videos, with the columns each build shows at first), one run each. App process, MB:
+
+|                                    | Search before | Search after | New Videos before | New Videos after |
+| ---------------------------------- | ------------- | ------------ | ----------------- | ---------------- |
+| Idle, no window                    | 12.0          | 12.0         | 12.0              | 12.0             |
+| 20 rows                            | 23.2          | 23.2         | 22.5              | 22.5             |
+| 160 rows                           | 23.6          | 23.7         | 22.5              | 22.4             |
+| 500 rows                           | 24.7          | 24.8         | 23.9              | 24.0             |
+| Playing while 500 rows are fetched | 25.9          | 25.4         |                   |                  |
+| Largest                            | 27.6          | 27.6         | 24.3              | 24.6             |
+
+No difference beyond the few tenths two runs differ by: the control, the filter bar and the rows' details were there already, and a layout for each kind of list is under 3 KB. History and Watch Later hold at most 50 rows of the same kind and were not measured apart. No timer and no thread were added. The video's own window and the Language column came to main after these runs and are in none of the columns. New Videos measured once more with both, and Language among its columns (a second small answer per row): 12.1 MB idle, 22.7, 23.2 and 24.3 MB with 20, 160 and 500 rows, 24.9 MB at most. Raw numbers: [memory-2026-12-27-lists.json](memory-2026-12-27-lists.json).

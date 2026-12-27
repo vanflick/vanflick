@@ -589,7 +589,7 @@
           },
           "youtube_filter": {
             "default": false,
-            "description": "With query: send YouTube the limits of the table's filter and sort that its own search understands (upload date within an hour, day, week, month or year; under 4, 4 to 20 or over 20 minutes; live, HD, 4K, subtitles; newest or most viewed first): the button beside the filter bar. The local filter still applies to what comes back.",
+            "description": "With query: send YouTube the limits of the search's filter and sort (never another list's) that its own search understands (upload date within an hour, day, week, month or year; under 4, 4 to 20 or over 20 minutes; live, HD, 4K, subtitles; newest or most viewed first): the button beside the filter bar. The local filter still applies to what comes back.",
             "type": "boolean"
           }
         },
@@ -3509,7 +3509,7 @@
         "additionalProperties": false,
         "properties": {
           "columns": {
-            "description": "The shown columns in order: field names or {field, width}. [] is the default columns.",
+            "description": "The shown columns in order: field names or {field, width}. [] is the listed kind's default columns.",
             "items": {
               "oneOf": [
                 {
@@ -3538,7 +3538,7 @@
             "type": "string"
           },
           "reset": {
-            "description": "Reset Table Layout: the default columns and widths, YouTube's order and no filter, before anything else given here is applied. Saved views stay.",
+            "description": "Reset Table Layout: the listed kind's default columns and widths, YouTube's order and no filter, before anything else given here is applied. Saved views stay.",
             "type": "boolean"
           },
           "resort": {
@@ -3553,7 +3553,7 @@
             "type": "array"
           },
           "sort": {
-            "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order.",
+            "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order: the list's own (newest first for new videos, last watched first for the history, the playlist's for Watch Later).",
             "items": {
               "oneOf": [
                 {
@@ -3610,7 +3610,7 @@
             "type": "array"
           },
           "fields": {
-            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new table), description.",
+            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new search table), description.",
             "type": "array"
           },
           "filter": {
@@ -3692,13 +3692,13 @@
             "type": "object"
           },
           "window": {
-            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, or the limit of 500), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
+            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
             "type": "object"
           }
         },
         "type": "object"
       },
-      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. The columns, the sort and the filter are remembered when the app quits. With no params it changes nothing."
+      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. Each kind of list (search, new videos, history, Watch Later) has its own columns, sort and filter, remembered when the app quits; this shows and sets those of the listed one. With no params it changes nothing."
     },
     {
       "cli": "rows [--offset <n>] [--limit <n>] [--fields <field,...>] [--cells]",

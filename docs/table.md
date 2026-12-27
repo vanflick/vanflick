@@ -1,32 +1,48 @@
-# The search results table
+# The table
 
-The window lists search results as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
+The window lists search results, New Videos, History and Watch Later as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
 
 ## In the window
 
-- **Columns:** at first #, title, channel, length, language, views, publish date and time, and likes. Right-click a header (or use the Table menu) to show any other field, hide one, or go back to the default columns; drag a header to move its column, drag its edge to resize it.
+- **Columns:** at first those of the kind of list (below). Right-click a header (or use the Table menu) to show any other field, hide one, or go back to the default columns; drag a header to move its column, drag its edge to resize it.
 - **Sorting:** click a header. The first click sorts in the column's usual direction (most, newest or longest first; text from A), the second the other way, the third goes back to YouTube's order. Shift or Command and a click adds the column as one more key; small numbers after the titles say which key decides first.
 - **Rows never move by themselves.** When details arrive or a page is added, "3 rows out of order · Re-sort" appears under the table; the button (⌘R) puts them in place.
 - **Filter bar:** one line (⌥⌘F), applied while you type (see "Filter" below). A mistake is marked where it is, and the last filter that made sense stays. A header's menu writes terms for its column into the bar, in place of that column's earlier ones. Return or ↓ goes on to the rows.
-- **Search YouTube with These Limits** searches again and sends YouTube what it understands of the filter and the sort. The line under the bar then says what YouTube was asked for and what is applied here only.
-- **More results:** in YouTube's order, scrolling to the end loads the next page. While the table is sorted or filtered it does not, and "Load 20 More" and "Load up to 100 More" are there instead (also after a page that failed). A list holds 500 videos, and the window says so when it is full.
+- **Search YouTube with These Limits** (search results only) searches again and sends YouTube what it understands of the filter and the sort. The line under the bar then says what YouTube was asked for and what is applied here only.
+- **More results:** in YouTube's order, scrolling to the end loads the next page. While the table is sorted or filtered it does not, and "Load 20 More" and "Load up to 100 More" are there instead (also after a page that failed). A list holds 500 videos, and the window says so when it is full. The other lists have no further pages, so they have no load buttons; when one reached the number it was asked for, the window says "The first 20 are listed".
 - **Rows:** click, Shift-click, Command-click and ⌘A select whole rows. ⌘C copies them with a header line, as cells for Excel or Numbers. Return or a double-click plays the row's video in a window of its own; the results stay as they are ([windows.md](windows.md)).
 - **The playing row** has a triangle (▶) in its first column, in whichever list has the video.
 - **Views:** the button beside the filter bar (or the Table menu) saves the columns, the sort and the filter under a name, loads one, or deletes one.
 - **Cells without a value:** `…` is still loading, `?` is not known (the fetching stopped, this request failed, or the answer does not say it, as with the language), `—` is not available (YouTube gives no such value, such as hidden likes).
 - **Under the table:** how many rows match among the loaded results, how many details are still to come, and why the fetching stopped if it did, with a button to start it again.
 
-New Videos, History and Watch Later are listed as before, one line per video in their own order, without the filter bar. The search's sort and filter wait until the next search.
+## The four lists
+
+They are one table, with the same sorting, filter bar, header menus, copying, saved views, detail fetching, footer, keyboard and VoiceOver text. What differs:
+
+| List           | "YouTube's order"               | Columns at first                                             |
+| -------------- | ------------------------------- | ------------------------------------------------------------ |
+| Search results | YouTube's ranking               | #, Title, Channel, Length, Language, Views, Published, Likes |
+| New Videos     | newest first, over all channels | Title, Channel, Published, Length, Language, Views, Likes    |
+| History        | last watched first              | #, Title, Channel, Length, Language, Published, Views        |
+| Watch Later    | the playlist's order            | #, Title, Channel, Length, Language, Published, Views        |
+
+- **Each kind keeps its own columns, sort and filter,** and comes back with them. A saved view can be loaded into any list.
+- **A video is listed once.** One that the history has twice stands where it was watched last.
+- **Only a search is sent to YouTube.** "Search YouTube with These Limits" takes the search's own filter and sort, also from the command line while another list is shown: a filter typed for the history stays on this Mac.
+- **Opening a row** plays the video with that row's id, whatever is listed by the time it starts.
+
+**The account and the details.** yt-dlp lists History and Watch Later with the sign-in cookie; the cookie goes nowhere else. Their rows' details are asked for as any other list's: signed out, from the video id alone, within the same budget, stopped by the same refusal. Private videos therefore show "not available". The details are cached for all four lists alike, keyed by video id, because an entry does not say which list it came from: the cache has no column for it, and a video found by a search leaves the same entry. When sign-in is on, what yt-dlp says about a played video goes into its row but not into the cache, since a signed-in answer can describe a private video. The log does not name the video at which fetching stopped.
 
 ## The layout is remembered
 
-After quitting and opening the app again, the table has the last columns with their order and widths, the last sort and the last filter. Nothing needs to be saved for that; a saved view is for switching between layouts.
+After quitting and opening the app again, each kind of list has its last columns with their order and widths, its last sort and its last filter. Nothing needs to be saved for that; a saved view is for switching between layouts.
 
 - **A filter from before never hides rows silently.** While a filter that was there before the list (from the last time, or from an earlier search) hides rows of it, a line under the filter bar says "Your earlier filter is still on and hides 14 of 20 loaded results", with a Clear Filter button. Typing another filter ends it.
-- **Reset Table Layout** (Table menu, or `vanflick table --reset`) goes back to the default columns and widths, YouTube's order and no filter. Saved views stay.
+- **Reset Table Layout** (Table menu, or `vanflick table --reset`) goes back to the default columns and widths, YouTube's order and no filter, for the kind of list that is shown. Saved views stay.
 - **Where:** `layout.json` in the app's data folder (`crates/player/src/layout.rs`), not `state.json`, whose writer keeps only the playback options and drops every other key, and never the settings folder. It holds field names, widths, the sort and the filter bar's text. Search words are never written.
 - **When:** about a second after a change, once for many changes in a row (dragging a column's edge, typing), and when the app quits. A thread does it and ends; there is no timer, and nothing is written when the layout is the one the file has.
-- **A file that cannot be read,** or that another version wrote, is left out: the table starts with the default layout, app.log says why, and no error window appears.
+- **A file that cannot be read,** or that another version wrote, is left out: the table starts with the default layout (when only one list's part makes no sense, only that list does), app.log says why, and no error window appears.
 
 ## Rows
 
@@ -94,7 +110,7 @@ A saved view is the columns (with widths), the sort and the filter under a name.
 
 ## YouTube's own filters
 
-The search button beside the filter bar (`search <query> --youtube-filter`) sends YouTube the limits of the table's filter and sort that its own search understands:
+The search button beside the filter bar (`search <query> --youtube-filter`) sends YouTube the limits of the search's filter and sort that its own search understands:
 
 - upload date within the last hour, day, week, month or year;
 - length under 4 minutes, 4 to 20 minutes, or over 20 minutes;
@@ -187,6 +203,6 @@ The window and these methods work on the same table, so a change from either sho
 - **Accessibility:** AppKit's own rows for such a table have cells without text, so the table gives its own elements, one per row and per cell with no view behind them, made when a client such as VoiceOver asks. A cell's label is its column and its value is its text, or "loading", "not known" or "not available"; the playing row's first cell begins with "playing, ". Pressing a row opens it.
 - **Closing the window keeps the table:** releasing it gave nothing back when measured, and building it again cost more.
 
-The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`) and shows either a table or a plain list of lines, which is how the feed, history and Watch Later use it.
+The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`).
 
-`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.
+`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-lists.ts` tests New Videos, History and Watch Later with a made-up account; `table-layout.ts` quits the app and opens it again to test the remembered layout; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.

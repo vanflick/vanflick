@@ -15,7 +15,7 @@ typedef struct {
 } vf_source;
 
 // VF_FIELD_NOTE + a field: more about its cell, for the tooltip and VoiceOver.
-enum { VF_FIELD_LINE = -1, VF_FIELD_ID = -2, VF_FIELD_NOTE = 1000 };
+enum { VF_FIELD_ID = -2, VF_FIELD_NOTE = 1000 };
 
 @class VFGrid;
 @protocol VFGridOwner <NSObject>

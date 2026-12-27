@@ -1,0 +1,316 @@
+{
+  "search_before": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 23.2,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 20,
+        "fetch_s": 10,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 20,
+          "streams": 20,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.6,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 160,
+        "fetch_s": 67,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 160,
+          "streams": 160,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24.7,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 500,
+        "fetch_s": 161,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 500,
+          "streams": 500,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 25.9,
+        "player_mb": 23,
+        "peak_mb": 27.6,
+        "enrich": "running"
+      }
+    ]
+  },
+  "search_after": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12.1
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 23.2,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 20,
+        "fetch_s": 10,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 20,
+          "streams": 20,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.7,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 160,
+        "fetch_s": 67,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 160,
+          "streams": 160,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24.8,
+        "player_mb": null,
+        "peak_mb": 27.6,
+        "loaded": 500,
+        "fetch_s": 161,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 500,
+          "streams": 500,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "playing, fetching 500 rows",
+        "app_mb": 25.4,
+        "player_mb": 20.8,
+        "peak_mb": 27.6,
+        "enrich": "running"
+      }
+    ]
+  },
+  "new_videos_before": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 22.5,
+        "player_mb": null,
+        "peak_mb": 22.8,
+        "loaded": 20,
+        "fetch_s": 4,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 22.5,
+        "player_mb": null,
+        "peak_mb": 23,
+        "loaded": 160,
+        "fetch_s": 23,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 20,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 23.9,
+        "player_mb": null,
+        "peak_mb": 24.3,
+        "loaded": 500,
+        "fetch_s": 55,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 180,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      }
+    ]
+  },
+  "new_videos_after": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12,
+        "player_mb": null,
+        "peak_mb": 12
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 22.5,
+        "player_mb": null,
+        "peak_mb": 22.9,
+        "loaded": 20,
+        "fetch_s": 4,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 22.4,
+        "player_mb": null,
+        "peak_mb": 24.1,
+        "loaded": 160,
+        "fetch_s": 23,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 20,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24,
+        "player_mb": null,
+        "peak_mb": 24.6,
+        "loaded": 500,
+        "fetch_s": 55,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 180,
+          "social": 0,
+          "streams": 0,
+          "unavailable": 0
+        }
+      }
+    ]
+  },
+  "new_videos_with_language": {
+    "fetches": true,
+    "settle": 10,
+    "results": [
+      {
+        "phase": "idle, no window",
+        "app_mb": 12.1,
+        "player_mb": null,
+        "peak_mb": 12.1
+      },
+      {
+        "phase": "20 rows",
+        "app_mb": 22.7,
+        "player_mb": null,
+        "peak_mb": 23.5,
+        "loaded": 20,
+        "fetch_s": 7,
+        "done": {
+          "details": 20,
+          "failed": 0,
+          "from_cache": 0,
+          "social": 0,
+          "streams": 20,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "160 rows",
+        "app_mb": 23.2,
+        "player_mb": null,
+        "peak_mb": 24.6,
+        "loaded": 160,
+        "fetch_s": 45,
+        "done": {
+          "details": 160,
+          "failed": 0,
+          "from_cache": 20,
+          "social": 0,
+          "streams": 160,
+          "unavailable": 0
+        }
+      },
+      {
+        "phase": "500 rows",
+        "app_mb": 24.3,
+        "player_mb": null,
+        "peak_mb": 24.9,
+        "loaded": 500,
+        "fetch_s": 111,
+        "done": {
+          "details": 500,
+          "failed": 0,
+          "from_cache": 180,
+          "social": 0,
+          "streams": 500,
+          "unavailable": 0
+        }
+      }
+    ]
+  }
+}
