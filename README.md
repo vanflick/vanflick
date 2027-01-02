@@ -23,18 +23,19 @@ vanflick play https://www.youtube.com/watch?v=aqz-KE-bpKQ
 vanflick play ~/Movies/clip.webm   # a local file (an absolute path); a plain https media link works too
 vanflick pause
 vanflick seek 120        # to 2:00; or seek +10 / seek -10
+vanflick jump forward    # or back: by the chosen step, as ] and [
 vanflick resume
 vanflick status          # JSON: state, position, stream, decoder, frames, memory
 vanflick stop            # closes the video's window and gives back all the memory the video used
 vanflick quit
 ```
 
-`play` starts the app when it is not running and waits until the first frame is on screen. The video plays in a window of its own, beside the search results, which stay as they are; another video takes the same window. There, Space pauses and resumes, the arrow keys seek by 10 seconds, M mutes and Q quits. Closing it stops playback, like `stop`, and closing the results leaves the video playing ([docs/windows.md](docs/windows.md)); between videos the app uses about 23 MB (13 MB before the first video and before its window is shown; the difference is what macOS 26 builds for any window, measured in [docs/memory.md](docs/memory.md)).
+`play` starts the app when it is not running and waits until the first frame is on screen. The video plays in a window of its own, beside the search results, which stay as they are; another video takes the same window. There, Space pauses and resumes, `[` and `]` jump back and forward by a step you choose ([docs/jumps.md](docs/jumps.md)), the arrow keys by 10 seconds, M mutes and Q quits. Closing it stops playback, like `stop`, and closing the results leaves the video playing ([docs/windows.md](docs/windows.md)); between videos the app uses about 23 MB (13 MB before the first video and before its window is shown; the difference is what macOS 26 builds for any window, measured in [docs/memory.md](docs/memory.md)).
 
 The menu bar's Playback menu, and the same menu on a right-click or Control-click on the video, set the quality and frame rate, the codec, audio only, mute, volume and speed, the buffer size and hardware decoding, and show Stats. Each change applies to the video that is playing (it restarts at the same position, with no new request to YouTube) and is remembered for the next ones. The command line sets the same options:
 
 ```sh
-vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, --speed 1.5, --buffer small, --hw-decode off, --keep-on-top on
+vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, --speed 1.5, --buffer small, --hw-decode off, --keep-on-top on, --jump-step 30
 vanflick options --reset                     # back to the settings
 ```
 

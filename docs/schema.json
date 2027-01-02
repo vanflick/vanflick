@@ -190,8 +190,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -282,7 +325,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -319,6 +362,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -1513,8 +1568,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -1605,7 +1703,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -1642,6 +1740,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -2069,8 +2179,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -2161,7 +2314,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -2198,6 +2351,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -2625,8 +2790,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -2717,7 +2925,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -2754,6 +2962,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -3202,8 +3422,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -3294,7 +3557,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3331,6 +3594,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -3671,6 +3946,638 @@
       "summary": "Seek to a position, or by a signed offset, in seconds."
     },
     {
+      "cli": "jump forward|back [--by <seconds>]",
+      "name": "jump",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "by_s": {
+            "description": "Seconds, instead of the chosen step.",
+            "exclusiveMinimum": 0,
+            "maximum": 86400,
+            "type": "number"
+          },
+          "direction": {
+            "enum": [
+              "forward",
+              "back"
+            ]
+          },
+          "held": {
+            "description": "From a key that is held down: counted about six times a second at most.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "direction"
+        ],
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "audio": {
+            "description": "What the audio sink receives: sink (its element, osxaudiosink on a Mac), device (the output device it opened: the Core Audio device id, the system's default output unless set), format (sample format), buffers (taken so far), level_db (peak level of the last full second in dBFS, after the volume and mute; null when none yet or digital silence), volume, muted, device_name (the output device's name as Sound settings shows it), output_changes and last_output_change (the sound follows the system's default output: when it changes, the audio sink alone moves to the new device, or else the stream restarts at its position; from, to, name, unix_s, how: moved or restarted, open_ms: opening the new device while the old one still played, gap_ms: from the swap until the new device took its first buffer), and silent: after 5 s of playback, why nothing would be heard (muted, volume is 0, no audio stream, no audio buffers reach the sink, no signal in the audio), else null. The player also writes one line to player.log after 5 s of each video: \"sound: ...\" or \"no sound: <why>; ...\".",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "buffering": {
+            "description": "Paused by itself while the network queue refills.",
+            "type": "boolean"
+          },
+          "decoders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "frames": {
+            "description": "enqueued, displayed, dropped, optimized (Apple's direct compositing), late, copied, zero_copy.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hardware_decoder": {
+            "type": "boolean"
+          },
+          "last_recovery": {
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
+            "properties": {
+              "gap_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "layer_flush",
+                  "layer_replace",
+                  "clock",
+                  "clock_lost",
+                  "start_refused"
+                ]
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "trigger": {
+                "enum": [
+                  "pull_thread",
+                  "watchdog",
+                  "pipeline"
+                ]
+              },
+              "unix_s": {
+                "type": "integer"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "last_stall": {
+            "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "located": {
+            "description": "The extractor and Deno as the app found them (at start-up, kept once both are found; looked up again while one is missing): an absolute extractor.command as given, else the app's own copy of yt-dlp (checked on every lookup) when extractor.command is the default and extractor.update is not off, else a bare name in PATH, the usual install folders (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, /opt/local/bin, ~/.deno/bin), then the login shell's PATH. The extractor runs with a PATH that adds both folders.",
+            "properties": {
+              "deno": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deno_found_by": {
+                "enum": [
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "extractor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_error": {
+                "description": "Where it looked and the setting to set, when the extractor was not found.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "extractor_found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "memory": {
+            "description": "The app process: footprint_mb now and peak_mb (lifetime peak physical footprint); player: the same for the player process while a video is loaded.",
+            "type": "object"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "network": {
+            "description": "The proxy the app's connections use (docs/network.md): proxy (its URL, a user name and password in it shown as ***; null for a direct connection) and from (where that came from: \"system settings\", \"system settings (PAC <address>)\", the environment variable such as HTTPS_PROXY, \"network.proxy\", \"network.proxy = \\\"none\\\"\", or why there is none), for YouTube's address; setting (network.proxy: system, env, none or the URL); environment (the names of the proxy variables the app was started with, which reach no connection unless setting is env) and environment_followed. Search, the extractor, its updates and the video streams all get this route explicitly; a failed connection to the proxy is reported as \"the proxy <URL> from <source> did not answer (...)\".",
+            "properties": {
+              "environment": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "environment_followed": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "proxy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "setting": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "properties": {
+              "audio_only": {
+                "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
+                "type": "boolean"
+              },
+              "buffer": {
+                "description": "playbin3's network buffer: small 1 s or 1 MiB (least memory), normal GStreamer's defaults, large 20 s or 32 MiB (for slow networks).",
+                "enum": [
+                  "small",
+                  "normal",
+                  "large"
+                ]
+              },
+              "codec": {
+                "description": "auto: the first codec in player.codecs that this Mac decodes in hardware. With hardware decoding VP9 takes the least memory, then H.264; AV1 the most (docs/memory.md).",
+                "enum": [
+                  "auto",
+                  "av1",
+                  "vp9",
+                  "h264"
+                ]
+              },
+              "fps": {
+                "description": "Highest frame rate; auto: whatever the video has (up to 60).",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              },
+              "hw_decode": {
+                "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
+                "type": "boolean"
+              },
+              "mute": {
+                "type": "boolean"
+              },
+              "quality": {
+                "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\".",
+                "oneOf": [
+                  {
+                    "const": "auto"
+                  },
+                  {
+                    "enum": [
+                      2160,
+                      1440,
+                      1080,
+                      720,
+                      480,
+                      360
+                    ]
+                  }
+                ]
+              },
+              "speed": {
+                "description": "Playback rate; the pitch is kept (scaletempo).",
+                "maximum": 4,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "volume": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "pid": {
+            "description": "The app process.",
+            "type": "integer"
+          },
+          "player_pid": {
+            "description": "The player process, which exists only while a video is loaded.",
+            "type": "integer"
+          },
+          "position_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "recoveries": {
+            "description": "Freezes the player recovered from during this video: the display layer stopped taking frames and was flushed or replaced; the pipeline clock stood still while playing and frames were timed by the layer's clock instead; or the pipeline lost its clock and a new one was selected (pause and play); or the server refused the stream before the first frame and the same addresses were asked again after a pause (one recovery per retry). Each is also a line in player.log.",
+            "type": "integer"
+          },
+          "resume_s": {
+            "description": "The player process died: resume or toggle (Space in the video's window) plays the video again from this position. Null otherwise.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "sound": {
+            "description": "The sign over the picture: off, muted or volume 0 (a click on it turns the sound on); no_track, the video has no sound; null, not known yet.",
+            "enum": [
+              "on",
+              "off",
+              "no_track",
+              null
+            ]
+          },
+          "stall": {
+            "description": "While stalled: for_s (seconds since the last frame), position_s (when it stopped), whether the position, audio, frames handed to the layer and the layer's clock still advance, signal (which counter stopped: enqueued, no frame reached the display layer; shown, the layer showed none of the frames it was given), and diagnostics read when it began (pull thread, clocks, layer, buffering, last QoS message, queue levels).",
+            "properties": {
+              "audio_advancing": {
+                "type": "boolean"
+              },
+              "diagnostics": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "enqueued_advancing": {
+                "type": "boolean"
+              },
+              "for_s": {
+                "type": "number"
+              },
+              "layer_clock_advancing": {
+                "type": "boolean"
+              },
+              "position_advancing": {
+                "type": "boolean"
+              },
+              "position_s": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "signal": {
+                "enum": [
+                  "enqueued",
+                  "shown"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "stalls": {
+            "description": "Stalls that ended during this video.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "stalled: playing, but no frame has been shown for player.stall_after_s seconds (see stall).",
+            "enum": [
+              "idle",
+              "resolving",
+              "loading",
+              "playing",
+              "stalled",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "stream": {
+            "description": "Chosen formats: codec, format ids, size, fps, extractor time and peak memory; and the sound track that plays.",
+            "properties": {
+              "audio_chosen": {
+                "description": "The language chosen for this video; null: none, so the original goes first.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_language": {
+                "description": "Language of the playing sound track (en-US), when YouTube says it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "audio_original": {
+                "description": "true: the original track; false: a dub, although the video marks an original; null: the video marks no track as the original (most videos have one track).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "audio_tracks": {
+                "description": "The languages this video's sound comes in, the original first (audio_language chooses one).",
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "description": "null: the video marks no track as the original, so whether this is a dub is not known.",
+                      "enum": [
+                        "original",
+                        "dubbed",
+                        "described",
+                        null
+                      ]
+                    },
+                    "language": {
+                      "description": "The code audio_language takes: en-US; a described track's ends in -desc.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "In this Mac's language.",
+                      "type": "string"
+                    },
+                    "playing": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "What the window says about the sound: the original comes only with a lower resolution, or a dub plays although nobody chose it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sync": {
+            "description": "Where the sound is against the picture while playing (docs/sync.md): sound_late_ms (how much later the sound is heard than its picture is shown; negative: earlier; near 0 when in step), which is content_ms + output_delay_ms - picture_delay_ms: content_ms (the two play different parts of the video, as after a seek that reached only one of them), output_delay_ms (the output device's own delay as Core Audio reports it, device plus stream latency: 150 to 300 ms on Bluetooth headphones), picture_delay_ms (how far the display layer's clock is held behind the pipeline's to make up for it); sound_rate and picture_rate (the speeds the two are played at) and clock (the pipeline's clock; another one than the audio sink's own, GstAudioSinkClock, lets the sound wander up to 20 ms). Null without both sound and picture, and while not playing. The player writes a line to player.log when it settles and when it changes: \"sync: the sound is ... ms from the picture; ...\". A device that reports a wrong delay is not noticed: nothing here hears the sound.",
+            "properties": {
+              "clock": {
+                "type": "string"
+              },
+              "content_ms": {
+                "type": "number"
+              },
+              "output_delay_ms": {
+                "type": "number"
+              },
+              "picture_delay_ms": {
+                "type": "number"
+              },
+              "picture_rate": {
+                "type": "number"
+              },
+              "sound_late_ms": {
+                "type": "number"
+              },
+              "sound_rate": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": "number"
+          },
+          "window_id": {
+            "description": "The window's number while it is on screen (screencapture -l <id> captures only this window).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_on_screen": {
+            "description": "Some part of the window is visible (not covered, minimised, or behind a locked or sleeping screen).",
+            "type": "boolean"
+          },
+          "yt_dlp": {
+            "description": "yt-dlp as the app uses it (docs/yt-dlp.md): path and found_by (as in located), version, channel (nightly or stable when the app's own copy is in use, else null), update (the extractor.update setting: nightly, stable or off), self_update (whether the own copy is used and kept up to date), own_copy (its folder, and the current and previous builds: channel, tag, version, sha256, folder, installed_unix), the last update check (last_check_unix, last_check: what came of it, last_check_reason: daily, failure, first copy, channel changed or manual) and updating (an update runs now).",
+            "properties": {
+              "channel": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  null
+                ]
+              },
+              "found_by": {
+                "enum": [
+                  "setting",
+                  "own copy",
+                  "PATH",
+                  "install folder",
+                  "login shell",
+                  null
+                ]
+              },
+              "last_check": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_check_unix": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "own_copy": {
+                "type": "object"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "self_update": {
+                "type": "boolean"
+              },
+              "update": {
+                "enum": [
+                  "nightly",
+                  "stable",
+                  "off"
+                ]
+              },
+              "updating": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "state",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "summary": "Jump forward or back by the chosen step (options.jump_step_s), as ] and [ do in the video window. Calls less than a second apart add up to one target, with few seeks; the picture says how far (+30 s). It stops at the start and the end; a paused video stays paused."
+    },
+    {
       "cli": "volume [<0..1>] [--mute|--unmute]",
       "name": "volume",
       "params": {
@@ -3768,8 +4675,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -3860,7 +4810,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3897,6 +4847,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -4237,7 +5199,7 @@
       "summary": "Set the volume (0 to 1) and/or mute."
     },
     {
-      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--reset]",
+      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--reset]",
       "name": "options",
       "params": {
         "additionalProperties": false,
@@ -4272,6 +5234,17 @@
           },
           "hw_decode": {
             "type": "boolean"
+          },
+          "jump_step_s": {
+            "enum": [
+              2,
+              5,
+              10,
+              15,
+              30,
+              60,
+              300
+            ]
           },
           "keep_on_top": {
             "type": "boolean"
@@ -4316,7 +5289,7 @@
       "result": {
         "description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."
       },
-      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
+      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
     },
     {
       "cli": "audio-language [original|<language>]",
@@ -4412,8 +5385,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -4504,7 +5520,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -4541,6 +5557,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -5632,8 +6660,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -5724,7 +6795,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -5761,6 +6832,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
@@ -6188,8 +7271,51 @@
               "null"
             ]
           },
+          "last_seek": {
+            "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+            "properties": {
+              "count": {
+                "description": "Seeks since the stream was last started.",
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "picture_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "last_stall": {
             "description": "The last stall that ended: the stall fields at its end, ended_unix_s, and resumed (frames came back, or playback was paused or stopped).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loaded": {
+            "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+            "properties": {
+              "files_mb": {
+                "type": "number"
+              },
+              "from_s": {
+                "type": "number"
+              },
+              "to_s": {
+                "type": "number"
+              }
+            },
             "type": [
               "object",
               "null"
@@ -6280,7 +7406,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -6317,6 +7443,18 @@
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
                 "type": "boolean"
+              },
+              "jump_step_s": {
+                "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md).",
+                "enum": [
+                  2,
+                  5,
+                  10,
+                  15,
+                  30,
+                  60,
+                  300
+                ]
               },
               "keep_on_top": {
                 "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",

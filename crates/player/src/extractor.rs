@@ -283,6 +283,11 @@ impl Resolved {
     }
 
     /// The listed stream the sound comes from.
+    /// The bit rate of stream `id`, in kb/s, when the extractor said it.
+    pub fn kbps(&self, id: &str) -> Option<f64> {
+        self.formats.iter().find(|f| f.id == id)?.tbr
+    }
+
     fn audio_track(&self) -> Option<&Format> {
         let id = self.audio_format.as_ref().unwrap_or(&self.video_format);
         self.formats.iter().find(|f| f.id == *id && f.has_audio())

@@ -11,6 +11,7 @@
 //   text WORDS                types them into the focused field
 //   enter WORDS               puts them into the search field and sends its action, as Return does; needs no keyboard focus
 //   key CODE [flags]          one key (36 Return, 53 Escape, 125 down, ...)
+//   typed CODE CHARS PLAIN [flags]  one key as a layout gives it: what it types, and without modifiers; alt, held too
 //   menu X Y                  the items of the menu a right-click there opens (the menu is not shown)
 //   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
 //   mainmenu MENU|ITEM        an item of the menu bar, when it is enabled
@@ -293,6 +294,14 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     if ([s characterAtIndex:0] >= 0xF700) f |= NSEventModifierFlagFunction | (k >= 123 ? NSEventModifierFlagNumericPad : 0);
     post_key(w, s, (unsigned short)k, f);
     after();
+  } else if ([cmd isEqualToString:@"typed"]) {
+    NSString *flags = a.count > 4 ? a[4] : @"";
+    NSEventModifierFlags f = flags_of(flags) | ([flags containsString:@"alt"] ? NSEventModifierFlagOption : 0);
+    for (NSNumber *t in @[ @(NSEventTypeKeyDown), @(NSEventTypeKeyUp) ])
+      post([NSEvent keyEventWithType:t.unsignedIntegerValue location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:w.windowNumber context:nil characters:a[2] charactersIgnoringModifiers:a[3]
+                           isARepeat:[flags containsString:@"held"] && t.unsignedIntegerValue == NSEventTypeKeyDown keyCode:(unsigned short)num(1)]);
+    reply(@{@"ok" : @YES});
   } else if ([cmd isEqualToString:@"menu"]) {
     NSPoint p = in_window(num(1), num(2));
     last_menu = nil;

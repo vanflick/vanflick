@@ -113,7 +113,7 @@ fn status_of(c: &Ctl) -> Value {
         json!({
             "state": if c.error.is_some() { "error" } else { "idle" }, "error": c.error, "url": null, "title": null,
             "video_id": null, "position_s": null, "duration_s": null, "volume": c.prefs.volume, "muted": c.prefs.mute,
-            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null, "sound": null,
+            "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null, "sound": null, "loaded": null, "last_seek": null,
             "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "window_id": null, "window_on_screen": false,
         })
     };
@@ -240,6 +240,7 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                     p.at_s = s;
                 }
             }
+            Some("jump") => ffi::video_jump(v["text"].as_str().unwrap_or(""), v["forward"] == true),
             Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
             Some("notice") => {
@@ -661,19 +662,29 @@ fn note_audible(c: &mut Ctl) {
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// A menu command as a control method: "toggle", "seek:-10" (by seconds), "set:<option>=<value>" ("toggle" flips a
+/// A menu command as a control method: "toggle", "jump:back" (by the chosen step), "seek:-10" (by seconds), "set:<option>=<value>" ("toggle" flips a
 /// true/false option; numbers stay numbers).
 fn parse_command(cmd: &str, current: &Value) -> Option<(String, Value)> {
     if cmd == "toggle" {
         return Some(("toggle".into(), json!({})));
     }
+    // `[` and `]` go by the chosen step, the arrows always by 10 s; "held": a key that repeats.
+    let (cmd, held) = match cmd.strip_suffix(":held") {
+        Some(c) => (c, true),
+        None => (cmd, false),
+    };
+    if let Some(d) = cmd.strip_prefix("jump:") {
+        return Some(("jump".into(), json!({"direction": d, "held": held})));
+    }
     if let Some(d) = cmd.strip_prefix("seek:") {
-        return Some(("seek".into(), json!({"delta_s": d.parse::<f64>().ok()?})));
+        let by = d.parse::<f64>().ok()?;
+        let direction = if by < 0.0 { "back" } else { "forward" };
+        return Some(("jump".into(), json!({"direction": direction, "by_s": by.abs(), "held": held})));
     }
     let (key, val) = cmd.strip_prefix("set:")?.split_once('=')?;
     let v = match val {
         "toggle" => json!(!current.get(key)?.as_bool()?),
-        _ if matches!(key, "volume" | "speed") => json!(val.parse::<f64>().ok()?),
+        _ if matches!(key, "volume" | "speed" | "jump_step_s") => json!(val.parse::<f64>().ok()?),
         _ => json!(val),
     };
     Some(("options".into(), json!({ key: v })))
@@ -743,6 +754,9 @@ fn menu_state(prefs: &Prefs, settings: &Settings, status: Option<&Value>, hw: &[
     for c in ["av1", "vp9", "h264"] {
         titles[format!("set:codec={c}")] = json!(codec_title(c));
     }
+    let step = crate::jump::words(prefs.jump_step_s);
+    titles["jump:back"] = json!(format!("Jump Back {step}"));
+    titles["jump:forward"] = json!(format!("Jump Forward {step}"));
     let mut options = prefs.to_json();
     if let Some(m) = status.and_then(|s| s.get("muted")).filter(|m| m.is_boolean()) {
         options["mute"] = m.clone(); // this video's
@@ -2495,6 +2509,21 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             }
             forward(method, params).map_err(fail)
         }
+        "jump" => {
+            let way = match params.get("direction").and_then(Value::as_str) {
+                Some("forward") => 1.0,
+                Some("back") => -1.0,
+                _ => return Err((-32602, "jump needs direction: forward or back".into())),
+            };
+            let by = match params.get("by_s") {
+                None => f64::from(ctl().lock().unwrap().prefs.jump_step_s),
+                Some(v) => match v.as_f64().filter(|b| *b > 0.0 && *b <= 86_400.0) {
+                    Some(b) => b,
+                    None => return Err((-32602, "by_s must be seconds above 0".into())),
+                },
+            };
+            forward(method, &json!({"delta_s": way * by, "held": params["held"]})).map_err(fail)
+        }
         "volume" => {
             let mut c = ctl().lock().unwrap();
             if let Some(v) = params.get("volume").and_then(Value::as_f64) {
@@ -2668,7 +2697,8 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             from_window("toggle", &json!({}));
         }
         ffi::EV_SEEK_BY => {
-            from_window("seek", &json!({"delta_s": value}));
+            let direction = if value < 0.0 { "back" } else { "forward" };
+            from_window("jump", &json!({"direction": direction, "by_s": value.abs()}));
         }
         ffi::EV_SEARCH => {
             if let Some(q) = ffi::library_query() {
@@ -2852,7 +2882,18 @@ mod tests {
         let cur = Prefs::from_settings(&Settings::default()).to_json();
         let p = |c: &str| parse_command(c, &cur);
         assert_eq!(p("toggle"), Some(("toggle".into(), json!({}))));
-        assert_eq!(p("seek:-10"), Some(("seek".into(), json!({"delta_s": -10.0}))));
+        let jump = |direction, by: Option<f64>, held| {
+            let mut v = json!({"direction": direction, "held": held});
+            if let Some(b) = by {
+                v["by_s"] = json!(b);
+            }
+            Some(("jump".to_string(), v))
+        };
+        assert_eq!(p("seek:-10"), jump("back", Some(10.0), false));
+        assert_eq!(p("seek:10:held"), jump("forward", Some(10.0), true));
+        assert_eq!(p("jump:back"), jump("back", None, false));
+        assert_eq!(p("jump:forward:held"), jump("forward", None, true));
+        assert_eq!(p("set:jump_step_s=30"), Some(("options".into(), json!({"jump_step_s": 30.0}))));
         assert_eq!(p("set:quality=720"), Some(("options".into(), json!({"quality": "720"}))));
         assert_eq!(p("set:speed=1.5"), Some(("options".into(), json!({"speed": 1.5}))));
         assert_eq!(p("set:audio_only=toggle"), Some(("options".into(), json!({"audio_only": true}))));

@@ -104,6 +104,16 @@ uint32_t vf_remote_context_id(void) { return remote_ctx ? [remote_ctx contextId]
 - (void)keyDown:(NSEvent *)e {
   if (!on_event) return;
   NSString *c = e.charactersIgnoringModifiers;
+  // [ and ], also where they are typed with Option (German, French, ...). On a keyboard that has other letters on the two
+  // keys right of P, those keys jump too, whatever is printed on them.
+  NSEventModifierFlags f = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  BOOL plain = !(f & ~NSEventModifierFlagOption);
+  BOOL back = plain && ([e.characters isEqualToString:@"["] || (!f && e.keyCode == 33 && ![c isEqualToString:@"]"]));
+  BOOL forward = plain && ([e.characters isEqualToString:@"]"] || (!f && e.keyCode == 30 && ![c isEqualToString:@"["]));
+  if ((back || forward) && on_command) {
+    on_command([NSString stringWithFormat:@"jump:%@%@", back ? @"back" : @"forward", e.isARepeat ? @":held" : @""].UTF8String);
+    return;
+  }
   if ([c isEqualToString:@" "]) on_event(VF_EV_TOGGLE, 0);
   else if (e.keyCode == 123) on_event(VF_EV_SEEK_BY, -10);  // left arrow
   else if (e.keyCode == 124) on_event(VF_EV_SEEK_BY, 10);   // right arrow
@@ -444,6 +454,41 @@ void vf_video_sound(int state) {
   });
 }
 
+// How far a jump went, on the side it went to, for a moment: made for the first jump of a video, hidden in between.
+static NSTextField *vjump;
+static NSLayoutConstraint *vjump_side[2];
+static int vjump_shown;  // counts, so an older timer does not hide a newer text
+
+void vf_video_jump(const char *text, int forward) {
+  NSString *t = text ? [NSString stringWithUTF8String:text] : nil;
+  on_main(^{
+    if (!vwin || v_closing || !t) return;
+    if (!vjump) {
+      vjump = [NSTextField labelWithString:@""];
+      vjump.font = [NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightSemibold];
+      vjump.textColor = NSColor.whiteColor;
+      vjump.alignment = NSTextAlignmentCenter;
+      vjump.wantsLayer = YES;
+      vjump.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+      vjump.layer.cornerRadius = 8;
+      vjump.translatesAutoresizingMaskIntoConstraints = NO;
+      [vview addSubview:vjump];
+      for (int side = 0; side < 2; side++)
+        vjump_side[side] = [NSLayoutConstraint constraintWithItem:vjump attribute:NSLayoutAttributeCenterX relatedBy:NSLayoutRelationEqual
+                                                           toItem:vview attribute:NSLayoutAttributeCenterX multiplier:side ? 1.6 : 0.4 constant:0];
+      [vjump.centerYAnchor constraintEqualToAnchor:vview.centerYAnchor].active = YES;
+    }
+    vjump.stringValue = [NSString stringWithFormat:@" %@ ", t];
+    vjump_side[!forward].active = NO;
+    vjump_side[!!forward].active = YES;
+    vjump.hidden = NO;
+    int now = ++vjump_shown;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 900 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      if (now == vjump_shown) vjump.hidden = YES;
+    });
+  });
+}
+
 static void make_notice(void) {  // main thread
   if (!vcontrols) vcontrols = [VFVideoControls new];
   vnotice_text = [NSTextField labelWithString:@""];
@@ -642,6 +687,8 @@ static void video_close_now(void) {  // main thread
   vview = nil;
   vmessage = nil;
   vdelegate = nil;
+  vjump = nil;
+  vjump_side[0] = vjump_side[1] = nil;
   vsign = nil;  // the next video's window gets its own
   vsign_state = 0;
   vnotice = nil;
@@ -755,6 +802,18 @@ static NSMenu *build_playback(void) {
   fwd.keyEquivalent = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
   fwd.keyEquivalentModifierMask = 0;
   [m addItem:fwd];
+  for (NSArray<NSString *> *j in @[ @[ @"Jump Back 10 Seconds", @"jump:back", @"[" ], @[ @"Jump Forward 10 Seconds", @"jump:forward", @"]" ] ]) {
+    NSMenuItem *i = mitem(j[0], j[1]);
+    i.keyEquivalent = j[2];
+    i.keyEquivalentModifierMask = 0;
+    // As written: VFView has its own rule for keyboards without these keys.
+    i.allowsAutomaticKeyEquivalentLocalization = NO;
+    i.allowsAutomaticKeyEquivalentMirroring = NO;
+    [m addItem:i];
+  }
+  mchoices(msub(m, @"Jump Step", @"menu:jump"), @"jump_step_s",
+           @[ @[ @"2", @"2 Seconds" ], @[ @"5", @"5 Seconds" ], @[ @"10", @"10 Seconds" ], @[ @"15", @"15 Seconds" ], @[ @"30", @"30 Seconds" ],
+              @[ @"60", @"60 Seconds" ], @[ @"300", @"5 Minutes" ] ]);
   [m addItem:NSMenuItem.separatorItem];
   mchoices(msub(m, @"Quality", @"menu:quality"), @"quality",
            @[ @[ @"auto", @"Auto" ], @[ @"2160", @"2160p (4K)" ], @[ @"1440", @"1440p" ], @[ @"1080", @"1080p" ], @[ @"720", @"720p" ],
@@ -845,16 +904,21 @@ static void apply_state(NSMenu *m) {  // main thread
 
 @implementation VFMenus
 - (void)run:(NSMenuItem *)i {
-  if (on_command && [i.representedObject isKindOfClass:NSString.class]) on_command([i.representedObject UTF8String]);
+  if (!on_command || ![i.representedObject isKindOfClass:NSString.class]) return;
+  NSString *c = i.representedObject;
+  NSEvent *e = NSApp.currentEvent;
+  BOOL jump = [c hasPrefix:@"jump:"] || [c hasPrefix:@"seek:"];
+  if (jump && e.type == NSEventTypeKeyDown && e.isARepeat) c = [c stringByAppendingString:@":held"];
+  on_command(c.UTF8String);
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
   NSString *c = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : @"";
   if ([c hasPrefix:@"info:"]) return NO;
   if ([c hasPrefix:@"audio:"]) return [mstate[@"loaded"] boolValue];
-  // Space, the arrows and M are plain keys: as shortcuts they act only while the video window has the keyboard, so they
+  // Space, the arrows, [, ] and M are plain keys: as shortcuts they act only while the video window has the keyboard, so they
   // still type into the search field and move in the table.
   if (i.keyEquivalent.length && !i.keyEquivalentModifierMask && NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;
-  if ([c isEqualToString:@"toggle"] || [c hasPrefix:@"seek:"]) return [mstate[@"loaded"] boolValue];
+  if ([c isEqualToString:@"toggle"] || [c hasPrefix:@"seek:"] || [c hasPrefix:@"jump:"]) return [mstate[@"loaded"] boolValue];
   return YES;
 }
 // The results window from anywhere, as it was left; built now when a video was started without it.

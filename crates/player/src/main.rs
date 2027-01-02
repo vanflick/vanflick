@@ -12,16 +12,19 @@ mod extractor;
 mod feeds;
 mod ffi;
 mod filter;
+mod jump;
 mod lang;
 mod layout;
 mod link;
 mod locate;
 mod mcp;
+mod mp4index;
 mod net;
 mod options;
 mod place;
 mod player;
 mod recovery;
+mod ring;
 mod rows;
 mod rpc;
 mod settings;
@@ -456,6 +459,22 @@ fn seek(g: &Global, args: Vec<String>) -> ExitCode {
     client(g, "seek", params)
 }
 
+/// jump forward|back [--by <seconds>]: as `]` and `[` in the video window.
+fn jump(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let mut params = json!({});
+    if let Some(v) = take_opt(&mut args, "--by") {
+        match v.parse::<f64>() {
+            Ok(n) => params["by_s"] = json!(n),
+            Err(_) => return fail(2, format!("--by takes seconds: {v}")),
+        }
+    }
+    match args.as_slice() {
+        [d] if d == "forward" || d == "back" => params["direction"] = json!(d),
+        _ => return usage(),
+    }
+    client(g, "jump", params)
+}
+
 fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
     let mut params = json!({});
     if take_flag(&mut args, "--mute") {
@@ -475,7 +494,7 @@ fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
 
 /// options [--quality auto|2160|...|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off]
 /// [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off]
-/// [--reset]
+/// [--jump-step 2|5|10|15|30|60|300] [--reset]
 /// With no option, prints the current ones (status.options).
 fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let mut params = json!({});
@@ -493,6 +512,7 @@ fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
         ("--fps", "fps"),
         ("--codec", "codec"),
         ("--buffer", "buffer"),
+        ("--jump-step", "jump_step_s"),
     ] {
         if let Some(v) = take_opt(&mut args, flag) {
             params[key] = json!(v);
@@ -578,6 +598,7 @@ fn main() -> ExitCode {
         "play" => play(&g, args),
         "pause" | "resume" | "toggle" | "stop" | "status" | "quit" => client(&g, &cmd, json!({})),
         "seek" => seek(&g, args),
+        "jump" => jump(&g, args),
         "search" => search(&g, args),
         "feed" => feed(&g, args),
         "history" | "watch-later" => account_list(&g, &cmd, args),

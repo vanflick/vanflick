@@ -36,6 +36,7 @@ The row of the video in the video window has a triangle (▶) in its first colum
 | In the video's window | |
 | --- | --- |
 | Space | Play or pause |
+| [ ] | Jump back or forward by the chosen step ([jumps.md](jumps.md)) |
 | ← → | 10 seconds back or forward |
 | M | Mute |
 | Q | Quit VanFlick |

@@ -5,6 +5,7 @@ use crate::audio;
 use crate::extractor::Resolved;
 use crate::ffi::{self, OwnedPixelBuffer};
 use crate::recovery::{self, LayerGuard};
+use crate::ring::{self, Loaded, Span};
 use crate::start;
 use crate::sync;
 use crate::timing::{self, FrameClock};
@@ -62,6 +63,21 @@ struct Counters {
     sound: Mutex<Option<sync::Track>>, // what the audio sink plays, from its last segment (sync.rs)
     picture: Mutex<Option<sync::Track>>, // what the presenter gets, from its last segment
     follow: Mutex<Option<Follow>>, // a seek the picture has been sent and the sound has not yet
+    awaited: Mutex<Option<gst::Seqnum>>, // the picture's seek whose segment has not come yet: frames are old ones
+    jump: Mutex<(Option<Instant>, Option<LastSeek>)>, // the seek under way (since when), and how the last one went
+}
+
+/// How the last seek went, for status and the tests.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct LastSeek {
+    /// The place asked for.
+    pub to_s: f64,
+    /// Exactly there, or to the keyframe before.
+    pub exact: bool,
+    /// From asking until its first picture was handed to the layer, in milliseconds; None while it is under way.
+    pub picture_ms: Option<f64>,
+    /// Seeks of this session so far, this one included.
+    pub count: u64,
 }
 
 /// A keyframe-aligned seek with sound and picture from two addresses: the picture goes first, and the sound is sent to
@@ -128,6 +144,13 @@ pub struct Session {
     rate: f64,
     /// Sound and picture come from two addresses, so a seek has to be sent to each (`seek_at`).
     apart: bool,
+    /// What is loaded around the position (ring.rs).
+    loaded: Arc<Loaded>,
+    video_url: String,
+    /// The picture's height, when the extractor said it.
+    height: Option<u32>,
+    /// The video is a file on this computer.
+    local: bool,
     /// The bin around the audio sink (vfaudio), when the sink is the app's own, so it can move to another device.
     audio_bin: Option<gst::Bin>,
 }
@@ -152,6 +175,8 @@ pub struct Snapshot {
     pub audio: Audio,
     /// Where the sound is against the picture (sync.rs); None without both, and while not playing.
     pub sync: Option<sync::Reading>,
+    pub loaded: Option<Span>,
+    pub last_seek: Option<LastSeek>,
 }
 
 /// What the audio sink receives (audio.rs).
@@ -209,6 +234,9 @@ pub struct Options {
     pub hw_decode: bool,
     /// Playback rate; scaletempo keeps the pitch when it is not 1.
     pub speed: f64,
+    /// Seconds of a jump (options.rs), which say how much to keep loaded in a temporary file (ring.rs); None: no file,
+    /// only what `buffer` holds in memory.
+    pub jump_step: Option<u32>,
     /// A line is over the picture already ("trying again"): the first frame takes it away.
     pub line_shown: bool,
 }
@@ -304,9 +332,11 @@ impl Session {
             .enable_last_sample(false)
             .qos(false)
             .build();
-        pipeline.set_property("uri", &r.video_url);
+        let ring = ring_for(r, o.jump_step);
+        let scheme = if ring.is_some() { ring::SCHEME } else { "" };
+        pipeline.set_property("uri", format!("{scheme}{}", r.video_url));
         if let Some(a) = &r.audio_url {
-            pipeline.set_property("suburi", a);
+            pipeline.set_property("suburi", format!("{scheme}{a}"));
         }
         pipeline.set_property("video-sink", &sink);
         pipeline.set_property("volume", o.volume.clamp(0.0, 1.0));
@@ -345,13 +375,16 @@ impl Session {
         counters.last_enqueued_rt.store(-1, Relaxed);
         counters.buffering_pct.store(-1, Relaxed);
         counters.loading_shown.store(o.line_shown, Relaxed);
+        let loaded = Arc::new(Loaded::default());
         {
             let d = decoders.clone();
             let c = counters.clone();
+            let l = loaded.clone();
             pipeline
                 .downcast_ref::<gst::Bin>()
                 .unwrap()
                 .connect_deep_element_added(move |_, _, el| {
+                    l.added(el);
                     let Some(f) = el.factory() else { return };
                     if f.has_type(gst::ElementFactoryType::DECODER) && f.has_type(gst::ElementFactoryType::MEDIA_VIDEO) {
                         d.lock().unwrap().push(el.name().to_string());
@@ -390,6 +423,7 @@ impl Session {
                     && let Some(track) = e.segment().downcast_ref::<gst::ClockTime>().and_then(sync::Track::of)
                 {
                     *c.picture.lock().unwrap() = Some(track);
+                    c.awaited.lock().unwrap().take_if(|n| *n == e.seqnum());
                     if let Some(f) = c.follow.lock().unwrap().as_mut().filter(|f| f.seek == e.seqnum()) {
                         f.landed_s = Some(track.at_s);
                     }
@@ -400,8 +434,13 @@ impl Session {
 
         // Every HTTP source gets the route to its own address from net.rs, so no proxy variable and no other resolver
         // decides (net::init made GLib's default resolver the direct one). Called on a streaming thread.
-        pipeline.connect("source-setup", false, |vals| {
-            let src = vals.get(1)?.get::<gst::Element>().ok()?;
+        pipeline.connect("source-setup", false, move |vals| {
+            let mut src = vals.get(1)?.get::<gst::Element>().ok()?;
+            let kept = src.downcast_ref::<ring::Kept>().cloned();
+            if let Some(k) = &kept {
+                src = k.http()?;
+                src.set_property("blocksize", 65_536u32); // each block is a write to the file
+            }
             let is_text = |name: &str| src.find_property(name).is_some_and(|p| p.value_type() == String::static_type());
             if is_text("proxy") && is_text("location") {
                 let location = src
@@ -410,6 +449,11 @@ impl Session {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                if let (Some(k), Some(size)) = (&kept, &ring)
+                    && let Err(e) = k.keep(size(&location))
+                {
+                    log(&format!("the temporary file could not be made: {e}"));
+                }
                 if let Some(p) = crate::net::route(&location).proxy {
                     src.set_property("proxy", p);
                 }
@@ -758,6 +802,10 @@ impl Session {
             threads,
             rate,
             apart,
+            loaded,
+            video_url: r.video_url.clone(),
+            height: r.height,
+            local: !r.video_url.starts_with("http"),
             audio_bin,
         };
         // On failure the session is dropped here, which releases the presenter and the pipeline again.
@@ -833,24 +881,65 @@ impl Session {
         self.buffering.load(Relaxed)
     }
 
+    /// Seek to `pos_s`: exactly there, or for a large picture to the keyframe before, which is shown much sooner
+    /// (docs/jumps.md). What is loaded already (ring.rs) is used as it is.
     pub fn seek(&self, pos_s: f64) -> Result<f64, String> {
         let dur = self.duration();
         let mut target = pos_s.max(0.0);
         if let Some(d) = dur {
-            target = target.min((d - 0.5).max(0.0));
+            target = target.min((d - crate::jump::END_S).max(0.0));
+        }
+        // The sound's own stream can be sent there only once it has reached its sink (`seek_at`).
+        let t0 = Instant::now();
+        while self.apart && self.counters.audio_buffers.load(Relaxed) == 0 && t0.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut exact = crate::jump::exact(self.height, target - self.position().unwrap_or(0.0));
+        let to_s = target;
+        let keyframe = (!exact).then(|| self.loaded.keyframe(&self.video_url, target)).flatten();
+        let was_exact = exact;
+        if let Some(k) = keyframe {
+            (target, exact) = (k, true); // both streams to the keyframe's own place
         }
         self.flush.store(true, Relaxed);
         self.seeking.store(true, Relaxed);
-        let seek = seek_event(self.rate, target, gst::SeekFlags::KEY_UNIT);
-        *self.counters.follow.lock().unwrap() = self.apart.then(|| Follow {
+        {
+            let mut j = self.counters.jump.lock().unwrap();
+            let count = j.1.map_or(0, |l| l.count) + 1;
+            let now = LastSeek {
+                to_s,
+                exact: was_exact,
+                picture_ms: None,
+                count,
+            };
+            *j = (Some(Instant::now()), Some(now));
+        }
+        let how = if exact {
+            gst::SeekFlags::ACCURATE
+        } else {
+            gst::SeekFlags::KEY_UNIT
+        };
+        let seek = seek_event(self.rate, target, how);
+        *self.counters.awaited.lock().unwrap() = Some(seek.seqnum());
+        *self.counters.follow.lock().unwrap() = (self.apart && !exact).then(|| Follow {
             seek: seek.seqnum(),
             rate: self.rate,
             asked_s: target,
             since: Instant::now(),
             landed_s: None,
         });
-        if !self.pipeline.send_event(seek) {
+        let sent = self.pipeline.send_event(seek);
+        if sent
+            && exact
+            && let Some(sink) = self.counters.sink().filter(|_| self.apart)
+        {
+            seek_sound(&sink, self.rate, target);
+        }
+        if !sent {
+            *self.counters.awaited.lock().unwrap() = None;
             *self.counters.follow.lock().unwrap() = None;
+            self.seeking.store(false, Relaxed);
+            *self.counters.jump.lock().unwrap() = (None, None);
             return Err("seek failed".into());
         }
         let mut st = self.state.lock().unwrap();
@@ -858,6 +947,24 @@ impl Session {
             st.0 = State::Paused;
         }
         Ok(target)
+    }
+
+    /// A seek has not shown its first picture yet.
+    pub fn is_seeking(&self) -> bool {
+        // A picture that never comes (sound only, a stream that ends there) is not waited for.
+        let since = self.counters.jump.lock().unwrap().0;
+        self.seeking.load(Relaxed) && since.is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    }
+
+    /// The part of the video around the position that needs no request to jump to. A local file is all there.
+    pub fn loaded(&self) -> Option<Span> {
+        let (at, whole) = (self.position()?, self.duration()?);
+        let all = Span {
+            from_s: 0.0,
+            to_s: whole,
+            files_mb: 0.0,
+        };
+        self.loaded.span(at, whole).or(self.local.then_some(all))
     }
 
     pub fn position(&self) -> Option<f64> {
@@ -922,6 +1029,8 @@ impl Session {
             sync: (self.playing.load(Relaxed) && !self.seeking.load(Relaxed) && c.follow.lock().unwrap().is_none())
                 .then(|| sync_reading(&self.pipeline, &self.counters))
                 .flatten(),
+            loaded: self.loaded(),
+            last_seek: self.counters.jump.lock().unwrap().1,
         }
     }
 
@@ -1188,6 +1297,25 @@ impl Drop for Session {
     }
 }
 
+/// How much to keep of an address of this video (ring.rs); None without a ring: a file, an address that is not
+/// YouTube's (it may not take requests for a part), or no disk space.
+fn ring_for(r: &Resolved, step: Option<u32>) -> Option<impl Fn(&str) -> ring::Size + Send + Sync + use<>> {
+    let step = step.filter(|_| r.video_url.starts_with("http") && !r.formats.is_empty())?;
+    let picture = ring::size(step, r.kbps(&r.video_format));
+    let sound = r.audio_format.as_ref().map(|f| ring::size(step, r.kbps(f).or(Some(160.0))));
+    let sound = r.audio_url.clone().zip(sound);
+    let all = |s: ring::Size| s.ahead + s.behind;
+    if let Err(e) = ring::possible(all(picture) + sound.as_ref().map_or(0, |(_, s)| all(*s))) {
+        log(&format!("nothing is kept loaded beyond the usual 5 s: {e}"));
+        return None;
+    }
+    ring::register();
+    Some(move |url: &str| match &sound {
+        Some((u, s)) if u == url => *s,
+        _ => picture,
+    })
+}
+
 /// How long a start position or speed waits for the sound's own stream to reach its sink, before going on without it.
 const SOUND_WAIT: Duration = Duration::from_secs(5);
 
@@ -1203,7 +1331,8 @@ fn seek_event(rate: f64, pos_s: f64, how: gst::SeekFlags) -> gst::Event {
 }
 
 /// An accurate flushing seek to `pos_s` at `rate`: the start position, so a restart for a new option goes on where it was
-/// instead of at the keyframe before. (The keys and the CLI seek to a keyframe, which is much faster: Session::seek.)
+/// instead of at the keyframe before. (A longer jump in a 4K video goes to a keyframe, which is much faster:
+/// Session::seek.)
 ///
 /// `sound`: the audio sink, when the sound comes from an address of its own (as YouTube serves it). GStreamer's playsink
 /// sends a seek to the video sink only, and from there it reaches the picture's source alone: the sound went on where it
@@ -1455,6 +1584,8 @@ impl Pull {
 
     fn run(mut self, sink: gst_app::AppSink) {
         let mut first = true;
+        // The next frame goes straight to the screen when nothing plays: the first of all, and the first after a seek.
+        let mut show_one = true;
         let debug = std::env::var_os("PLAYER_DEBUG_FRAMES").is_some();
         let freeze = test_freeze();
         let mut wedge = TestWedge::from_env();
@@ -1471,6 +1602,7 @@ impl Pull {
             if flush.swap(false, Relaxed) {
                 ffi::presenter_flush();
                 self.clock.resync();
+                show_one = true;
                 (last_rt, pending, catch_up, guard) = (-1, None, None, LayerGuard::default());
             }
             let Some(p) = self.pl.upgrade() else { break };
@@ -1489,6 +1621,13 @@ impl Pull {
             let Some(seg) = seg.downcast_ref::<gst::ClockTime>() else {
                 continue;
             };
+            // A frame that was on its way when a seek began.
+            if counters.awaited.lock().unwrap().is_some() {
+                let since = counters.jump.lock().unwrap().0;
+                if since.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                    continue;
+                }
+            }
             let Some(rt) = buf.pts().and_then(|pts| seg.to_running_time(pts)) else {
                 continue;
             };
@@ -1504,13 +1643,18 @@ impl Pull {
             drop(sample);
 
             // Hold the frame until it is within the lookahead of the frame clock. While paused or buffering the clock
-            // stands still, so frames wait here instead of filling the layer's queue (the first frame goes straight to
-            // the screen so a new video shows a picture at once).
+            // stands still, so frames wait here instead of filling the layer's queue (one frame goes straight to the
+            // screen, so a new video, and a jump while paused, shows its picture at once).
             let mut late_by = None;
             counters.pull.store(PULL_CLOCK, Relaxed);
             while !stopping.load(Relaxed) && !flush.load(Relaxed) {
                 match self.sync_clock(&p) {
-                    None if first => break,
+                    None if show_one => {
+                        if !first {
+                            ffi::presenter_set_time(rt, 0.0); // the layer shows it although time stands still
+                        }
+                        break;
+                    }
                     None => tick(),
                     Some(now) => {
                         if late_by.is_none() {
@@ -1591,8 +1735,15 @@ impl Pull {
                 }
                 counters.enqueued.fetch_add(1, Relaxed);
                 counters.last_enqueued_rt.store(rt, Relaxed);
-                self.seeking.store(false, Relaxed); // the first frame after a seek is on the layer
+                if self.seeking.swap(false, Relaxed) {
+                    // The first frame after a seek is on the layer.
+                    let (since, last) = &mut *counters.jump.lock().unwrap();
+                    if let (Some(t), Some(l)) = (since.take(), last) {
+                        l.picture_ms = Some((t.elapsed().as_secs_f64() * 1e4).round() / 10.0);
+                    }
+                }
                 first = false;
+                show_one = false;
                 guard.took_frame();
                 counters.recover.store(false, Relaxed);
                 if let Some(pd) = pending.take() {
