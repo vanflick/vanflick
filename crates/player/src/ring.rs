@@ -3,8 +3,9 @@
 //! Without it GStreamer keeps 5 s ahead and nothing behind, and every seek asks the server again. `Kept` is a source for
 //! playbin3 (addresses that begin with `kept+`): GStreamer's HTTP source, and behind it `Ring`, which writes the bytes to
 //! a file as they come, in a ring of a fixed size, and hands the demuxer what it asks for. One request goes on loading
-//! until `ahead` is there, then at the pace of playback, as before. In memory the same would cost tens of MB
-//! (docs/jumps.md). The file has no name from the start, so nothing is left behind, whatever ends the player.
+//! until `ahead` is there, then at the pace of playback, as before. YouTube sends what is asked for in one piece at twice
+//! the pace of playback, and a part of up to 10 MB at the speed of the line, so there one request is for such a part and
+//! the next one follows by itself (`part`). In memory the same would cost tens of MB (docs/jumps.md). The file has no name from the start, so nothing is left behind, whatever ends the player.
 //!
 //! GStreamer's own `queue2` has such a ring, but it forgets to give up what it overwrites in the stretch it is writing
 //! (gstreamer issue 208): a jump back further than the ring is long then played garbage.
@@ -21,7 +22,7 @@ use std::fs::File;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MB: f64 = 1_048_576.0;
 /// Bytes a second when the extractor does not say: 1080p at 60 frames a second.
@@ -32,6 +33,12 @@ const SOON_S: f64 = 0.25;
 const NEXT: u64 = 24 << 20;
 /// The type finder gets what it reads of the front; further on it gets zeros.
 const FRONT: u64 = 1 << 20;
+/// How far ahead to load while the video is still to be sent to its start position: all of it is given up then.
+const BEFORE_START: u64 = 1 << 20;
+/// Bytes the source reads at a time: each block is a write to the file.
+pub const BLOCK: u32 = 65_536;
+/// The longest anybody waits for the first answer to say how long the stream is.
+const ANSWER: Duration = Duration::from_secs(20);
 /// Free disk space the files leave alone.
 const KEEP_FREE: u64 = 2 << 30;
 /// What an address begins with to be played through here.
@@ -42,6 +49,8 @@ pub const SCHEME: &str = "kept+";
 pub struct Size {
     pub ahead: u64,
     pub behind: u64,
+    /// The most one request asks for (0: everything there is).
+    pub part: u64,
 }
 
 /// Seconds to have loaded ahead and to keep behind, for a jump step of `step` seconds: a few presses' worth, at least a
@@ -58,6 +67,7 @@ pub fn size(step: u32, kbps: Option<f64>) -> Size {
     Size {
         ahead: (rate * ahead).clamp(2.0 * MB, 128.0 * MB) as u64,
         behind: (rate * behind).clamp(1.0 * MB, 48.0 * MB) as u64,
+        part: 0,
     }
 }
 
@@ -148,6 +158,19 @@ enum Read {
 struct State {
     store: Option<Store>,
     ahead: u64,
+    /// The video goes to its start position first (`BEFORE_START`).
+    start: bool,
+    /// The most one request asks for (0: everything), where the one under way began, and that the next one is due.
+    part: u64,
+    begun: u64,
+    more: bool,
+    /// The source is being sent to another part: what it still brings is given up.
+    turns: bool,
+    /// Times the next part was refused or broke off since bytes last came, and that it is being asked for again.
+    tries: u32,
+    again: bool,
+    /// The pipeline closes: nothing more is asked for.
+    closed: bool,
     /// The stream's length, once the server said it.
     size: Option<u64>,
     /// Where the demuxer reads, and the end of what it waits for.
@@ -201,6 +224,8 @@ pub struct RingImp {
     state: Mutex<State>,
     changed: Condvar,
     sink: std::sync::OnceLock<gst::Pad>,
+    /// Held while the server is asked: a jump and the next part come from two threads.
+    asking: Mutex<()>,
 }
 
 impl RingImp {
@@ -213,6 +238,11 @@ impl RingImp {
         self.changed.notify_all();
     }
 
+    /// GStreamer's HTTP source, which brings the bytes.
+    fn http(&self) -> Option<gst::Element> {
+        self.sink()?.peer()?.parent_element()
+    }
+
     fn sink(&self) -> Option<&gst::Pad> {
         self.sink.get()
     }
@@ -220,15 +250,22 @@ impl RingImp {
     /// From the HTTP source's thread: keep it, once there is room.
     fn chain(&self, b: gst::Buffer) -> Result<gst::FlowSuccess, gst::FlowError> {
         let map = b.map_readable().map_err(|_| gst::FlowError::Error)?;
+        // GStreamer's source doubles this whenever a read fills it, without an end: megabytes at a time on a fast line.
+        if map.len() > BLOCK as usize
+            && let Some(h) = self.http()
+        {
+            h.set_property("blocksize", BLOCK);
+        }
         let mut s = self.lock();
         loop {
-            if s.shut_sink {
+            if s.shut_sink || s.turns {
                 return Err(gst::FlowError::Flushing);
             }
             if s.asked.is_some() {
                 return Ok(gst::FlowSuccess::Ok); // of the request before
             }
-            let (read, want, ahead) = (s.read, s.want, s.ahead);
+            let ahead = if s.start { s.ahead.min(BEFORE_START) } else { s.ahead };
+            let (read, want) = (s.read, s.want);
             let st = s.store.as_mut().ok_or(gst::FlowError::Error)?;
             if st.to < read.saturating_add(ahead) || st.to < want {
                 if let Err(e) = st.put(&map) {
@@ -236,6 +273,7 @@ impl RingImp {
                     gst::element_imp_error!(self, gst::ResourceError::Write, ("the temporary file: {e}"));
                     return Err(gst::FlowError::Error);
                 }
+                s.tries = 0;
                 break;
             }
             s = self.changed.wait(s).unwrap();
@@ -263,15 +301,37 @@ impl RingImp {
                 let at = at.map_or(0, |b| *b);
                 self.change(|s| {
                     if s.asked.is_none_or(|a| a == at) {
-                        s.asked = None;
-                        s.last = None;
+                        if s.asked.take().is_some() {
+                            s.last = None;
+                        }
                         if let Some(st) = s.store.as_mut().filter(|st| st.to != at) {
                             st.restart(at);
                         }
                     }
                 });
             }
-            E::Eos(_) => self.change(|s| s.eos = true),
+            E::CustomDownstreamSticky(c) => {
+                if let Some(n) = c.structure().and_then(whole) {
+                    self.change(|s| s.size = Some(n));
+                }
+            }
+            E::Eos(_) => {
+                let mut s = self.lock();
+                if s.again {
+                    return true; // `refused` goes on
+                }
+                let to = s.store.as_ref().map_or(0, |st| st.to);
+                // The end of a part that brought something: the next one. From another thread, since this is the source's.
+                let left = s.size.is_some_and(|n| to < n);
+                s.more = s.part > 0 && s.asked.is_none() && to > s.begun && left;
+                s.eos = !s.more;
+                let more = s.more;
+                drop(s);
+                self.changed.notify_all();
+                if more {
+                    self.obj().call_async(|r| r.imp().go_on());
+                }
+            }
             _ => {} // the demuxer pulls: it makes its own
         }
         true
@@ -281,7 +341,7 @@ impl RingImp {
         use gst::EventView as E;
         match e.view() {
             E::FlushStart(_) => self.change(|s| s.shut_src = true),
-            E::FlushStop(_) => self.change(|s| (s.shut_src, s.jumped) = (false, true)),
+            E::FlushStop(_) => self.change(|s| (s.shut_src, s.jumped, s.start) = (false, true, false)),
             E::Seek(_) => return false, // a demuxer that pulls seeks by itself
             _ => return gst::Pad::event_default(pad, Some(&*self.obj()), e),
         }
@@ -292,9 +352,107 @@ impl RingImp {
         if let Some(n) = self.lock().size {
             return Some(n);
         }
+        if self.lock().part > 0 {
+            return None; // the source knows only the part; the answer's header says it (`whole`)
+        }
         let n = *self.sink()?.peer_query_duration::<gst::format::Bytes>()?;
         self.lock().size = Some(n);
         Some(n)
+    }
+
+    /// The stream's length, once the first answer has begun. None when it does not say or does not come.
+    fn size_soon(&self) -> Option<u64> {
+        let waits = |s: &mut State| s.size.is_none() && !s.closed && !s.shut_src && !s.eos && s.store.as_ref().is_some_and(|st| st.to == 0);
+        let s = self.changed.wait_timeout_while(self.lock(), ANSWER, waits).unwrap().0;
+        s.size
+    }
+
+    /// What to ask the server for, from `at`.
+    fn seek(at: u64, stop: Option<u64>) -> gst::Event {
+        gst::event::Seek::new(
+            1.0,
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            gst::format::Bytes::from_u64(at),
+            if stop.is_some() { gst::SeekType::Set } else { gst::SeekType::None },
+            stop.map(gst::format::Bytes::from_u64),
+        )
+    }
+
+    /// Ask the server for the stream from `at`. With `asking` held, and not the state.
+    fn ask(&self, at: u64) -> bool {
+        let Some(sink) = self.sink() else { return false };
+        let mut s = self.lock();
+        if s.closed {
+            return false;
+        }
+        if s.part == 0 {
+            drop(s);
+            return sink.push_event(Self::seek(at, None));
+        }
+        // GStreamer's source takes the part before for the whole stream, and would not go beyond it. So it starts anew for
+        // each part, as GStreamer's own players of streams in pieces do; it keeps the connection to the server.
+        let stop = (at + s.part).min(s.size.unwrap_or(u64::MAX));
+        (s.begun, s.more, s.again, s.turns) = (at, false, false, true);
+        drop(s);
+        self.changed.notify_all();
+        let sent = self.http().is_some_and(|h| {
+            let stopped = h.set_state(gst::State::Ready).is_ok();
+            self.change(|s| (s.turns, s.eos, s.more) = (false, false, false)); // the part before may just have ended
+            stopped && h.send_event(Self::seek(at, Some(stop))) && h.sync_state_with_parent().is_ok()
+        });
+        self.change(|s| s.turns = false);
+        sent
+    }
+
+    /// Ask for the next part, unless a jump has asked for another place meanwhile.
+    fn go_on(&self) {
+        let _one = self.asking.lock().unwrap();
+        let s = self.lock();
+        let Some(at) = s.store.as_ref().map(|st| st.to).filter(|_| s.more) else {
+            return;
+        };
+        drop(s);
+        if !self.ask(at) {
+            self.change(|s| s.eos = true);
+        }
+    }
+
+    /// The source failed: whether the part is asked for again, after a pause as at the start (start.rs), while what is
+    /// loaded plays. Not at the start and after a jump: nothing plays then, and player.rs looks for other addresses at
+    /// once; it does so after the last try here too.
+    fn refused(&self, why: &str) -> bool {
+        let mut s = self.lock();
+        if s.again || s.turns {
+            return true; // its second message about the same failure
+        }
+        let there = s.store.as_ref().is_some_and(|st| st.to > st.from);
+        let pause = crate::start::pause_before(s.tries).filter(|_| s.part > 0 && there && s.asked.is_none() && !s.closed);
+        let Some(pause) = pause else { return false };
+        s.tries += 1;
+        (s.more, s.again) = (true, true);
+        drop(s);
+        let line = format!("the next part of a stream did not come ({why}); asking again in {pause} s");
+        if !cfg!(test) {
+            crate::settings::log_line("player.log", "player", &line); // not in the log of whoever runs the tests
+        }
+        self.obj().call_async(move |r| {
+            let r = r.imp();
+            let waits = |s: &mut State| !s.closed && s.more;
+            drop(
+                r.changed
+                    .wait_timeout_while(r.lock(), Duration::from_secs_f64(pause), waits)
+                    .unwrap(),
+            );
+            r.go_on();
+        });
+        true
+    }
+
+    /// Nothing is asked for from here on (`true`), and nobody is at it any more; or it may be again.
+    fn close(&self, closed: bool) {
+        self.change(|s| s.closed = closed);
+        drop(self.asking.lock().unwrap());
     }
 
     /// From the demuxer's thread: `len` bytes at `at`.
@@ -340,18 +498,10 @@ impl RingImp {
                 }
                 Read::Ask if !s.demuxing => return Ok(vec![0; (end - at) as usize]),
                 Read::Ask => {
-                    (s.asked, s.read, s.want, s.eos) = (Some(at), at, end, false);
                     drop(s);
-                    self.changed.notify_all();
-                    let seek = gst::event::Seek::new(
-                        1.0,
-                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                        gst::SeekType::Set,
-                        gst::format::Bytes::from_u64(at),
-                        gst::SeekType::None,
-                        gst::format::Bytes::NONE,
-                    );
-                    if !self.sink().is_some_and(|p| p.push_event(seek)) {
+                    let _one = self.asking.lock().unwrap();
+                    self.change(|s| (s.asked, s.read, s.want, s.eos) = (Some(at), at, end, false));
+                    if !self.ask(at) {
                         self.change(|s| s.asked = None);
                         return Err(gst::FlowError::Error);
                     }
@@ -382,9 +532,24 @@ impl RingImp {
                 scheduling(q);
                 true
             }
+            // The type finder gives up without a length, and with parts the source knows only the part's.
+            gst::QueryViewMut::Duration(d) if d.format() == gst::Format::Bytes && self.lock().part > 0 => {
+                let n = self.size_soon();
+                if let Some(n) = n {
+                    d.set(gst::format::Bytes::from_u64(n));
+                }
+                n.is_some()
+            }
             _ => gst::Pad::query_default(pad, Some(&*self.obj()), q),
         }
     }
+}
+
+/// The length of the whole stream, from the header of an answer to a request for a part: "bytes 0-9/1234".
+fn whole(headers: &gst::StructureRef) -> Option<u64> {
+    let all = headers.get::<gst::Structure>("response-headers").ok()?;
+    let name = all.fields().find(|f| f.eq_ignore_ascii_case("content-range"))?;
+    all.get::<String>(name).ok()?.rsplit_once('/')?.1.trim().parse().ok()
 }
 
 /// Pulled from, and limited by the line: so urisourcebin buffers what comes out of the demuxer, as for any address.
@@ -516,8 +681,27 @@ impl ElementImpl for KeptImp {
             _ => self.parent_query(q),
         }
     }
+    fn change_state(&self, t: gst::StateChange) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
+        if let (Some(r), true) = (
+            self.ring.get(),
+            matches!(t, gst::StateChange::ReadyToPaused | gst::StateChange::PausedToReady),
+        ) {
+            r.imp().close(t == gst::StateChange::PausedToReady);
+        }
+        self.parent_change_state(t)
+    }
 }
-impl BinImpl for KeptImp {}
+impl BinImpl for KeptImp {
+    fn handle_message(&self, m: gst::Message) {
+        if let gst::MessageView::Error(e) = m.view()
+            && let Some(r) = self.ring.get().filter(|r| m.src() != Some(r.upcast_ref()))
+            && r.imp().refused(e.error().message())
+        {
+            return;
+        }
+        self.parent_handle_message(m);
+    }
+}
 impl URIHandlerImpl for KeptImp {
     const URI_TYPE: gst::URIType = gst::URIType::Src;
     fn protocols() -> &'static [&'static str] {
@@ -556,11 +740,12 @@ impl Kept {
     }
 
     /// Keep this much. Before the source starts.
-    pub fn keep(&self, size: Size) -> Result<(), String> {
+    /// `start`: the video goes to a start position first.
+    pub fn keep(&self, size: Size, start: bool) -> Result<(), String> {
         let (cap, file) = (size.ahead + size.behind, nameless()?);
         if let Some(r) = self.imp().ring.get() {
             let mut s = r.imp().lock();
-            s.ahead = size.ahead;
+            (s.ahead, s.part, s.start) = (size.ahead, size.part, start);
             s.store = Some(Store {
                 file,
                 cap,
@@ -568,6 +753,11 @@ impl Kept {
                 to: 0,
                 most: 0,
             });
+            drop(s);
+            // A source that has not started yet keeps this for its first request.
+            if let Some(h) = self.http().filter(|_| size.part > 0) {
+                h.send_event(RingImp::seek(0, Some(size.part)));
+            }
         }
         Ok(())
     }
@@ -647,6 +837,13 @@ impl Loaded {
             s.after = Some(el.downgrade());
         } else if let Some(r) = &s.ring {
             r.imp().lock().demuxing = true;
+        }
+    }
+
+    /// The video plays: it has been at its start position, or goes on without.
+    pub fn started(&self) {
+        for r in self.sources.lock().unwrap().iter().filter_map(|s| s.ring.as_ref()) {
+            r.imp().change(|s| s.start = false);
         }
     }
 
@@ -846,8 +1043,11 @@ mod tests {
         assert_eq!(s.decide(600, 700, false), Read::Wait);
     }
 
-    /// A server of one stream that counts the requests: each goes on from where it is asked.
-    fn serve(data: Vec<u8>) -> (String, Arc<Mutex<Vec<u64>>>) {
+    type Asked = Arc<Mutex<Vec<(u64, u64)>>>;
+
+    /// A server of one stream that writes down the requests, from where to where; an open one goes to the end.
+    /// Request number `no` (from 0) is refused.
+    fn serve(data: Vec<u8>, no: &'static [usize]) -> (String, Asked) {
         use std::io::{Read as _, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/v", l.local_addr().unwrap().port());
@@ -863,74 +1063,185 @@ mod tests {
                         head.push(b[0]);
                     }
                     let head = String::from_utf8_lossy(&head).to_lowercase();
-                    let from = head.split("range: bytes=").nth(1).and_then(|r| r.split('-').next());
-                    let from: usize = from.and_then(|n| n.parse().ok()).unwrap_or(0);
-                    list.lock().unwrap().push(from as u64);
+                    let range = head.split("range: bytes=").nth(1).and_then(|r| r.lines().next()?.split_once('-'));
+                    let number = |n: Option<&str>| n.and_then(|n| n.parse::<usize>().ok());
+                    let from = number(range.map(|r| r.0)).unwrap_or(0);
+                    let to = number(range.map(|r| r.1)).map_or(data.len(), |n| (n + 1).min(data.len()));
+                    let n = {
+                        let mut l = list.lock().unwrap();
+                        l.push((from as u64, to as u64));
+                        l.len() - 1
+                    };
+                    if no.contains(&n) {
+                        let _ = write!(c, "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                        return;
+                    }
                     let _ = write!(
                         c,
                         "HTTP/1.1 206 Partial Content\r\naccept-ranges: bytes\r\ncontent-length: {}\r\ncontent-range: bytes {from}-{}/{}\r\nconnection: close\r\n\r\n",
-                        data.len() - from,
-                        data.len() - 1,
+                        to - from,
+                        to - 1,
                         data.len()
                     );
-                    let _ = c.write_all(&data[from..]);
+                    let _ = c.write_all(&data[from..to]);
                 });
             }
         });
         (url, asked)
     }
 
-    /// The element alone, pulled from as a demuxer does: every byte is right, and only a place outside the ring asks.
+    /// The element alone, pulled from as a demuxer does.
+    struct Alone {
+        all: Vec<u8>,
+        asked: Asked,
+        k: Kept,
+        pad: gst::Pad,
+    }
+
+    impl Alone {
+        fn new(part: u64, no: &'static [usize]) -> Alone {
+            gst::init().unwrap();
+            register();
+            let all = bytes(0, 6_000_000);
+            let (url, asked) = serve(all.clone(), no);
+            let k = gst::Element::make_from_uri(gst::URIType::Src, &format!("{SCHEME}{url}"), None).unwrap();
+            let k = k.downcast::<Kept>().unwrap();
+            k.http().unwrap().set_property("proxy", "");
+            let size = Size {
+                ahead: 1_000_000,
+                behind: 1_500_000, // the source's blocks grow to 0.5 MB
+                part,
+            };
+            k.keep(size, false).unwrap();
+            let pad = k.static_pad("src").unwrap();
+            pad.activate_mode(gst::PadMode::Pull, true).unwrap();
+            k.set_state(gst::State::Playing).unwrap();
+            Alone { all, asked, k, pad }
+        }
+        fn ring(&self) -> &RingImp {
+            self.k.imp().ring.get().unwrap().imp()
+        }
+        fn get(&self, at: u64, n: u32) {
+            let b = self.pad.range(at, n).unwrap();
+            let m = b.map_readable().unwrap();
+            let end = (at as usize + n as usize).min(self.all.len());
+            assert!(m.as_slice() == &self.all[at as usize..end], "at {at}");
+        }
+        fn jump(&self, at: u64) {
+            self.ring().src_event(&self.pad, gst::event::FlushStart::new());
+            self.ring().src_event(&self.pad, gst::event::FlushStop::new(true));
+            self.get(at, 4096);
+        }
+        fn asked(&self) -> Vec<(u64, u64)> {
+            self.asked.lock().unwrap().clone()
+        }
+        /// As a demuxer reads on, from `at` to the end.
+        fn rest(&self, mut at: u64) {
+            while at < 6_000_000 {
+                self.get(at, 65_536);
+                at += 65_536;
+            }
+            assert!(self.pad.range(6_000_000, 10).is_err());
+        }
+    }
+
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            let _ = self.k.set_state(gst::State::Null);
+        }
+    }
+
+    /// Every byte is right, and only a place outside the ring asks.
     #[test]
     fn the_source_asks_only_for_what_it_does_not_hold() {
-        gst::init().unwrap();
-        register();
-        let all = bytes(0, 6_000_000);
-        let (url, asked) = serve(all.clone());
-        let k = gst::Element::make_from_uri(gst::URIType::Src, &format!("{SCHEME}{url}"), None).unwrap();
-        let k = k.downcast::<Kept>().unwrap();
-        k.keep(Size {
-            ahead: 1_000_000,
-            behind: 500_000,
-        })
-        .unwrap();
-        k.http().unwrap().set_property("proxy", "");
-        let pad = k.static_pad("src").unwrap();
-        pad.activate_mode(gst::PadMode::Pull, true).unwrap();
-        k.set_state(gst::State::Playing).unwrap();
-        let ring = k.imp().ring.get().unwrap().imp();
-        let get = |at: u64, n: u32| {
-            let b = pad.range(at, n).unwrap();
-            let m = b.map_readable().unwrap();
-            assert!(
-                m.as_slice() == &all[at as usize..(at as usize + n as usize).min(all.len())],
-                "at {at}"
-            );
-        };
-        let jump = |at: u64| {
-            ring.src_event(&pad, gst::event::FlushStart::new());
-            ring.src_event(&pad, gst::event::FlushStop::new(true));
-            get(at, 4096);
-        };
-        get(0, 100);
-        assert!(
-            pad.range(5_999_000, 1000).unwrap().map_readable().unwrap().iter().all(|b| *b == 0),
-            "the type finder"
-        );
-        ring.lock().demuxing = true;
+        let s = Alone::new(0, &[]);
+        s.get(0, 100);
+        let end = s.pad.range(5_999_000, 1000).unwrap();
+        assert!(end.map_readable().unwrap().iter().all(|b| *b == 0), "the type finder");
+        s.ring().lock().demuxing = true;
         for n in 0..20 {
-            get(n * 65_536, 65_536);
+            s.get(n * 65_536, 65_536);
         }
-        jump(900_000);
-        jump(1_300_000);
-        jump(860_000);
-        assert_eq!(asked.lock().unwrap().len(), 1, "one request so far");
-        jump(4_000_000);
-        get(4_004_096, 65_536);
-        jump(3_990_000);
-        get(5_990_000, 65_536); // to the end
-        assert_eq!(asked.lock().unwrap()[1..3], [4_000_000, 3_990_000]);
-        assert!(pad.range(6_000_000, 10).is_err());
-        k.set_state(gst::State::Null).unwrap();
+        s.jump(900_000);
+        s.jump(1_300_000);
+        s.jump(860_000);
+        assert_eq!(s.asked(), [(0, 6_000_000)], "one request so far");
+        s.jump(4_000_000);
+        s.get(4_004_096, 65_536);
+        s.jump(3_990_000);
+        s.rest(3_994_096);
+        assert_eq!(s.asked()[1..], [(4_000_000, 6_000_000), (3_990_000, 6_000_000)]);
+    }
+
+    /// The same in parts: one after the other, each once, and after a jump on from there.
+    #[test]
+    fn the_source_asks_for_one_part_after_the_other() {
+        const M: u64 = 1_000_000;
+        let s = Alone::new(M, &[]);
+        assert_eq!(
+            s.pad.query_duration::<gst::format::Bytes>().map(|n| *n),
+            Some(6 * M),
+            "the whole stream's, at once"
+        );
+        s.ring().lock().demuxing = true;
+        for n in 0..40 {
+            s.get(n * 65_536, 65_536);
+        }
+        s.jump(2_300_000);
+        let first = s.asked();
+        assert!((3..=4).contains(&first.len()), "{first:?}");
+        assert!(
+            first.iter().enumerate().all(|(n, r)| *r == (n as u64 * M, (n as u64 + 1) * M)),
+            "{first:?}"
+        );
+        s.jump(4_500_000);
+        s.rest(4_504_096);
+        assert_eq!(s.asked()[first.len()..], [(4_500_000, 5_500_000), (5_500_000, 6 * M)]);
+        // Jumps and parts at once: no byte is wrong and nothing waits for ever.
+        for n in 0..200u64 {
+            s.jump(n * 1_234_567 % 5_900_000);
+        }
+    }
+
+    /// One refusal of a later part is not noticed; a place jumped to that is refused is an error at once.
+    #[test]
+    fn a_refused_part_is_asked_for_again() {
+        const M: u64 = 1_000_000;
+        let s = Alone::new(M, &[2, 3, 4]);
+        s.ring().lock().demuxing = true;
+        for n in 0..50 {
+            s.get(n * 65_536, 65_536);
+        }
+        assert_eq!(
+            s.asked()[1..6],
+            [(M, 2 * M), (2 * M, 3 * M), (2 * M, 3 * M), (2 * M, 3 * M), (2 * M, 3 * M)]
+        );
+        let s = Alone::new(M, &[1]);
+        s.ring().lock().demuxing = true;
+        s.get(0, 100);
+        s.ring().src_event(&s.pad, gst::event::FlushStart::new());
+        s.ring().src_event(&s.pad, gst::event::FlushStop::new(true));
+        // Another thread asks: the error closes the pipeline in the player, which ends the wait.
+        std::thread::scope(|t| {
+            let read = t.spawn(|| s.pad.range(4 * M, 100).is_err());
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = s.k.set_state(gst::State::Null);
+            assert!(read.join().unwrap());
+        });
+        let places: Vec<u64> = s.asked().iter().map(|r| r.0).filter(|a| *a == 4 * M).collect();
+        assert!(places.len() <= 1, "{places:?}");
+    }
+
+    #[test]
+    fn the_length_is_read_from_the_answers_header() {
+        gst::init().unwrap();
+        let h = |k: &str, v: &str| {
+            let all = gst::Structure::builder("response-headers").field(k, v).build();
+            whole(&gst::Structure::builder("http-headers").field("response-headers", all).build())
+        };
+        assert_eq!(h("Content-Range", "bytes 0-9/1234"), Some(1234));
+        assert_eq!(h("content-range", "bytes 0-9/1234"), Some(1234));
+        assert_eq!(h("Content-Range", "bytes 0-9/*"), None);
+        assert_eq!(h("Content-Length", "10"), None);
     }
 }
