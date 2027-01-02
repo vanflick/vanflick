@@ -2,45 +2,131 @@
 //! `play` is given into a YouTube link or direct media (a local file or a plain media address). Only that rebuilt
 //! URL ever leaves the app (to the extractor); the rest of the clipboard is never kept, logged or sent anywhere.
 
+/// An address taken apart: host (lower case, no port), path, query and fragment.
+struct Address<'a> {
+    host: String,
+    path: &'a str,
+    query: &'a str,
+    fragment: &'a str,
+}
+
+impl<'a> Address<'a> {
+    /// None for anything but one word of a sensible length.
+    fn of(text: &'a str) -> Option<Address<'a>> {
+        let t = text.trim();
+        if t.is_empty() || t.len() > 2048 || t.contains(char::is_whitespace) {
+            return None;
+        }
+        let rest = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(t);
+        let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+        let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+        Some(Address {
+            host,
+            path,
+            query,
+            fragment,
+        })
+    }
+    fn param(&self, name: &str) -> Option<&'a str> {
+        param(self.query, name)
+    }
+    /// The full site's hosts (youtu.be has only videos).
+    fn is_site(&self) -> bool {
+        matches!(
+            &*self.host,
+            "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com"
+        )
+    }
+}
+
+fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == name).then_some(v)
+    })
+}
+
 /// `https://www.youtube.com/watch?v=<id>` (plus `&t=<seconds>` when the link starts part-way), or None.
 pub fn canonical(text: &str) -> Option<String> {
-    let t = text.trim();
-    if t.is_empty() || t.len() > 2048 || t.contains(char::is_whitespace) {
-        return None;
-    }
-    let rest = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(t);
-    let (host, path_query) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
-    let host = host.split(':').next().unwrap_or("");
-    let (path, query) = path_query.split_once('?').unwrap_or((path_query, ""));
-    let path = path.split('#').next().unwrap_or("");
-    let query = query.split('#').next().unwrap_or("");
-    let param = |name: &str| {
-        query.split('&').find_map(|kv| {
-            let (k, v) = kv.split_once('=')?;
-            (k == name).then_some(v)
-        })
-    };
-    let id = match host {
-        "youtu.be" => path.split('/').next(),
-        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => {
-            let mut parts = path.split('/');
-            match parts.next() {
-                Some("watch") => param("v"),
-                Some("shorts") | Some("live") | Some("embed") => parts.next(),
-                _ => None,
-            }
+    let a = Address::of(text)?;
+    let id = if a.host == "youtu.be" {
+        a.path.split('/').next()
+    } else if a.is_site() {
+        let mut parts = a.path.split('/');
+        match parts.next() {
+            Some("watch") => a.param("v"),
+            Some("shorts" | "live" | "embed") => parts.next(),
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
     }?;
     if !is_video_id(id) {
         return None;
     }
-    let start = param("t").and_then(seconds).filter(|s| *s > 0);
+    let start = a
+        .param("t")
+        .or_else(|| a.param("start"))
+        .or_else(|| param(a.fragment, "t"))
+        .and_then(seconds)
+        .filter(|s| *s > 0);
     Some(match start {
-        Some(s) => format!("https://www.youtube.com/watch?v={id}&t={s}"),
-        None => format!("https://www.youtube.com/watch?v={id}"),
+        Some(s) => format!("{}&t={s}", watch(id)),
+        None => watch(id),
     })
+}
+
+/// The canonical URL of a video id.
+fn watch(id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
+/// What was put into the search box (or given to `search`).
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    /// A video's link, as `canonical` writes it.
+    Link(String),
+    /// A word shaped like a video id, which may be one: the canonical URL it would have.
+    MaybeId(String),
+    /// A YouTube link that names no video, and what to say about it.
+    NoVideo(&'static str),
+    Words,
+}
+
+pub fn typed(text: &str) -> Typed {
+    if let Some(url) = canonical(text) {
+        return Typed::Link(url);
+    }
+    let t = text.trim();
+    if is_video_id(t) && !is_plain_word(t) {
+        return Typed::MaybeId(watch(t));
+    }
+    let Some(a) = Address::of(t) else { return Typed::Words };
+    // "youtube.com" alone may be meant as words.
+    let bare = a.path.is_empty() && a.query.is_empty();
+    if bare || !(a.is_site() || a.host == "youtu.be") {
+        return Typed::Words;
+    }
+    let first = a.path.split('/').next().unwrap_or("");
+    Typed::NoVideo(match first {
+        "playlist" => "Playlist links are not supported: paste the link of one video",
+        "watch" if a.param("v").is_none() && a.param("list").is_some() => "Playlist links are not supported: paste the link of one video",
+        "channel" | "c" | "user" => "Channel links are not supported here: paste the link of one video",
+        _ if first.starts_with('@') => "Channel links are not supported here: paste the link of one video",
+        "watch" | "shorts" | "live" | "embed" => "This YouTube link has no valid video ID: it may be cut off",
+        _ if a.host == "youtu.be" => "This YouTube link has no valid video ID: it may be cut off",
+        _ => "This YouTube link names no video: paste the link of one video",
+    })
+}
+
+/// A word as people write them: letters in one case (or with a capital first) and hyphens. About one video id in
+/// 4,600 looks like this, so such a word is searched for without asking first whether it is a video.
+fn is_plain_word(t: &str) -> bool {
+    let all = |f: fn(&u8) -> bool, s: &str| s.bytes().all(|b| b == b'-' || f(&b));
+    let first_is_letter = t.as_bytes()[0].is_ascii_alphabetic();
+    first_is_letter && (all(u8::is_ascii_lowercase, &t[1..]) || all(u8::is_ascii_uppercase, t))
 }
 
 /// The video's id in a canonical URL made by `canonical`.
@@ -48,7 +134,6 @@ pub fn video_id(url: &str) -> Option<&str> {
     url.strip_prefix("https://www.youtube.com/watch?v=")?.get(..11)
 }
 
-/// The start offset from a canonical URL made by `canonical`, in seconds.
 /// What `play` was given.
 #[derive(Debug, PartialEq)]
 pub enum Source {
@@ -122,6 +207,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The start offset from a canonical URL made by `canonical`, in seconds.
 pub fn start_seconds(url: &str) -> Option<u64> {
     url.split_once("&t=").and_then(|(_, s)| s.parse().ok())
 }
@@ -142,12 +228,13 @@ fn seconds(t: &str) -> Option<u64> {
         } else {
             let n: u64 = num.parse().ok()?;
             num.clear();
-            total += n * match c {
+            let unit = match c {
                 'h' => 3600,
                 'm' => 60,
                 's' => 1,
                 _ => return None,
             };
+            total = total.checked_add(n.checked_mul(unit)?)?;
         }
     }
     num.is_empty().then_some(total)
@@ -188,6 +275,9 @@ mod tests {
             "youtu.be/aqz-KE-bpKQ",
             "https://www.youtube.com/shorts/aqz-KE-bpKQ",
             "https://www.youtube.com/live/aqz-KE-bpKQ?feature=share",
+            "https://www.youtube.com/embed/aqz-KE-bpKQ",
+            "www.youtube.com/watch?app=desktop&v=aqz-KE-bpKQ",
+            "http://youtube.com/watch/?v=aqz-KE-bpKQ#comments",
             "https://www.youtube.com/watch?v=aqz-KE-bpKQ&list=PL0123456789&index=3",
         ] {
             assert_eq!(canonical(l).as_deref(), Some(W), "{l}");
@@ -201,7 +291,59 @@ mod tests {
             canonical("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=1m30s").unwrap(),
             format!("{W}&t=90")
         );
+        for (t, s) in [
+            ("watch?v=aqz-KE-bpKQ&t=1500s", 1500),
+            ("watch?t=1500&v=aqz-KE-bpKQ", 1500),
+            ("watch?v=aqz-KE-bpKQ&t=25m", 1500),
+            ("watch?v=aqz-KE-bpKQ&t=1h2m3s", 3723),
+            ("embed/aqz-KE-bpKQ?start=42", 42),
+            ("watch?v=aqz-KE-bpKQ#t=1m30s", 90),
+        ] {
+            assert_eq!(canonical(&format!("youtube.com/{t}")).unwrap(), format!("{W}&t={s}"), "{t}");
+        }
+        // A time that makes no sense is no time, and the video is still found.
+        for t in ["0", "abc", "9999999999999999999h", "99999999999999999h", "1x", ""] {
+            assert_eq!(canonical(&format!("youtu.be/aqz-KE-bpKQ?t={t}")).as_deref(), Some(W), "{t}");
+        }
         assert_eq!(super::start_seconds(&format!("{W}&t=90")), Some(90));
+    }
+
+    #[test]
+    fn what_was_typed() {
+        assert_eq!(typed(" youtu.be/aqz-KE-bpKQ?t=90 "), Typed::Link(format!("{W}&t=90")));
+        assert_eq!(typed(" aqz-KE-bpKQ "), Typed::MaybeId(W.into()));
+        for t in ["windows2000", "GoodMorning", "12345678901", "-abcdefghij", "_abcdefghij"] {
+            assert!(matches!(typed(t), Typed::MaybeId(_)), "{t}");
+        }
+        for t in [
+            "",
+            "programming",
+            "Programming",
+            "PROGRAMMING",
+            "hello-world",
+            "night walks",
+            "aqz-KE-bpK",
+            "aqz-KE-bpKQ tokyo",
+            "how to youtu.be/aqz-KE-bpKQ",
+            "youtube.com",
+            "youtube",
+            "example.com/@name",
+            "散歩散歩散歩散歩散歩散",
+        ] {
+            assert_eq!(typed(t), Typed::Words, "{t}");
+        }
+        let says = |t: &str, word: &str| {
+            let Typed::NoVideo(m) = typed(t) else { panic!("{t}") };
+            assert!(m.contains(word), "{t}: {m}");
+        };
+        says("https://www.youtube.com/playlist?list=PL0123456789", "Playlist");
+        says("youtube.com/watch?list=PL0123456789", "Playlist");
+        says("https://www.youtube.com/@channel/videos", "Channel");
+        says("m.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa", "Channel");
+        says("https://www.youtube.com/c/name", "Channel");
+        says("https://www.youtube.com/watch?v=short", "no valid video ID");
+        says("https://youtu.be/short", "no valid video ID");
+        says("https://www.youtube.com/feed/trending", "names no video");
     }
 
     #[test]

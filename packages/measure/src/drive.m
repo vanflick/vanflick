@@ -9,6 +9,7 @@
 //   click X Y [flags] [n]     flags: shift, cmd or - ; n: click count
 //   drag X1 Y1 X2 Y2          down, twelve moves, up
 //   text WORDS                types them into the focused field
+//   enter WORDS               puts them into the search field and sends its action, as Return does; needs no keyboard focus
 //   key CODE [flags]          one key (36 Return, 53 Escape, 125 down, ...)
 //   menu X Y                  the items of the menu a right-click there opens (the menu is not shown)
 //   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
@@ -30,7 +31,6 @@
 //   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
 //   picture                   the size of the window's content, without the title bar and what is under it
 //   strip [BUTTON]            the text of the line under the title (null: none), or presses a button in it
-// # PROCESS-STORM-OK: one thread waits for one client at a time; nothing here starts a process.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
@@ -259,6 +259,20 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     [rest enumerateSubstringsInRange:NSMakeRange(0, rest.length)
                              options:NSStringEnumerationByComposedCharacterSequences
                           usingBlock:^(NSString *c, NSRange r, NSRange e, BOOL *stop) { post_key(w.attachedSheet ?: w, c, 0, 0); }];
+    after();
+  } else if ([cmd isEqualToString:@"enter"]) {
+    NSSearchField *top = nil;
+    NSMutableArray<NSView *> *all = [NSMutableArray arrayWithObject:w.contentView];
+    for (NSUInteger n = 0; n < all.count; n++) {
+      NSView *v = all[n];
+      [all addObjectsFromArray:v.subviews];
+      if (![v isKindOfClass:NSSearchField.class] || v.hiddenOrHasHiddenAncestor) continue;
+      // The search field is the one above the filter.
+      if (!top || NSMaxY([v convertRect:v.bounds toView:nil]) > NSMaxY([top convertRect:top.bounds toView:nil])) top = (NSSearchField *)v;
+    }
+    [w makeFirstResponder:top];
+    top.stringValue = rest;
+    [top sendAction:top.action to:top.target];
     after();
   } else if ([cmd isEqualToString:@"key"]) {
     int k = (int)num(1);
