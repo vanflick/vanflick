@@ -1,23 +1,43 @@
-//! Starting a stream the server refuses at first.
+//! Starting a stream the server refuses.
 //!
-//! Measured on 2026-12-08 with yt-dlp 2026.12.06 (YouTube's TV client, `c=TVHTML5`): the first request for a stream
-//! address the extractor had just resolved was answered `403 Forbidden`, and the same address answered `200` when it
-//! was asked again later (35 s later in one case, a few minutes in another), with no header or address changed. yt-dlp
-//! issue 12794 reports the same: a 403 for a few seconds, then the link downloads normally. Without a retry the
-//! pipeline stopped at once and the window stayed black. So a refusal before the first frame is retried with the same
-//! addresses after a growing pause, for a limited time; after the first frame a refusal is an error as before. Pure
-//! logic with no clock of its own, so it is tested directly.
+//! Three refusals (`403 Forbidden`) were measured (docs/watchdog.md): an address not served yet, because YouTube holds it
+//! back for the length of the advertisement before the video (the extractor says until when, and the player waits for
+//! it); an address refused for a few seconds and then served (yt-dlp issue 12794); and one that stays refused, for the
+//! streams of one of yt-dlp's clients (yt-dlp issue 18323). So the same address is asked again for a few seconds only;
+//! then the player goes on with the same stream from another client in the same answer, and then with a new answer
+//! (player.rs, `take_over`), a limited number of times. Pure logic with no clock of its own, so it is tested directly.
 
-/// Pauses before each retry, in seconds; the last one repeats until `GIVE_UP_S`.
-const PAUSES_S: [f64; 5] = [0.5, 1.0, 2.0, 3.0, 5.0];
-/// No retry starts later than this many seconds after the first refusal.
-pub const GIVE_UP_S: f64 = 30.0;
+use crate::extractor::Part;
 
-/// The pause before retry number `attempt` (0 for the first), or None when the time is up. `since_first_s`: seconds
-/// since the first refusal.
-pub fn pause_before(attempt: u32, since_first_s: f64) -> Option<f64> {
-    let pause = PAUSES_S[(attempt as usize).min(PAUSES_S.len() - 1)];
-    (since_first_s + pause <= GIVE_UP_S).then_some(pause)
+/// Pauses before each retry of the same address, in seconds.
+const PAUSES_S: [f64; 3] = [0.5, 1.0, 2.0];
+/// Pauses before each new answer asked of YouTube for one play; no more than these are asked for.
+const ANSWER_PAUSES_S: [f64; 2] = [0.0, 10.0];
+/// The longest the player waits for a stream to be served, should the extractor's time be far off.
+pub const LONGEST_WAIT_S: u64 = 60;
+
+/// The pause before retry number `attempt` (0 for the first) of the same address, or None when it is given up.
+pub fn pause_before(attempt: u32) -> Option<f64> {
+    PAUSES_S.get(attempt as usize).copied()
+}
+
+/// The pause before new answer number `n` (0 for the first) for one play, or None when no more are asked for.
+pub fn pause_before_answer(n: u32) -> Option<f64> {
+    ANSWER_PAUSES_S.get(n as usize).copied()
+}
+
+/// Seconds to wait until a stream is served.
+pub fn wait_s(available_at: Option<u64>, now: u64) -> u64 {
+    available_at.map_or(0, |t| t.saturating_sub(now)).min(LONGEST_WAIT_S)
+}
+
+/// Which address was refused, from the one the source element asked for; after a redirect only its `itag` is the same.
+pub fn refused_part(asked: &str, audio: Option<&str>) -> Part {
+    let itag = |u: &str| u.split(['?', '&']).find(|kv| kv.starts_with("itag=")).map(str::to_string);
+    match audio {
+        Some(a) if a == asked || (itag(a).is_some() && itag(a) == itag(asked)) => Part::Sound,
+        _ => Part::Picture,
+    }
 }
 
 /// Whether an error is the server refusing the request (HTTP 401 or 403), from its domain and code or its text.
@@ -33,20 +53,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pauses_grow_then_repeat_until_the_time_is_up() {
-        let mut since = 0.0;
-        let mut pauses = vec![];
-        let mut attempt = 0;
-        while let Some(p) = pause_before(attempt, since) {
-            pauses.push(p);
-            since += p + 0.2; // each attempt also takes a moment to fail
-            attempt += 1;
-        }
-        assert_eq!(&pauses[..5], &[0.5, 1.0, 2.0, 3.0, 5.0]);
-        assert!(pauses[5..].iter().all(|&p| p == 5.0));
-        assert!(since <= GIVE_UP_S + 0.2 * pauses.len() as f64);
-        assert!(pauses.len() >= 8, "about half a minute of retries: {pauses:?}");
-        assert_eq!(pause_before(0, GIVE_UP_S), None);
+    fn the_same_address_is_given_up_soon_and_new_answers_are_few() {
+        let same: Vec<f64> = (0..).map_while(pause_before).collect();
+        assert_eq!(same, [0.5, 1.0, 2.0]);
+        let answers: Vec<f64> = (0..).map_while(pause_before_answer).collect();
+        assert_eq!(answers, [0.0, 10.0]);
+    }
+
+    #[test]
+    fn waits_until_the_stream_is_served_but_not_for_long() {
+        assert_eq!(wait_s(Some(105), 100), 5);
+        assert_eq!(wait_s(Some(100), 105), 0);
+        assert_eq!(wait_s(None, 100), 0);
+        assert_eq!(wait_s(Some(9_000), 100), LONGEST_WAIT_S);
+    }
+
+    #[test]
+    fn tells_the_sounds_address_from_the_pictures() {
+        let (v, a) = ("https://v.example.com/p?itag=248&x=1", "https://v.example.com/p?itag=251&x=1");
+        assert_eq!(refused_part(a, Some(a)), Part::Sound);
+        assert_eq!(refused_part("https://w.example.com/p?x=2&itag=251", Some(a)), Part::Sound);
+        assert_eq!(refused_part(v, Some(a)), Part::Picture);
+        assert_eq!(refused_part(v, None), Part::Picture);
+        assert_eq!(refused_part("http://x/v", Some("http://x/a")), Part::Picture);
     }
 
     #[test]

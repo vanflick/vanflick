@@ -165,6 +165,10 @@ fn remember_locked(c: &mut Ctl) {
         return;
     };
     let Ok(v) = player_call(p, "resolved", json!({})) else { return };
+    if v["refused"] == true {
+        c.resolved_cache.retain(|(k, _, _)| *k != key); // the next play asks for new addresses
+        return;
+    }
     let Ok(r) = serde_json::from_value::<crate::extractor::Resolved>(v["resolved"].clone()) else {
         return;
     };

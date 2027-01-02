@@ -16,7 +16,7 @@ use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -108,6 +108,10 @@ struct Watch {
 }
 
 pub struct Session {
+    /// Tells this session from the ones before and after it (a refusal reported late, `player::refused`).
+    id: u64,
+    /// The server refused its address for good: the pipeline is closed and stays so.
+    gone: Arc<AtomicBool>,
     pipeline: gst::Element,
     state: Arc<Mutex<(State, Option<String>)>>,
     playing: Arc<AtomicBool>,
@@ -205,6 +209,8 @@ pub struct Options {
     pub hw_decode: bool,
     /// Playback rate; scaletempo keeps the pitch when it is not 1.
     pub speed: f64,
+    /// A line is over the picture already ("trying again"): the first frame takes it away.
+    pub line_shown: bool,
 }
 
 /// Allow or bar VideoToolbox's decoders (vtdec_hw, vtdec) for the sessions started from now on, by their rank: a decoder
@@ -327,12 +333,18 @@ impl Session {
             }
         }
         let apart = r.audio_url.is_some() && !o.audio_only;
+        // The streams hold sound, whether or not the server hands it out: "No sound track" would be wrong.
+        let has_sound = r.has_sound().unwrap_or(false) || r.audio_url.is_some();
+        static SESSIONS: AtomicU64 = AtomicU64::new(1);
+        let id = SESSIONS.fetch_add(1, Relaxed);
+        let gone = Arc::new(AtomicBool::new(false));
 
         let decoders = Arc::new(Mutex::new(Vec::new()));
         let counters = Arc::new(Counters::default());
         counters.last_pulled_rt.store(-1, Relaxed);
         counters.last_enqueued_rt.store(-1, Relaxed);
         counters.buffering_pct.store(-1, Relaxed);
+        counters.loading_shown.store(o.line_shown, Relaxed);
         {
             let d = decoders.clone();
             let c = counters.clone();
@@ -435,7 +447,10 @@ impl Session {
                 sync: sync::Reporter::default(),
                 audio_only: o.audio_only,
                 told_s: None,
+                has_sound,
             };
+            let sound_url = r.audio_url.clone();
+            let gone = gone.clone();
             let start_s = o.start_s;
             let audio_only = o.audio_only;
             let mut dog = Watchdog::new(o.stall_after_s);
@@ -515,7 +530,7 @@ impl Session {
                             if now == gst::State::Playing && !started {
                                 started = true;
                                 // Playing: every stream there is has reached its sink.
-                                crate::player::sound_track(w.counters.audio_sink.lock().unwrap().is_some());
+                                crate::player::sound_track(has_sound || w.counters.audio_sink.lock().unwrap().is_some());
                             }
                             let mut st = state.lock().unwrap();
                             if st.0 != State::Error && st.0 != State::Ended {
@@ -586,12 +601,11 @@ impl Session {
                             let debug = debug.split(", URL:").next().unwrap_or_default().replace('\n', " ");
                             let src = msg.src().map(|s| s.name().to_string()).unwrap_or_default();
                             // Refused before the first frame: the same addresses again after a pause (start.rs).
-                            if w.counters.enqueued.load(Relaxed) == 0
-                                && start::is_refusal(err.matches(gst::ResourceError::NotAuthorized), err.message(), &debug)
-                            {
+                            let refusal = start::is_refusal(err.matches(gst::ResourceError::NotAuthorized), err.message(), &debug);
+                            if refusal && w.counters.enqueued.load(Relaxed) == 0 {
                                 let (first, attempt) = refused.unwrap_or((Instant::now(), 0));
                                 let since = first.elapsed().as_secs_f64();
-                                if let Some(pause) = start::pause_before(attempt, since) {
+                                if let Some(pause) = start::pause_before(attempt) {
                                     refused = Some((first, attempt + 1));
                                     if attempt == 0 {
                                         // Often a change on YouTube's side that a newer yt-dlp handles (ytdlp.rs).
@@ -635,6 +649,38 @@ impl Session {
                                     }
                                     continue;
                                 }
+                            }
+                            // Refused for longer, or while playing: the player goes on with another address, or says what
+                            // was refused. Nothing runs on meanwhile (the picture without its sound, for one).
+                            if refusal && state.lock().unwrap().0 != State::Error {
+                                let asked = msg
+                                    .src()
+                                    .filter(|s| s.find_property("location").is_some_and(|p| p.value_type() == String::static_type()))
+                                    .and_then(|s| s.property::<Option<String>>("location"))
+                                    .unwrap_or_default();
+                                let part = start::refused_part(&asked, sound_url.as_deref());
+                                // Until the start position is reached, the position says less than it.
+                                let there = prep == 0 && !w.seeking.load(Relaxed) && w.counters.enqueued.load(Relaxed) > 0;
+                                let at = there.then(|| position_of(&p)).flatten().map(|t| t.nseconds() as f64 / 1e9);
+                                let text = format!("{err}; {debug}");
+                                let why = crate::net::explain(&stream_route, &text).unwrap_or_else(|| err.to_string());
+                                log(&format!(
+                                    "the server refused the {} ({why}) after {} retries of its address",
+                                    if part == crate::extractor::Part::Sound { "sound" } else { "stream" },
+                                    refused.map_or(0, |(_, n)| n)
+                                ));
+                                gone.store(true, Relaxed);
+                                close(&p);
+                                playing.store(false, Relaxed);
+                                ffi::presenter_set_rate(0.0);
+                                {
+                                    let mut st = state.lock().unwrap();
+                                    if st.0 != State::Paused {
+                                        st.0 = State::Loading;
+                                    }
+                                }
+                                crate::player::refused(id, part, at, why);
+                                break;
                             }
                             // Keep the first error: once one element fails, the next ones fail because of it (a refused
                             // request is followed by "Stream doesn't contain enough data" from the type finder).
@@ -696,6 +742,8 @@ impl Session {
 
         ffi::presenter_prepare();
         let session = Session {
+            id,
+            gone,
             pipeline,
             state,
             playing,
@@ -722,6 +770,9 @@ impl Session {
 
     pub fn pause(&self) -> Result<(), String> {
         self.user_paused.store(true, Relaxed);
+        if self.gone.load(Relaxed) {
+            return Ok(()); // the session that goes on starts paused (player::refused)
+        }
         self.pipeline.set_state(gst::State::Paused).map(|_| ()).map_err(|e| e.to_string())?;
         self.playing.store(false, Relaxed);
         self.state.lock().unwrap().0 = State::Paused;
@@ -733,10 +784,41 @@ impl Session {
     /// pipeline that reached the end of its streams left the position stuck at the end in the one-hour test.
     pub fn resume(&self) -> Result<(), String> {
         self.user_paused.store(false, Relaxed);
+        if self.gone.load(Relaxed) {
+            return match self.state() {
+                State::Error => Err("YouTube refused this video; play it again".into()),
+                _ => Ok(()),
+            };
+        }
         if self.buffering.load(Relaxed) {
             return Ok(()); // resumes by itself when the queue is full again
         }
         self.pipeline.set_state(gst::State::Playing).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn is_user_paused(&self) -> bool {
+        self.user_paused.load(Relaxed)
+    }
+
+    /// The video cannot go on: what `status` says from now on.
+    pub fn fail(&self, why: String) {
+        *self.state.lock().unwrap() = (State::Error, Some(why));
+    }
+
+    /// The recoveries of this video so far, for the session that goes on with it.
+    pub fn recoveries(&self) -> u64 {
+        self.watch.lock().unwrap().recoveries
+    }
+
+    /// Go on counting from `before`, with one more: another address after a refusal.
+    pub fn note_recovery(&self, before: u64, v: Value) {
+        let mut w = self.watch.lock().unwrap();
+        w.recoveries += before + 1;
+        w.last_recovery = Some(v);
     }
 
     pub fn state(&self) -> State {
@@ -1612,6 +1694,8 @@ struct WatchCtx {
     audio_only: bool,
     /// The position the app was last told (player.rs `at`).
     told_s: Option<f64>,
+    /// The video has sound, as far as its streams say.
+    has_sound: bool,
 }
 
 impl WatchCtx {
@@ -1683,7 +1767,7 @@ impl WatchCtx {
         }
         if c.played_ms.load(Relaxed) as f64 >= audio::JUDGE_AFTER_S * 1000.0 && !c.audio_judged.swap(true, Relaxed) {
             self.judge_audio(p);
-            crate::player::sound_track(c.audio_sink.lock().unwrap().is_some());
+            crate::player::sound_track(self.has_sound || c.audio_sink.lock().unwrap().is_some());
         }
         if expected
             && c.follow.lock().unwrap().is_none()

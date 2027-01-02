@@ -613,6 +613,7 @@ fn main() -> ExitCode {
                 max_height: l.settings.player.max_height,
                 max_fps: None,
                 cookies: cookie.as_ref().map(|c| c.as_str()),
+                mark_watched: true,
             }) {
                 Ok(r) => {
                     out(&serde_json::to_value(&r).unwrap_or_default());

@@ -6,7 +6,7 @@ VanFlick keeps its own copy of yt-dlp, the official standalone macOS build from 
 
 ## Why
 
-A clicked search result sometimes stayed black: YouTube's servers refused (HTTP 403) a freshly resolved stream address for a while before the first frame. The player now retries and says "Loading…" (start.rs), but the cause is on yt-dlp's side of a moving target, and yt-dlp's fixes reach its nightly channel days or weeks before a stable release and package managers. In one sample on 2026-12-08, nightly 2026.12.07 played a freshly looked-up video at once where the stable 2026.12.06 (Homebrew) did not. One sample is not a measurement; following nightly is the cheap way to get YouTube fixes first.
+A clicked search result sometimes stayed black: YouTube's servers refused (HTTP 403) a freshly resolved stream address for a while before the first frame. The player now waits, retries and changes streams (docs/watchdog.md, "The server refuses a stream"), but the cause is on yt-dlp's side of a moving target, and yt-dlp's fixes reach its nightly channel days or weeks before a stable release and package managers. In one sample on 2026-12-08, nightly 2026.12.07 played a freshly looked-up video at once where the stable 2026.12.06 (Homebrew) did not. One sample is not a measurement; following nightly is the cheap way to get YouTube fixes first.
 
 ## Which yt-dlp is used
 
