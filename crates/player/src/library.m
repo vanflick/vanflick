@@ -522,12 +522,14 @@ void vf_library_enable(void) {
     [content addSubview:lib positioned:NSWindowBelow relativeTo:nil];  // under the message in the middle
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
-    // After About, Search, Sign In and their separator.
-    add_item(app, 4, @"New Videos", @selector(showFeed:), @"n", cmd);
-    add_item(app, 5, @"History (signed in)", @selector(showHistory:), @"y", cmd);
-    add_item(app, 6, @"Watch Later (signed in)", @selector(showWatchLater:), @"l", cmd);
-    [app insertItem:vf_menu_item(@"Clear Table Cache", @"cache:clear") atIndex:7];  // the fetched details (cache.rs)
-    [app insertItem:NSMenuItem.separatorItem atIndex:8];
+    NSInteger at = vf_signin_offered ? 4 : 3;  // after About, Search, Sign In and their separator
+    add_item(app, at++, @"New Videos", @selector(showFeed:), @"n", cmd);
+    if (vf_signin_offered) {
+      add_item(app, at++, @"History (signed in)", @selector(showHistory:), @"y", cmd);
+      add_item(app, at++, @"Watch Later (signed in)", @selector(showWatchLater:), @"l", cmd);
+    }
+    [app insertItem:vf_menu_item(@"Clear Table Cache", @"cache:clear") atIndex:at++];  // the fetched details (cache.rs)
+    [app insertItem:NSMenuItem.separatorItem atIndex:at];
     NSMenu *t = [[NSMenu alloc] initWithTitle:@"Table"];
     add_item(t, 0, @"Filter\u2026", @selector(focusFilter:), @"f", cmd | NSEventModifierFlagOption);
     add_item(t, 1, @"Re-sort", @selector(resortNow:), @"r", cmd);

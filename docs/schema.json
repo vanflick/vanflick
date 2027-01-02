@@ -1165,6 +1165,10 @@
                     "null"
                   ]
                 },
+                "kept_from": {
+                  "description": "The feed could not be loaded (see error): its videos are those it gave then (RFC 3339).",
+                  "type": "string"
+                },
                 "title": {
                   "type": [
                     "string",
@@ -1220,7 +1224,7 @@
         ],
         "type": "object"
       },
-      "summary": "New videos from the subscribed channels (their public feeds; no account). Subscribe with: add channel --url <address>."
+      "summary": "New videos from the subscribed channels (their public feeds; no account). A feed that cannot be loaded gives the videos it had the last time (kept_from). Subscribe with: add channel --url <address>."
     },
     {
       "cli": "history [--limit <n>] [--show]",

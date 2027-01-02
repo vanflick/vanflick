@@ -11,6 +11,7 @@ typedef struct {
   void (*save)(void);
 } vf_placer;
 
+extern BOOL vf_signin_offered;  // sign-in is on: the menus have Sign In, History and Watch Later
 NSWindow *vf_app_window(void);
 NSView *vf_app_content(void);
 void vf_app_message_hide(void);  // the line in the middle of the window

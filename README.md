@@ -82,13 +82,13 @@ vanflick feed                    # JSON: videos from the last 7 days, newest fir
 vanflick feed --show             # also list them in the window
 ```
 
-`add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them when no search is listed.
+`add channel` takes a channel address, an @handle or a channel id, finds the channel id once, and writes one file per channel in your settings folder (committed when the folder is a git repository, like bookmarks). The feed reads each channel's public feed, the same one feed readers use: no account, no cookie, no extractor, and it may run while a video plays. When YouTube does not answer, the last good list stays, the window says so, and VanFlick asks again later with growing pauses ([docs/feed.md](docs/feed.md)). In the window, ⌘N lists the new videos, and clicking VanFlick in the Dock with no link copied lists them when no search is listed.
 
 ## Signing in (history and Watch Later)
 
 > **YouTube may restrict or suspend an account used this way.** Signing in hands your account's cookie to yt-dlp, a third-party client that YouTube does not authorise, and yt-dlp warns that accounts used with it can be banned. Use an account you can afford to lose, or do not sign in. Everything else in VanFlick works without an account.
 
-Sign-in is off by default. To turn it on:
+Sign-in is off by default, and while it is off the menus have no Sign In, History or Watch Later. To turn it on:
 
 1. Add `signin.enabled = true` to your settings (`[signin]` then `enabled = true`) and open the app again.
 2. Choose **Sign In to YouTube…** in the VanFlick menu. It needs Google Chrome: a separate one opens with an empty profile and a private window, you sign in there, the youtube.com cookies go straight into your macOS login Keychain, and that Chrome and its profile are deleted. Your everyday Chrome is not touched. `vanflick signin browser` does the same.

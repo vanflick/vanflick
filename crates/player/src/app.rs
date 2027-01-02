@@ -1507,8 +1507,9 @@ fn replace_list(c: &mut Ctl, kind: ListKind, mut rows: Vec<Row>) {
 }
 
 /// New videos from the subscribed channels (the settings folder's `channels.d/`): each channel's public feed, read with
-/// curl, nothing signed in. Returns the JSON answer, the videos, and how many channels could not be loaded.
-pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVideo>, Loaded), String> {
+/// curl, nothing signed in (`only`: these channels' feeds, the others as they were kept). Returns the JSON answer, the
+/// channels, the videos, and how many channels could not be loaded.
+pub fn feed_json(config_dir: &Path, params: &Value, only: Option<&[String]>) -> Result<(Value, Vec<FeedVideo>, FeedAnswer), String> {
     let days = params.get("days").and_then(Value::as_u64).unwrap_or(7).clamp(1, 365) as u32;
     let limit = feed_limit(params);
     let subs = crate::settings::list(config_dir, "channel")?;
@@ -1516,65 +1517,158 @@ pub fn feed_json(config_dir: &Path, params: &Value) -> Result<(Value, Vec<FeedVi
         .iter()
         .filter_map(|e| e.get("channel_id").and_then(Value::as_str).map(str::to_string))
         .collect();
-    let channels = feeds::fetch_all(&ids);
+    let (channels, kept) = feeds::load(&feeds::kept_path(), &ids, only);
     let videos = feeds::recent(&channels, days, limit);
-    let v = json!({"days": days, "channels": channels, "videos": videos});
-    Ok((v, videos, Loaded::of(&channels)))
+    let mut v = json!({"days": days, "channels": channels, "videos": videos});
+    for c in v["channels"].as_array_mut().into_iter().flatten() {
+        if let Some(t) = c["kept_from"].as_i64() {
+            c["kept_from"] = json!(crate::rows::rfc3339(t, 0));
+        }
+    }
+    let loaded = Loaded::of(&channels);
+    let none = loaded.none();
+    let again = channels.iter().filter(|c| c.error.is_some() && (none || c.youtubes_trouble()));
+    let again = again.map(|c| c.channel_id.clone()).collect();
+    Ok((v, videos, FeedAnswer { loaded, again, kept }))
+}
+
+/// What came of asking for the feeds.
+pub struct FeedAnswer {
+    loaded: Loaded,
+    /// The channels worth asking again later.
+    again: Vec<String>,
+    /// Whether what loaded could be kept for the next time.
+    kept: Result<(), String>,
 }
 
 fn feed_limit(params: &Value) -> usize {
     params.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 500) as usize
 }
 
+/// Asking again after YouTube's trouble: how often it failed in a row, and which waiting thread is the newest (an older
+/// one does nothing when it wakes).
+static FEED_AGAIN: Mutex<(usize, u64)> = Mutex::new((0, 0));
+
 fn feed(params: &Value) -> Result<Value, String> {
-    let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    {
+        let mut a = FEED_AGAIN.lock().unwrap();
+        a.1 += 1; // asked now, so nothing that waits has to
+        if feeds::pause_after(a.0).is_none() {
+            a.0 = 0; // it had given up: from the shortest pause again
+        }
+    }
+    feed_once(params, None)
+}
+
+/// Ask for the feeds (`only` these, when it is asked again by itself) and list what came.
+fn feed_once(params: &Value, only: Option<Vec<String>>) -> Result<Value, String> {
+    let by_itself = only.is_some();
+    let show = !by_itself && params.get("show").and_then(Value::as_bool).unwrap_or(false);
     let dir = ctl().lock().unwrap().config_dir.clone();
-    let (v, videos, loaded) = feed_json(&dir, params).inspect_err(|e| {
+    let (v, videos, FeedAnswer { loaded, again, kept }) = feed_json(&dir, params, only.as_deref()).inspect_err(|e| {
         if show {
             ffi::window_message(&format!("New videos could not be listed: {e}"));
             show_window();
         }
     })?;
+    if let Err(e) = kept {
+        log(&format!("the new videos could not be kept: {e}"));
+    }
     if let Some(m) = loaded.missing() {
         log(&format!("feed: {m}: {}", loaded.why));
     }
-    if loaded.none() {
+    let listing = show || ffi::window_visible();
+    if !listing {
+        return Ok(v);
+    }
+    let mut c = ctl().lock().unwrap();
+    if by_itself && !matches!(table().kind, None | Some(ListKind::Feed)) {
+        return Ok(v); // another list is there by now
+    }
+    let nothing = loaded.none() && videos.is_empty();
+    let listed = matches!(table().kind, None | Some(ListKind::Feed));
+    let next = ask_again_later(params, again, listed || !nothing);
+    let message = feed_message(&loaded, videos.is_empty(), next);
+    if nothing {
         // As a search that failed: what is listed stays, and the window says why nothing new came.
-        if show || ffi::window_visible() {
-            ffi::window_message(&feed_message(&loaded, true));
-        }
+        drop(c);
+        ffi::window_message(&message);
         if show {
             show_window();
         }
         return Ok(v);
     }
-    let mut c = ctl().lock().unwrap();
-    if show || ffi::window_visible() {
+    // The same videos as are listed stay as they are, with the place in the list and what is selected.
+    let same = {
+        let t = table();
+        matches!(t.kind, Some(ListKind::Feed)) && t.ids().eq(videos.iter().map(|v| v.id.as_str()))
+    };
+    if !same {
+        let selected: Vec<String> = match by_itself {
+            true => table().selected().into_iter().map(str::to_string).collect(),
+            false => vec![],
+        };
         // The links behind the rows change only with the rows: a list that is not shown leaves both as they were, so a
         // click on a row always plays that row's video.
         replace_list(&mut c, ListKind::Feed, videos.iter().map(row_of_feed).collect());
-        c.list_limit = Some(feed_limit(params)).filter(|&l| videos.len() >= l);
-        c.list_missing = loaded.missing();
-        ffi::library_sync(Some(""));
-        push_status(&c);
-        ffi::window_message(&feed_message(&loaded, videos.is_empty()));
-        if show {
-            show_window();
-        }
+        table().select(&selected.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    c.list_limit = Some(feed_limit(params)).filter(|&l| videos.len() >= l);
+    c.list_missing = loaded.missing();
+    ffi::library_sync(Some(""));
+    push_status(&c);
+    ffi::window_message(&message);
+    if show {
+        show_window();
     }
     Ok(v)
 }
 
-/// What the window says in place of the new videos; nothing when some are listed (the line under the table then has the
-/// channels that failed). "No new videos" only when every channel's feed was read.
-fn feed_message(l: &Loaded, empty: bool) -> String {
+/// Ask these channels again after a pause that grows with each failure, while New Videos is listed (`wanted`). Returns when.
+fn ask_again_later(params: &Value, channels: Vec<String>, wanted: bool) -> Option<i64> {
+    let mut a = FEED_AGAIN.lock().unwrap();
+    if channels.is_empty() {
+        a.0 = 0;
+        return None;
+    }
+    let pause = feeds::pause_after(a.0).filter(|_| wanted)?;
+    a.0 += 1;
+    a.1 += 1;
+    let ticket = a.1;
+    let params = params.clone();
+    // Only while there is something to ask again; it sleeps.
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
+        let wanted = matches!(table().kind, None | Some(ListKind::Feed));
+        if FEED_AGAIN.lock().unwrap().1 == ticket && wanted && ffi::window_visible() {
+            let _ = feed_once(&params, Some(channels)).inspect_err(|e| log(&format!("feed: {e}")));
+        }
+    });
+    Some(crate::rows::now_unix() + pause.as_secs() as i64)
+}
+
+/// "23:56", with the date when it is another day's.
+fn clock_time(unix: i64) -> String {
+    let (t, today) = (crate::rows::local_minute(unix), crate::rows::local_minute(crate::rows::now_unix()));
+    if t[..10] == today[..10] { t[11..].into() } else { t }
+}
+
+/// What the window says in place of the new videos, or above those from before; nothing when new ones are listed (the line
+/// under the table then has the channels that failed). "No new videos" only when every channel's feed was read.
+/// `next`: when they are asked for again.
+fn feed_message(l: &Loaded, empty: bool, next: Option<i64>) -> String {
+    let again = next.map_or(String::new(), |t| format!(" Next try at {}.", clock_time(t)));
     match l {
-        _ if l.none() => format!("New videos could not be loaded: {}", l.why),
+        _ if l.none() => {
+            let from = l.kept_from.filter(|_| !empty).map(clock_time);
+            let from = from.map_or(String::new(), |t| format!(" Listed are those from {t}."));
+            format!("New videos could not be loaded: {}.{from}{again}", l.why)
+        }
         _ if !empty => String::new(),
         Loaded { channels: 0, .. } => format!("No subscriptions yet: {} add channel --url <channel address>", brand::COMMAND),
         Loaded { failed: 0, .. } => "No new videos".into(),
         _ => format!(
-            "Nothing new in the channels that loaded; {}: {}",
+            "Nothing new in the channels that loaded; {}: {}.{again}",
             l.missing().unwrap_or_default(),
             l.why
         ),
@@ -2827,6 +2921,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     tableview::init(&config_dir);
     crate::layout::start();
     let keep_on_top = prefs.keep_on_top;
+    let signin = settings.signin.enabled;
     let audible = [prefs.volume, settings.player.volume.clamp(0.0, 1.0)]
         .into_iter()
         .find(|v| *v > 0.0)
@@ -2849,6 +2944,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         list_missing: None,
         visitor: None,
     })));
+    ffi::offer_signin(signin); // before the menus are made
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
     ffi::set_command_handler(on_menu_command);
@@ -2885,19 +2981,35 @@ mod tests {
                     channels,
                     failed,
                     why: why.into(),
+                    kept_from: None,
                 },
                 empty,
+                None,
             )
         };
         assert_eq!(of(3, 0, true), "No new videos");
         assert_eq!(of(3, 0, false), "");
         assert_eq!(of(3, 2, false), "", "the line under the table counts them");
-        assert_eq!(of(3, 3, true), "New videos could not be loaded: no connection to YouTube");
+        assert_eq!(of(3, 3, true), "New videos could not be loaded: no connection to YouTube.");
         assert_eq!(
             of(3, 2, true),
-            "Nothing new in the channels that loaded; 2 of 3 channels could not be loaded: no connection to YouTube"
+            "Nothing new in the channels that loaded; 2 of 3 channels could not be loaded: no connection to YouTube."
         );
         assert!(of(0, 0, true).starts_with("No subscriptions yet"));
+        let now = crate::rows::now_unix();
+        let l = Loaded {
+            channels: 62,
+            failed: 62,
+            why: "YouTube answered with error 503".into(),
+            kept_from: Some(now - 9 * 86400),
+        };
+        let said = feed_message(&l, false, Some(now));
+        assert!(
+            said.starts_with("New videos could not be loaded: YouTube answered with error 503. Listed are those from 20"),
+            "{said}"
+        );
+        assert!(said.ends_with(&format!(" Next try at {}.", clock_time(now))), "{said}");
+        assert_eq!(clock_time(now).len(), 5, "today's has no date");
     }
 
     #[test]
