@@ -151,7 +151,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -275,7 +275,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -1470,7 +1470,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -1594,7 +1594,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -2022,7 +2022,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -2146,7 +2146,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -2574,7 +2574,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -2698,7 +2698,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -3147,7 +3147,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -3271,7 +3271,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -3709,7 +3709,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -3833,7 +3833,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -4346,7 +4346,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -4470,7 +4470,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -5562,7 +5562,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -5686,7 +5686,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -6114,7 +6114,7 @@
             "type": "boolean"
           },
           "last_recovery": {
-            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost or start_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s.",
+            "description": "The last recovery: kind (layer_flush, layer_replace, clock, clock_lost, start_refused or stream_refused), trigger (pull_thread, watchdog after a stall, or pipeline), unix_s, position_s, and for the layer: running_time_s, last_frame_s, the layer's state before (ready, failed, requires_flush, error, clock_s), gap_s (seconds the picture stood still, from the last frame before to the first after), first_frame_after_s and skipped_late_frames; for the clock: clock_running_s (the running time where it stood, negative behind its base time), clock (name, time_s, base_time_s), layer_clock_s, and once it moved again moved_again_after_s and layer_jump_s (how far the layer's clock was ahead of it, so how long the picture waited for the sound); for a lost clock: clock, source (the element that lost it) and restarted_clock (paused and played to select a new one; false while paused or buffering, when the next play does it); for a refused start: error, source (the element refused), attempt, pause_s and since_first_refusal_s; for a stream refused longer: refused (sound or picture), error, went_on_with (another_stream: the same one from another client in the same answer; new_addresses: a new answer from YouTube), video_format and audio_format.",
             "properties": {
               "gap_s": {
                 "type": [
@@ -6238,7 +6238,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
             "type": [
               "string",
               "null"

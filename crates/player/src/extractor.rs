@@ -36,6 +36,9 @@ pub struct Resolved {
     /// The video's details from the same answer, which the app keeps in the table's cache (no request of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
+    /// Asked with the stored sign-in, which YouTube no longer accepts: this is the answer anybody gets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signin_expired: bool,
 }
 
 /// The details yt-dlp's answer for a played video already holds: what the table fetches otherwise (enrich.rs).
@@ -84,6 +87,10 @@ pub struct Format {
     /// one track), -10 a described one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language_preference: Option<i64>,
+    /// When YouTube starts to serve this stream (seconds since 1970), from the extractor: YouTube refuses it (403) for as
+    /// long as the advertisement before the video would take. yt-dlp's own downloads wait for it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_at: Option<u64>,
 }
 
 /// The `language_preference` of the original track.
@@ -123,10 +130,27 @@ impl Format {
     fn track(&self) -> i64 {
         self.language_preference.unwrap_or(-1)
     }
+    /// The YouTube client whose answer listed this stream (the address's `c` parameter); "" when it does not say.
+    fn client(&self) -> &str {
+        let q = self.url.split_once('?').map_or("", |(_, q)| q);
+        q.split('&').find_map(|kv| kv.strip_prefix("c=")).unwrap_or_default()
+    }
+    /// Not from the client whose streams YouTube sometimes refuses for good past their first part (yt-dlp issue 18323;
+    /// measured in docs/watchdog.md). The same stream usually comes from another client in the same answer.
+    fn is_steady(&self) -> bool {
+        self.client() != "VISIONOS"
+    }
     /// The volume-compressed copy of a track ("251-drc", "251-drc-1").
     fn is_drc(&self) -> bool {
         self.id.split('-').any(|p| p == "drc")
     }
+}
+
+/// Which of a video's addresses: the sound's own, or the picture's (a single stream, and sound only, count as this one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Part {
+    Sound,
+    Picture,
 }
 
 /// What to pick: codecs in preference order, the height and frame-rate caps, or sound only.
@@ -157,15 +181,22 @@ fn is_codec(vcodec: &str, codec: &str) -> bool {
 
 /// Pick streams from `formats`: the one rule for the first start and every later change (`format_selector` only makes
 /// yt-dlp accept the video). The sound is the original track first, then Opus, then the normal track before its
-/// volume-compressed copy (DRC), then the highest bit rate; a dub is never taken for its codec or bit rate. It goes with
+/// volume-compressed copy (DRC), then from a client whose streams are served reliably, then the highest bit rate; a dub is never taken for its codec or bit rate. It goes with
 /// each video codec in order, as the best video within the caps, then with any video; best is the highest resolution,
-/// then frame rate, then bit rate. A single stream with both is taken when there is no such pair, or when the separate
+/// then frame rate, then the client, then bit rate. A single stream with both is taken when there is no such pair, or when the separate
 /// sound is only a dub and the single stream is not. A chosen language leaves only the sound in that language. Returns
 /// (video or the single stream, separate audio); for audio only, the sound alone.
 pub fn pick(formats: &[Format], w: &Want) -> Option<(Format, Option<Format>)> {
     let bits = |f: &Format| (f.tbr.unwrap_or(0.0) * 1000.0) as u64;
-    let key = |f: &Format| (f.height.unwrap_or(0), (f.fps.unwrap_or(0.0) * 1000.0) as u64, bits(f));
-    let audio_key = |f: &Format| (f.track(), f.acodec.starts_with("opus"), !f.is_drc(), bits(f));
+    let key = |f: &Format| {
+        (
+            f.height.unwrap_or(0),
+            (f.fps.unwrap_or(0.0) * 1000.0) as u64,
+            f.is_steady(),
+            bits(f),
+        )
+    };
+    let audio_key = |f: &Format| (f.track(), f.acodec.starts_with("opus"), !f.is_drc(), f.is_steady(), bits(f));
     // Separate sound in a known language, while the single stream carries a more wanted track.
     let dub = |a: &Format, single: &Format| a.language.is_some() && a.track() < single.track();
     let sounds = || {
@@ -217,6 +248,31 @@ impl Resolved {
             self.audio_format = Some(v.id);
         }
         true
+    }
+
+    /// When YouTube starts to serve the chosen streams (seconds since 1970), if the extractor said.
+    pub fn available_at(&self) -> Option<u64> {
+        let chosen = |f: &&Format| f.url == self.video_url || self.audio_url.as_ref() == Some(&f.url);
+        self.formats.iter().filter(chosen).filter_map(|f| f.available_at).max()
+    }
+
+    /// The same picture and the same sound language from another client's streams in the same answer, after YouTube
+    /// refused the chosen address of `part`; that client's streams of the kind leave the list. None when there is no such
+    /// stream: then only a new answer helps.
+    pub fn without_refused(&self, part: Part, w: &Want) -> Option<Resolved> {
+        let url = match part {
+            Part::Sound => self.audio_url.as_ref().unwrap_or(&self.video_url),
+            Part::Picture => &self.video_url,
+        };
+        let bad = self.formats.iter().find(|f| f.url == *url)?;
+        let kind = |f: &Format| (f.client().to_string(), f.has_video(), f.has_audio());
+        let refused = kind(bad);
+        let mut r = self.clone();
+        r.formats.retain(|f| kind(f) != refused);
+        let as_before = |r: &Resolved| {
+            r.audio_url.is_some() == self.audio_url.is_some() && r.audio_language() == self.audio_language() && r.height == self.height
+        };
+        (r.repick(w) && as_before(&r)).then_some(r)
     }
 
     /// The listed stream the sound comes from.
@@ -307,6 +363,7 @@ impl Resolved {
             extractor_peak_mb: None,
             formats: Vec::new(),
             meta: None,
+            signin_expired: false,
         }
     }
 
@@ -326,6 +383,8 @@ pub struct Request<'a> {
     pub max_fps: Option<u32>,
     /// Sign-in cookies (cookies.txt text) when sign-in is on.
     pub cookies: Option<&'a str>,
+    /// Signed in: put the view into the account's history. Not when the same play asks for new addresses.
+    pub mark_watched: bool,
 }
 
 pub trait Extractor {
@@ -376,6 +435,8 @@ pub struct Run {
     pub ms: u128,
     /// Why its list is not what the account holds, when it only warned (`list_problem`).
     pub problem: Option<String>,
+    /// It warned that the sign-in cookie is no longer valid.
+    pub expired: bool,
     pub peak_mb: Option<f64>,
 }
 
@@ -500,6 +561,7 @@ impl YtDlp<'_> {
             json,
             ms: t0.elapsed().as_millis(),
             problem: list_problem(&err),
+            expired: err.lines().any(|l| l.starts_with("WARNING: ") && l.contains(EXPIRED)),
             peak_mb: (peak > 0).then(|| peak as f64 / 1_048_576.0),
         })
     }
@@ -548,11 +610,14 @@ impl YtDlp<'_> {
     }
 }
 
+/// What yt-dlp's warning says when YouTube no longer accepts the cookie.
+const EXPIRED: &str = "cookies are no longer valid";
+
 /// The warning that means a list is not what the account holds, in plain words. Others (an old yt-dlp, a missing
 /// JavaScript runtime) say nothing about the list.
 fn list_problem(stderr: &str) -> Option<String> {
     let said = |w: &str| stderr.lines().filter_map(|l| l.strip_prefix("WARNING: ")).find(|l| l.contains(w));
-    if said("cookies are no longer valid").is_some() {
+    if said(EXPIRED).is_some() {
         return Some(format!(
             "the stored YouTube sign-in is no longer valid; store it again with {} signin set",
             crate::brand::COMMAND
@@ -614,8 +679,11 @@ impl Extractor for YtDlp<'_> {
     fn resolve(&self, req: &Request) -> Result<Resolved, String> {
         check_url(req.url)?;
         let selector = format_selector(req.codecs, req.max_height, req.max_fps);
-        let mut args = vec!["--no-warnings", "--no-playlist", "-J", "-f", &selector];
-        if req.cookies.is_some() {
+        let mut args = vec!["--no-playlist", "-J", "-f", &selector];
+        if req.cookies.is_none() {
+            args.push("--no-warnings"); // with the sign-in, yt-dlp only warns when it has expired
+        }
+        if req.cookies.is_some() && req.mark_watched {
             args.push("--mark-watched"); // signed in: the view goes into the account's history
         }
         args.extend(["--", req.url]);
@@ -629,6 +697,7 @@ impl Extractor for YtDlp<'_> {
             audio_only: false,
             language: None,
         });
+        r.signin_expired = run.expired;
         r.extractor_ms = run.ms;
         r.extractor_peak_mb = run.peak_mb;
         Ok(r)
@@ -675,6 +744,7 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
         extractor_peak_mb: None,
         formats,
         meta: Some(parse_meta(info)),
+        signin_expired: false,
     })
 }
 
@@ -740,6 +810,7 @@ fn parse_formats(info: &Value) -> Vec<Format> {
                         tbr: f.get("tbr").and_then(Value::as_f64),
                         language: f.get("language").and_then(Value::as_str).map(str::to_string),
                         language_preference: f.get("language_preference").and_then(Value::as_i64),
+                        available_at: f.get("available_at").and_then(Value::as_u64),
                     };
                     (x.has_video() || x.has_audio()).then_some(x)
                 })
@@ -896,6 +967,83 @@ mod tests {
             audio_only: false,
             language: None,
         }));
+    }
+
+    #[test]
+    fn an_expired_sign_in_is_told_and_one_play_is_one_view() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vf-expired-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (fake, said) = (dir.join("extractor"), dir.join("args"));
+        let warning = "WARNING: [youtube] The provided YouTube account cookies are no longer valid.";
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\necho '{warning}' >&2\necho '{{\"id\":\"y\",\"url\":\"https://v.example.com/s\"}}'\n",
+            said.display()
+        );
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = ExtractorSettings {
+            command: fake.display().to_string(),
+            ..Default::default()
+        };
+        let ask = |cookies, mark_watched| {
+            let r = YtDlp(&settings)
+                .resolve(&Request {
+                    url: "https://v.example.com/w",
+                    codecs: &[],
+                    max_height: 1080,
+                    max_fps: None,
+                    cookies,
+                    mark_watched,
+                })
+                .unwrap();
+            (r.signin_expired, std::fs::read_to_string(&said).unwrap().contains("--mark-watched"))
+        };
+        assert_eq!(ask(Some("# made up\n"), true), (true, true));
+        assert_eq!(ask(Some("# made up\n"), false), (true, false), "new addresses for the same play");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two clients list the same streams, as YouTube's answer did on 2027-01-01.
+    fn two_clients() -> Resolved {
+        let u = |id: &str, c: &str| format!("https://v.example.com/{id}?c={c}&itag=1");
+        let sound = |id: &str, c: &str, lang: &str, pref: i64| Format {
+            url: u(id, c),
+            language: Some(lang.into()),
+            language_preference: Some(pref),
+            available_at: (c == "TVHTML5").then_some(1_000),
+            ..f(id, "none", "opus", None, 0.0, 128.0)
+        };
+        let mut picture = f("248", "vp09.00.40.08", "none", Some(1080), 30.0, 2000.0);
+        (picture.url, picture.available_at) = (u("248", "TVHTML5"), Some(1_000));
+        let mut r = Resolved::direct("", "T");
+        r.formats = vec![
+            sound("251-8", "TVHTML5", "zh", ORIGINAL),
+            sound("251-4", "VISIONOS", "en", -1),
+            sound("251-9", "VISIONOS", "zh", ORIGINAL),
+            picture,
+        ];
+        r
+    }
+
+    #[test]
+    fn a_refused_sound_goes_on_in_the_same_language_from_the_other_client() {
+        let codecs = ["vp9".to_string()];
+        let w = Want {
+            codecs: &codecs,
+            max_height: 1080,
+            max_fps: None,
+            audio_only: false,
+            language: None,
+        };
+        let mut r = two_clients();
+        assert!(r.repick(&w));
+        assert_eq!(r.audio_format.as_deref(), Some("251-8"), "of two alike, the client served reliably");
+        assert_eq!(r.available_at(), Some(1_000));
+        let next = r.without_refused(Part::Sound, &w).unwrap();
+        assert_eq!((next.video_format.as_str(), next.audio_format.as_deref()), ("248", Some("251-9")));
+        assert!(next.without_refused(Part::Sound, &w).is_none(), "never the English dub instead");
+        assert!(r.without_refused(Part::Picture, &w).is_none(), "no other client has the picture");
     }
 
     /// yt-dlp's answer for a made-up video: `audio` as (id, codec, language, language_preference, kb/s), beside the usual

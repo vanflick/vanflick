@@ -9,10 +9,11 @@
 //! "text": ...}, {"event": "shape", "aspect": ...} with the first frame, and {"event": "failed"} when the video cannot be
 //! played. Where the system offers no such context, the player shows a window of its own, as before.
 use crate::engine::{Options, Session, State};
-use crate::extractor::{Extractor, Notice, Request, Resolved, Track, Want, YtDlp};
+use crate::extractor::{Extractor, Notice, Part, Request, Resolved, Track, Want, YtDlp};
 use crate::link::{self, Source};
 use crate::options::Prefs;
 use crate::settings::Settings;
+use crate::start;
 use crate::{brand, ffi, rpc};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -42,6 +43,10 @@ struct Ctl {
     language: Option<String>,
     /// Where the running session was asked to start: until it gets there its position says less.
     start_s: f64,
+    /// New answers asked of YouTube for this play, after refused addresses (start.rs).
+    answers: u32,
+    /// YouTube refused this video's addresses to the end: the app must not keep them for the next play.
+    refused: bool,
 }
 
 static CTL: OnceLock<Arc<Mutex<Ctl>>> = OnceLock::new();
@@ -79,7 +84,12 @@ pub fn message(text: &str) {
 
 /// The video cannot be played: say so where it would be, whose window stays until it is closed or another video plays.
 pub fn failed() {
-    message("This video could not be played.");
+    failed_with("This video could not be played.");
+}
+
+/// The same, with a line of its own.
+fn failed_with(text: &str) {
+    message(text);
     if ffi::remote_context_id().is_some() {
         emit(json!({"event": "failed"}));
     }
@@ -189,6 +199,7 @@ fn session_options(settings: &Settings, prefs: &Prefs, volume: f64, mute: bool, 
         buffer: crate::options::buffer_limits(&prefs.buffer),
         hw_decode: prefs.hw_decode,
         speed: prefs.speed,
+        line_shown: false,
     }
 }
 
@@ -353,6 +364,7 @@ fn play(params: &Value) -> Result<Value, String> {
         c.error = None;
         c.no_account = None;
         c.resolved = None;
+        (c.answers, c.refused) = (0, false);
         c.url = Some(url.clone());
         let (volume, muted) = (c.volume, c.mute);
         sound(|s| (s.track, s.volume, s.muted, s.said) = (None, volume, muted, Some(""))); // said again in any case
@@ -368,38 +380,18 @@ fn play(params: &Value) -> Result<Value, String> {
             (Some(r), _) => Ok(r),
             (None, Source::Direct { uri, title }) => Ok(Resolved::direct(uri, title)),
             (None, Source::YouTube(u)) => {
-                // macOS may ask the person first, and waits: say so instead of "Loading…", unless another video took over.
-                let current = || ctl().lock().unwrap().generation == gen_now;
-                let asked = std::cell::Cell::new(false);
-                let cookie = crate::signin::for_extractor(&settings, || {
-                    if current() {
-                        asked.set(true);
-                        message(&crate::signin::asking_text());
-                    }
-                });
-                if !current() {
-                    return; // replaced or stopped meanwhile: not resolved, so not in the account's history either
-                }
-                if asked.get() {
-                    message("Loading…");
-                }
-                let cookie = cookie.unwrap_or_else(|why| {
-                    crate::settings::log_line("player.log", "player", &format!("playing without the account: {why}"));
-                    let mut c = ctl().lock().unwrap();
-                    if c.generation == gen_now {
-                        c.no_account = Some("Playing without your account (not in your history): macOS did not allow the sign-in.".into());
-                    }
-                    None
-                });
-                YtDlp(&settings.extractor).resolve(&Request {
-                    url: u,
-                    codecs: &codecs,
-                    max_height: prefs.max_height(&settings),
-                    max_fps: prefs.fps,
-                    cookies: cookie.as_ref().map(|c| c.as_str()),
-                })
+                let Some(res) = ask_youtube(u, &settings, &prefs, &codecs, gen_now, true) else {
+                    return;
+                };
+                res
             }
         };
+        let res = res.map(|mut r| {
+            let language = ctl().lock().unwrap().language.clone();
+            repick(&mut r, &settings, &prefs, play_codec.as_deref(), language.as_deref());
+            until_served(&r, &|| ctl().lock().unwrap().generation == gen_now);
+            r
+        });
         let mut c = ctl().lock().unwrap();
         if c.generation != gen_now {
             return; // replaced or stopped while resolving
@@ -441,6 +433,12 @@ fn play(params: &Value) -> Result<Value, String> {
                         c.error = Some(e)
                     }
                 }
+                if r.signin_expired {
+                    c.no_account = Some(format!(
+                        "Playing without your account (not in your history): the stored YouTube sign-in is no longer valid. Store it again with {} signin set.",
+                        brand::COMMAND
+                    ));
+                }
                 c.resolved = Some(r);
                 say_notice(&c);
             }
@@ -452,6 +450,11 @@ fn play(params: &Value) -> Result<Value, String> {
 /// Start the loaded video again at `start_s` with a new pipeline, from the streams already resolved (the extractor does
 /// not run again). Used after the end: resume, toggle and seek all land here then.
 fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
+    restart_saying(c, start_s, None)
+}
+
+/// The same; `line` stays over the picture until the first frame.
+fn restart_saying(c: &mut Ctl, start_s: f64, line: Option<&str>) -> Result<(), String> {
     let r = c.resolved.clone().ok_or("nothing to restart")?;
     crate::settings::log_line(
         "player.log",
@@ -463,15 +466,196 @@ fn restart_locked(c: &mut Ctl, start_s: f64) -> Result<(), String> {
     if let Some(s) = c.session.take() {
         drop(s); // stops the pipeline and releases the presenter first
     }
-    let o = session_options(&c.settings, &c.prefs, volume, mute, start_s);
+    let line = line.filter(|_| !c.prefs.audio_only); // no frame would take it away
+    let mut o = session_options(&c.settings, &c.prefs, volume, mute, start_s);
+    o.line_shown = line.is_some();
+    if let Some(l) = line {
+        message(l);
+    }
     let s = Session::start(&r, &o)?;
     if let Some(o) = carried {
         s.add_outputs(o);
     }
     c.session = Some(s);
     c.start_s = start_s;
-    message(if c.prefs.audio_only { "Audio only" } else { "" });
+    if line.is_none() {
+        message(if c.prefs.audio_only { "Audio only" } else { "" });
+    }
     Ok(())
+}
+
+/// Ask YouTube (the extractor) for the video's streams, with the account when sign-in is on. None when play `generation`
+/// was replaced or stopped before that.
+fn ask_youtube(
+    url: &str,
+    settings: &Settings,
+    prefs: &Prefs,
+    codecs: &[String],
+    generation: u64,
+    mark_watched: bool,
+) -> Option<Result<Resolved, String>> {
+    // macOS may ask the person first, and waits: say so instead of "Loading…", unless another video took over.
+    let current = || ctl().lock().unwrap().generation == generation;
+    let asked = std::cell::Cell::new(false);
+    let cookie = crate::signin::for_extractor(settings, || {
+        if current() {
+            asked.set(true);
+            message(&crate::signin::asking_text());
+        }
+    });
+    if !current() {
+        return None; // replaced or stopped meanwhile: not resolved, so not in the account's history either
+    }
+    if asked.get() {
+        message("Loading…");
+    }
+    let cookie = cookie.unwrap_or_else(|why| {
+        crate::settings::log_line("player.log", "player", &format!("playing without the account: {why}"));
+        let mut c = ctl().lock().unwrap();
+        if c.generation == generation {
+            c.no_account = Some("Playing without your account (not in your history): macOS did not allow the sign-in.".into());
+        }
+        None
+    });
+    Some(YtDlp(&settings.extractor).resolve(&Request {
+        url,
+        codecs,
+        max_height: prefs.max_height(settings),
+        max_fps: prefs.fps,
+        cookies: cookie.as_ref().map(|c| c.as_str()),
+        mark_watched,
+    }))
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Sleep for `secs`, or until `current` says no.
+fn pause_while(secs: f64, current: &dyn Fn() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+    while std::time::Instant::now() < until && current() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Wait until YouTube serves the chosen streams (start.rs); asked before that, it refuses them.
+fn until_served(r: &Resolved, current: &dyn Fn() -> bool) {
+    let secs = start::wait_s(r.available_at(), now_unix());
+    if secs > 0 {
+        let line = format!("YouTube serves this video in {secs} s (the time of its advertisement); waiting");
+        crate::settings::log_line("player.log", "player", &line);
+        pause_while(secs as f64, current);
+    }
+}
+
+/// YouTube refuses an address of session `id` for good (engine.rs, which has closed its pipeline): go on elsewhere. In a
+/// thread of its own, since the controller waits for the calling one to end. `at_s`: where the video was, once it played.
+pub fn refused(id: u64, part: Part, at_s: Option<f64>, why: String) {
+    std::thread::spawn(move || take_over(id, part, at_s, &why));
+}
+
+fn take_over(id: u64, part: Part, at_s: Option<f64>, why: &str) {
+    let current = || ctl().lock().unwrap().session.as_ref().is_some_and(|s| s.id() == id);
+    let mut c = ctl().lock().unwrap();
+    if c.session.as_ref().is_none_or(|s| s.id() != id) {
+        return; // another video, or a restart, took its place
+    }
+    let Some(r) = c.resolved.clone() else { return };
+    c.start_s = at_s.unwrap_or(c.start_s);
+    let at_s = c.start_s;
+    let (mut settings, prefs, language) = (c.settings.clone(), c.prefs.clone(), c.language.clone());
+    if r.signin_expired {
+        settings.signin.enabled = false; // it gives nothing, and with it YouTube refuses more (docs/watchdog.md)
+    }
+    let what = match part {
+        Part::Sound => "the sound of this video",
+        Part::Picture if prefs.audio_only => "the sound of this video",
+        Part::Picture => "this video",
+    };
+    let codecs = want_codecs(&settings, &prefs, c.play_codec.as_deref());
+    let w = want(&codecs, &settings, &prefs, language.as_deref());
+    let youtube = c.url.clone().filter(|u| matches!(link::source(u), Ok(Source::YouTube(_))));
+    let who = if youtube.is_some() { "YouTube" } else { "The server" };
+    let line = format!("{who} refused {what}. Trying again…");
+    message(&line);
+    let (next, how) = match (r.without_refused(part, &w), start::pause_before_answer(c.answers)) {
+        (Some(other), _) => {
+            drop(c);
+            (Ok(other), "another_stream")
+        }
+        (None, Some(pause)) if youtube.is_some() => {
+            c.answers += 1;
+            let generation = c.generation;
+            drop(c);
+            pause_while(pause, &current);
+            if !current() {
+                return;
+            }
+            let url = youtube.unwrap_or_default();
+            // The view is in the account's history already.
+            let Some(new) = ask_youtube(&url, &settings, &prefs, &codecs, generation, false) else {
+                return;
+            };
+            let new = new.map(|mut n| {
+                n.repick(&w);
+                n.signin_expired |= r.signin_expired; // left out of this answer, and of the next one
+                n
+            });
+            (new, "new_addresses")
+        }
+        _ => {
+            drop(c);
+            (Err(why.to_string()), "given_up")
+        }
+    };
+    if let Ok(r) = &next {
+        until_served(r, &current);
+    }
+    let mut c = ctl().lock().unwrap();
+    let Some((before, paused)) = c
+        .session
+        .as_ref()
+        .filter(|s| s.id() == id)
+        .map(|s| (s.recoveries(), s.is_user_paused()))
+    else {
+        return;
+    };
+    let gone_on = next.and_then(|r| {
+        let (video, audio) = (r.video_format.clone(), r.audio_format.clone());
+        c.resolved = Some(r);
+        restart_saying(&mut c, at_s, Some(&line))?;
+        Ok((video, audio))
+    });
+    match gone_on {
+        Ok((video, audio)) => {
+            let v = json!({
+                "kind": "stream_refused", "trigger": "pipeline", "unix_s": now_unix(), "position_s": at_s, "error": why,
+                "refused": if part == Part::Sound { "sound" } else { "picture" }, "went_on_with": how,
+                "video_format": video, "audio_format": audio,
+            });
+            crate::settings::log_line("player.log", "player", &format!("{who} refused {what}; going on; {v}"));
+            if let Some(s) = &c.session {
+                s.note_recovery(before, v);
+                if paused {
+                    let _ = s.pause();
+                }
+            }
+            say_notice(&c);
+        }
+        Err(e) => {
+            let text = format!("{who} refused {what}: {e}");
+            crate::settings::log_line("player.log", "player", &format!("playback failed: {text}"));
+            c.refused = true;
+            match &c.session {
+                Some(s) => s.fail(text),
+                None => c.error = Some(text),
+            }
+            failed_with(&format!("{who} refused {what}. Try again later."));
+        }
+    }
 }
 
 /// Restart the loaded video with the streams chosen now, where it is; paused stays paused.
@@ -715,7 +899,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         // Private (the app's cache): the loaded link and its resolved streams, addresses included.
         "resolved" => {
             let c = ctl().lock().unwrap();
-            Ok(json!({"url": c.url, "resolved": c.resolved}))
+            Ok(json!({"url": c.url, "resolved": c.resolved.as_ref().filter(|_| !c.refused), "refused": c.refused}))
         }
         _ => Err((-32601, format!("unknown method {method}"))),
     }
@@ -813,6 +997,8 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
         play_codec: None,
         language: None,
         start_s: 0.0,
+        answers: 0,
+        refused: false,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, true);
     ffi::watch_default_output(on_output_changed);
