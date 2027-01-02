@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn vf_library_enabled() -> c_int;
     fn vf_table_source(s: *const crate::tableview::Source);
     fn vf_library_sync(query: *const c_char);
+    fn vf_library_focus_rows();
     fn vf_library_cells(generation: u64, row: u32, fields: u64);
     fn vf_library_status(json: *const c_char);
     fn vf_library_info(text: *const c_char);
@@ -129,6 +130,10 @@ pub fn table_source(s: &'static crate::tableview::Source) {
 pub fn library_sync(query: Option<&str>) {
     let q = query.map(cstr);
     unsafe { vf_library_sync(q.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) }
+}
+/// Move the keyboard from the search field to the table, so Return plays the selected row.
+pub fn library_focus_rows() {
+    unsafe { vf_library_focus_rows() }
 }
 /// Redraw these cells of one row (one bit per field) of the list with this generation.
 pub fn library_cells(generation: u64, row: u32, fields: u64) {

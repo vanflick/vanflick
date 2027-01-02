@@ -337,6 +337,7 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
 fn play(params: &Value) -> Result<Value, String> {
     let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?;
     let source = link::source(url)?;
+    let params = &with_links_start(params);
     let codec = params.get("codec").and_then(Value::as_str).unwrap_or("auto");
     if !["auto", "vp9", "h264", "av1"].contains(&codec) {
         return Err(format!("unknown codec {codec}"));
@@ -365,6 +366,17 @@ fn play(params: &Value) -> Result<Value, String> {
     drop(c);
     std::thread::spawn(push_menu_state);
     started
+}
+
+/// A play request with the start time its link names (`&t=90`), when it names none itself.
+fn with_links_start(params: &Value) -> Value {
+    let mut p = params.clone();
+    if p["start_s"].is_null()
+        && let Some(s) = p["url"].as_str().and_then(link::canonical).and_then(|u| link::start_seconds(&u))
+    {
+        p["start_s"] = json!(s);
+    }
+    p
 }
 
 /// The video window's title for a video's.
@@ -893,16 +905,97 @@ struct WindowSearch {
     capped: bool,
     /// What the search button beside the filter sent to YouTube, and what it kept here.
     limits: Option<String>,
+    /// The video that was asked for by its link or id, the list's first row: its link, with the start time in it.
+    named: Option<String>,
+    /// The list is that video alone (a link was given), not the results of a search.
+    alone: bool,
+    /// What the window says about that video, or about an id that gave none.
+    note: Option<String>,
+}
+
+/// A video asked for by its link or id.
+struct Named {
+    row: Row,
+    /// Its canonical link, with the start time when the one given had it.
+    url: String,
+    /// Why YouTube says that it does not play, when it does.
+    objection: Option<String>,
+}
+
+impl Named {
+    fn note(&self) -> Option<String> {
+        let start = link::start_seconds(&self.url).map(|s| format!("Plays from {}", clock(s as f64)));
+        let objection = self.objection.as_ref().map(|o| format!("YouTube says about this video: {o}"));
+        let said: Vec<String> = start.into_iter().chain(objection).collect();
+        (!said.is_empty()).then(|| said.join(" · "))
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "url": self.url,
+            "start_s": link::start_seconds(&self.url),
+            "objection": self.objection,
+            "details": self.row.to_json(None, crate::rows::now_unix()),
+        })
+    }
+}
+
+/// What looking a link or an id up came to, when YouTube answered: the video, or what to say instead. `sure`: the text
+/// was a link, so there is nothing else to look for; a word that only looks like an id is searched for as well, and when
+/// no video has it, nothing needs saying. Err: not to be listed, and nothing more is to be asked.
+fn look_up(url: &str, sure: bool) -> Result<Result<Named, Option<String>>, String> {
+    use crate::enrich::{Error, Found};
+    let id = link::video_id(url).ok_or("not a video's link")?;
+    let (visitor, background) = {
+        let mut c = ctl().lock().unwrap();
+        // Counted with the table's requests, but not kept waiting behind them.
+        c.fetcher.budget.take(Instant::now());
+        (c.visitor.clone(), playing_now(&c))
+    };
+    match crate::enrich::look_up(id, visitor.as_deref(), background) {
+        Ok(Found::Video(d, objection)) => {
+            let keep = |k: crate::cache::Cache| k.put_details(id, &d);
+            let _ = crate::cache::Cache::open(&crate::cache::path())
+                .and_then(keep)
+                .inspect_err(|e| log(e));
+            let key = (Box::from(id), Source::Details);
+            let mut c = ctl().lock().unwrap();
+            c.fetcher.tried.remove(&key);
+            c.fetcher.gone.remove(&key);
+            Ok(Ok(Named {
+                row: Row {
+                    id: id.into(),
+                    title: d.title.clone(),
+                    details: Some(d),
+                    ..Default::default()
+                },
+                url: url.to_string(),
+                objection,
+            }))
+        }
+        Ok(Found::Closed(why) | Found::Nothing(why)) if sure => Err(format!("YouTube does not show this video: {why}")),
+        Ok(Found::Closed(why)) => Ok(Err(Some(format!("YouTube does not show the video with this ID: {why}")))),
+        Ok(Found::Nothing(_)) => Ok(Err(None)),
+        Err(Error::Refused(why)) => {
+            stop_fetcher(&mut ctl().lock().unwrap(), &why, Source::Details, id);
+            Err(why)
+        }
+        Err(e) if sure => Err(format!("This video could not be looked up: {e}")),
+        Err(e) => Ok(Err(Some(format!("Whether this is a video's ID could not be looked up: {e}")))),
+    }
 }
 
 /// Search YouTube: its search API through curl, one request per page of about 20 videos (ytsearch.rs), the extractor
 /// only when the answer is not a search page. Pages are fetched while a video plays too (one request at a time, at
 /// background priority); the extractor's search waits until no video plays, and says so.
 ///
+/// A YouTube link as the query lists that one video, and a word shaped like a video id lists the video with that id, when
+/// there is one, above the search's results (link.rs `typed`).
+///
 /// What to fetch: `query` (the first page), `cursor` (the page an earlier answer's `next` points to), or `more` (the
 /// next page of the search listed in the window). A page that continues the window's search is appended to the list,
 /// without the videos already in it, until MAX_LISTED.
 fn search(params: &Value) -> Result<Value, String> {
+    let t0 = Instant::now();
     let more = params.get("more").and_then(Value::as_bool).unwrap_or(false);
     let query = params.get("query").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty());
     let cursor = params.get("cursor").and_then(Value::as_str);
@@ -914,6 +1007,33 @@ fn search(params: &Value) -> Result<Value, String> {
         .and_then(Value::as_u64)
         .map(|l| l.clamp(1, MAX_SEARCH_LIMIT) as usize);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(false);
+    let (named, note, asked, alone) = match query.map_or(link::Typed::Words, link::typed) {
+        link::Typed::Words => (None, None, 0, false),
+        typed => {
+            if show {
+                ffi::window_message("Looking this video up…");
+                show_window();
+            }
+            let found = match &typed {
+                link::Typed::Link(url) => look_up(url, true),
+                link::Typed::MaybeId(url) => look_up(url, false),
+                link::Typed::NoVideo(why) => Err(why.to_string()),
+                link::Typed::Words => unreachable!("handled above"),
+            };
+            let alone = matches!(typed, link::Typed::Link(_));
+            match found {
+                Ok(Ok(n)) => (Some(n), None, 1, alone),
+                Ok(Err(note)) => (None, note, 1, alone),
+                Err(e) => {
+                    log(&format!("a link was not listed: {e}"));
+                    if show {
+                        ffi::window_message(&e);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    };
     // The search button beside the filter: YouTube gets the limits of the search's filter and sort it understands.
     let limits = if params.get("youtube_filter").and_then(Value::as_bool) == Some(true) {
         let t = table();
@@ -984,11 +1104,19 @@ fn search(params: &Value) -> Result<Value, String> {
         let known: std::collections::HashSet<Box<str>> = if continues.is_some() {
             table().ids().map(Into::into).collect()
         } else {
-            Default::default()
+            named.iter().map(|n| n.row.id.clone()).collect()
         };
         (c.visitor.clone(), known)
     };
-    let fetched = fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel, background);
+    // The video asked for is one of the `limit`.
+    let limit = limit.map(|l| l - usize::from(named.is_some()));
+    let fetched = if alone {
+        Ok((vec![], None, 0, t0.elapsed().as_millis(), None))
+    } else if limit == Some(0) {
+        Ok((vec![], Some(start.clone()), 0, t0.elapsed().as_millis(), None))
+    } else {
+        fetch_pages(&start, limit, visitor.as_deref(), &known, &cancel, background)
+    };
     drop(known);
     let (mut results, next, requests, ms, visitor) = match fetched {
         Ok(x) => x,
@@ -996,7 +1124,8 @@ fn search(params: &Value) -> Result<Value, String> {
         Err(ytsearch::Error::Shape(why)) if continues.is_none() && start.skip == 0 && matches!(start.at, CursorAt::Query(..)) => {
             log(&format!("search page not read ({why}); using the extractor"));
             let q = known_query.clone().unwrap_or_default();
-            return search_with_extractor(&settings, &q, limit.unwrap_or(20).min(MAX_RESULTS as usize) as u32, show);
+            let limit = limit.unwrap_or(20).min(MAX_RESULTS as usize) as u32;
+            return search_with_extractor(&settings, &q, limit, show, named, note);
         }
         Err(e) => {
             let e = e.to_string();
@@ -1017,6 +1146,9 @@ fn search(params: &Value) -> Result<Value, String> {
     let mut c = ctl().lock().unwrap();
     if visitor.is_some() {
         c.visitor = visitor;
+    }
+    if let Some(n) = &named {
+        results.insert(0, n.row.clone());
     }
     let mut next = next;
     let appended = continues.is_some_and(|g| g == table().generation && c.window_search.is_some());
@@ -1039,21 +1171,24 @@ fn search(params: &Value) -> Result<Value, String> {
         return Err("the window's list changed while the page loaded".into());
     } else if show || ffi::window_visible() {
         // A new list in the window. A search that is not shown leaves the window's list (and its rows) as they are.
-        let q = known_query.clone().unwrap_or_default();
-        replace_list(&mut c, ListKind::Search(q.clone()), results.clone());
-        c.window_search = Some(WindowSearch {
-            query: q.clone(),
-            next: next.clone(),
-            pages: 1,
-            generation: table().generation,
-            loading: false,
-            load_error: None,
-            capped: false,
-            limits: limits.as_ref().map(|l| l.text()),
-        });
-        ffi::library_sync(Some(&q));
-        ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
-        push_status(&c);
+        list_search(
+            &mut c,
+            results.clone(),
+            WindowSearch {
+                query: known_query.clone().unwrap_or_default(),
+                next: next.clone(),
+                pages: 1,
+                generation: 0,
+                loading: false,
+                load_error: None,
+                capped: false,
+                limits: limits.as_ref().filter(|_| !alone).map(|l| l.text()),
+                named: named.as_ref().map(|n| n.url.clone()),
+                alone,
+                note: named.as_ref().map_or(note, Named::note),
+            },
+            show,
+        );
     }
     let page = match (appended, &start.at) {
         (true, _) => c.window_search.as_ref().map(|w| w.pages),
@@ -1066,11 +1201,30 @@ fn search(params: &Value) -> Result<Value, String> {
         "next": next.map(|n| n.encode()),
         "page": page,
         "listed": table().loaded(),
-        "requests": requests,
+        "requests": requests + asked,
         "search_ms": ms,
         "source": "youtube",
+        "named": named.map(|n| n.to_json()),
         "youtube_filter": limits.map(|l| json!({"params": l.params, "sent": l.sent, "local_only": l.local, "text": l.text()})),
     }))
+}
+
+/// A search's first results in the window, in place of its list. The video asked for by its link or id is their first
+/// row: kept on top, selected, and with the keyboard on it, so Return plays it.
+fn list_search(c: &mut Ctl, rows: Vec<Row>, mut w: WindowSearch, show: bool) {
+    let (query, empty, named) = (w.query.clone(), rows.is_empty(), w.named.is_some());
+    replace_list(c, ListKind::Search(query.clone()), rows);
+    w.generation = table().generation;
+    if named {
+        table().pin_first();
+    }
+    c.window_search = Some(w);
+    ffi::library_sync(Some(&query));
+    ffi::window_message(if empty { "No videos found" } else { "" });
+    if named && show {
+        ffi::library_focus_rows();
+    }
+    push_status(c);
 }
 
 /// What a page adds to the window's list: the videos it does not hold yet, up to MAX_ROWS. A full list, or a page with
@@ -1149,7 +1303,15 @@ fn fetch_pages(
 }
 
 /// The extractor's search (yt-dlp's `ytsearch`), used when YouTube's answer is not a search page: one list, no paging.
-fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: bool) -> Result<Value, String> {
+/// `named`: the video asked for by its id, listed first; `note`: what to say about an id that gave none.
+fn search_with_extractor(
+    settings: &Settings,
+    query: &str,
+    limit: u32,
+    show: bool,
+    named: Option<Named>,
+    note: Option<String>,
+) -> Result<Value, String> {
     let (_, cancel) = begin_extractor_job("This search (YouTube's answer could not be read)").inspect_err(|e| {
         if show {
             ffi::window_message(e);
@@ -1171,22 +1333,30 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
             return Err(e);
         }
     };
-    let rows: Vec<Row> = results.iter().map(row_of).collect();
+    let mut rows: Vec<Row> = results.iter().map(row_of).collect();
+    if let Some(n) = &named {
+        rows.retain(|r| r.id != n.row.id);
+        rows.insert(0, n.row.clone());
+    }
     if show || ffi::window_visible() {
-        replace_list(&mut c, ListKind::Search(query.to_string()), rows.clone());
-        c.window_search = Some(WindowSearch {
-            query: query.to_string(),
-            next: None,
-            pages: 1,
-            generation: table().generation,
-            loading: false,
-            load_error: None,
-            capped: false,
-            limits: None,
-        });
-        ffi::library_sync(Some(query));
-        ffi::window_message(if results.is_empty() { "No videos found" } else { "" });
-        push_status(&c);
+        list_search(
+            &mut c,
+            rows.clone(),
+            WindowSearch {
+                query: query.to_string(),
+                next: None,
+                pages: 1,
+                generation: 0,
+                loading: false,
+                load_error: None,
+                capped: false,
+                limits: None,
+                named: named.as_ref().map(|n| n.url.clone()),
+                alone: false,
+                note: named.as_ref().map_or(note, Named::note),
+            },
+            show,
+        );
     }
     Ok(json!({
         "query": query,
@@ -1197,6 +1367,7 @@ fn search_with_extractor(settings: &Settings, query: &str, limit: u32, show: boo
         "requests": null,
         "search_ms": run.ms,
         "source": "extractor",
+        "named": named.map(|n| n.to_json()),
         "extractor_ms": run.ms,
         "extractor_peak_mb": run.peak_mb.map(|m| (m * 10.0).round() / 10.0),
     }))
@@ -1401,8 +1572,11 @@ fn load_more(params: &Value) {
 }
 
 /// Play a video of the window's list, named by its id: the row's own video, whatever is listed by the time this runs.
+/// The one listed for its link starts where that link says.
 fn pick(id: &str) {
-    match link::canonical(&format!("https://www.youtube.com/watch?v={id}")) {
+    let named = ctl().lock().unwrap().window_search.as_ref().and_then(|w| w.named.clone());
+    let named = named.filter(|u| link::video_id(u) == Some(id));
+    match named.or_else(|| link::canonical(&format!("https://www.youtube.com/watch?v={id}"))) {
         Some(url) => from_window("play", &json!({"url": url})),
         None => log("pick: not a video id"),
     }
@@ -1440,6 +1614,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         Some(w) if w.loading => "Loading more…".to_string(),
         Some(w) if w.load_error.is_some() => format!("Could not load more: {}", w.load_error.as_deref().unwrap_or_default()),
         Some(w) if w.capped => format!("The first {MAX_ROWS} videos are listed; a narrower search finds others"),
+        Some(w) if w.alone => String::new(),
         Some(w) if w.next.is_none() && t.loaded() > 0 => "End of results".to_string(),
         None => c.list_limit.map(|l| format!("The first {l} are listed")).unwrap_or_default(),
         _ => String::new(),
@@ -1463,9 +1638,11 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         None => String::new(),
     };
     json!({
-        "summary": t.counts_text(&t.counts()),
+        // A link's video is shown whether or not an earlier filter matches it, so no count of matches.
+        "summary": if w.is_some_and(|w| w.alone) && t.pinned() { "1 video".into() } else { t.counts_text(&t.counts()) },
         "filter_notice": t.filter_notice(),
         "out_of_order": stale,
+        "named": w.and_then(|w| w.note.as_deref()),
         "missing": c.list_missing,
         "details": details,
         "details_stopped": stopped.is_some() || c.fetcher.paused,
@@ -2646,6 +2823,34 @@ mod tests {
         assert_eq!(m["options"]["mute"], true, "the video's own mute, not the app's");
         assert_eq!(menu_state(&prefs, &s, Some(&st(vec![en()])), &[])["audio"], json!([]));
         assert_eq!(menu_state(&prefs, &s, None, &[])["audio"], json!([]));
+    }
+
+    #[test]
+    fn a_link_starts_where_it_says() {
+        let start = |p: Value| with_links_start(&p)["start_s"].clone();
+        assert_eq!(start(json!({"url": "https://youtu.be/aaaaaaaaaaa?t=1m30s"})), 90);
+        assert_eq!(start(json!({"url": "https://youtu.be/aaaaaaaaaaa?t=90", "start_s": null})), 90);
+        assert_eq!(start(json!({"url": "https://youtu.be/aaaaaaaaaaa?t=90", "start_s": 0})), 0);
+        assert_eq!(start(json!({"url": "https://youtu.be/aaaaaaaaaaa"})), Value::Null);
+        assert_eq!(start(json!({"url": "/a/file.webm?t=90"})), Value::Null);
+    }
+
+    #[test]
+    fn what_the_window_says_about_a_named_video() {
+        let named = |url: &str, objection: Option<&str>| Named {
+            row: result("aaaaaaaaaaa"),
+            url: url.into(),
+            objection: objection.map(Into::into),
+        };
+        let w = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        assert_eq!(named(w, None).note(), None);
+        let n = named(&format!("{w}&t=1500"), Some("Sign in to confirm your age"));
+        assert_eq!(
+            n.note().as_deref(),
+            Some("Plays from 25:00 · YouTube says about this video: Sign in to confirm your age")
+        );
+        let j = n.to_json();
+        assert_eq!((&j["start_s"], &j["details"]["id"]), (&json!(1500), &json!("aaaaaaaaaaa")));
     }
 
     #[test]

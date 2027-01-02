@@ -53,7 +53,10 @@ vanflick search big buck bunny            # JSON: one page (about 20 videos) wit
 vanflick search --cursor '<next>'         # the page after it
 vanflick search big buck bunny --show     # also list them in the window; double-click or Return plays one beside it
 vanflick search --more                    # the next page of the window's search, added to its list
+vanflick search 'https://youtu.be/aqz-KE-bpKQ?t=90' --show   # that one video, which plays from 1:30
 ```
+
+Paste a video's link or its ID into the search field and that video is listed, selected, so Return plays it, from the link's start time if it has one. With a bare ID the search's results follow under it. Playlist and channel links are not supported, and the window says so.
 
 The window has a search field too (click VanFlick in the Dock with no link copied, or press ⌘F). Scroll near the end of the results and the next page is added under them ("Loading more…"; while the table is sorted or filtered, the Load buttons do it instead), without videos already listed, until YouTube has no more ("End of results") or the list holds 500 videos. Each page is one request to YouTube's own search API, sent with the system's curl; the next page continues the previous one with the token YouTube returns, so no page is fetched twice (yt-dlp is used only when YouTube's answer cannot be read, and then gives one page). Searching works while a video plays too: the pages are small requests, sent one at a time at background priority so they never slow the video. Only yt-dlp waits until no video plays, and the window says so when a search would need it. Over the socket and MCP the method is `search` with one of `query`, `cursor` (an answer's `next`) or `more`, and `limit` (fetch pages until this many videos, up to 100) and `show`. Shorts are results too. [docs/search.md](docs/search.md) compares the ways to page and their cost.
 

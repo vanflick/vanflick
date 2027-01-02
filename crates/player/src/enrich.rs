@@ -117,13 +117,61 @@ pub fn request(source: Source, id: &str, visitor: Option<&str>) -> (&'static str
 
 /// Fetch one source for one video. `background`: curl runs at background priority (a video plays).
 pub fn fetch(source: Source, id: &str, visitor: Option<&str>, cancel: &AtomicBool, background: bool) -> Result<Outcome, Error> {
+    let (code, text) = ask(source, id, visitor, cancel, background)?;
+    parse(source, code, &text, rows::now_unix())
+}
+
+/// The HTTP status and the answer for one source of one video.
+fn ask(source: Source, id: &str, visitor: Option<&str>, cancel: &AtomicBool, background: bool) -> Result<(u16, String), Error> {
     #[cfg(debug_assertions)]
     if let Some(r) = replay(source, id) {
-        return r;
+        return r.map(|text| (200, text));
     }
     let (url, body, headers) = request(source, id, visitor);
-    let (code, text) = post(url, &body, &headers, cancel, background)?;
-    parse(source, code, &text, rows::now_unix())
+    post(url, &body, &headers, cancel, background)
+}
+
+/// What YouTube says about one video that somebody named by its link or id.
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    /// Its details, and why YouTube says it does not play (another country, an age check), when it does.
+    Video(Box<Details>, Option<String>),
+    /// It exists, but YouTube gives nothing of it (private).
+    Closed(String),
+    /// No such video: removed, or never there (YouTube answers both alike).
+    Nothing(String),
+}
+
+/// Look one video up: the same request that fills a listed row's details, so its row needs none of its own.
+pub fn look_up(id: &str, visitor: Option<&str>, background: bool) -> Result<Found, Error> {
+    let (code, text) = ask(Source::Details, id, visitor, &AtomicBool::new(false), background)?;
+    found(code, &text, rows::now_unix())
+}
+
+/// What the WEB client is told of every video without the site's own player: no objection to the video itself.
+const RELOAD: &str = "page needs to be reloaded";
+
+fn found(code: u16, text: &str, now: i64) -> Result<Found, Error> {
+    let outcome = parse(Source::Details, code, text, now)?;
+    let p = serde_json::from_str::<PlayerAnswer>(text).unwrap_or_default().playability_status;
+    Ok(match outcome {
+        Outcome::Details(d) if !d.title.is_empty() => {
+            let plays = matches!(&*p.status, "" | "OK" | "LIVE_STREAM_OFFLINE") || p.reason.is_empty() || p.reason.contains(RELOAD);
+            Found::Video(Box::new(d), (!plays).then_some(p.reason))
+        }
+        _ => {
+            let why = if p.reason.is_empty() {
+                "Video unavailable".into()
+            } else {
+                p.reason
+            };
+            if p.status == "ERROR" {
+                Found::Nothing(why)
+            } else {
+                Found::Closed(why)
+            }
+        }
+    })
 }
 
 /// One POST through curl (net.rs routes it): the HTTP status and the body (small: the answers are masked).
@@ -608,16 +656,13 @@ impl NextAnswer {
 /// `<source>.json` for every video, whose "TITLE" is replaced by the video id), so the table can be filled without
 /// asking YouTube. A missing file is an error, never a real request.
 #[cfg(debug_assertions)]
-fn replay(source: Source, id: &str) -> Option<Result<Outcome, Error>> {
+fn replay(source: Source, id: &str) -> Option<Result<String, Error>> {
     let dir = std::path::PathBuf::from(std::env::var_os(crate::brand::env_var("ENRICH_REPLAY"))?);
     let name = source.name();
     let text = std::fs::read_to_string(dir.join(format!("{name}-{id}.json")))
         .or_else(|_| std::fs::read_to_string(dir.join(format!("{name}.json"))).map(|t| t.replace("TITLE", id)));
     std::thread::sleep(Duration::from_millis(150)); // about a real request
-    Some(match text {
-        Ok(t) => parse(source, 200, &t, rows::now_unix()),
-        Err(_) => Err(Error::Other(format!("no saved answer {name}-{id}.json"))),
-    })
+    Some(text.map_err(|_| Error::Other(format!("no saved answer {name}-{id}.json"))))
 }
 
 // ---- What to fetch next, and how fast
@@ -813,6 +858,40 @@ mod tests {
                 assert!(!all.contains(word), "{word} in the {} request", source.name());
             }
         }
+    }
+
+    #[test]
+    fn a_video_named_by_its_link() {
+        let answer = |status: &str, reason: &str, video: &str| {
+            let a = format!(r#"{{"playabilityStatus": {{"status": "{status}", "reason": "{reason}"}}{video}}}"#);
+            found(200, &a, 100)
+        };
+        let video = r#", "videoDetails": {"videoId": "aaaaaaaaaaa", "title": "A walk", "lengthSeconds": "60"}"#;
+        let note = |r| match r {
+            Ok(Found::Video(d, note)) if &*d.title == "A walk" => note,
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(note(answer("UNPLAYABLE", "The page needs to be reloaded.", video)), None);
+        assert_eq!(note(answer("OK", "", video)), None);
+        assert_eq!(note(answer("LIVE_STREAM_OFFLINE", "Premieres in 2 hours", video)), None);
+        let abroad = "The uploader has not made this video available in your country";
+        assert_eq!(note(answer("UNPLAYABLE", abroad, video)).as_deref(), Some(abroad));
+        let private = "This video is private";
+        assert_eq!(answer("LOGIN_REQUIRED", private, ""), Ok(Found::Closed(private.into())));
+        assert_eq!(
+            answer("LOGIN_REQUIRED", private, r#", "videoDetails": {"videoId": "aaaaaaaaaaa"}"#),
+            Ok(Found::Closed(private.into())),
+            "an answer without a title names no video"
+        );
+        assert_eq!(
+            answer("ERROR", "This video is unavailable", ""),
+            Ok(Found::Nothing("This video is unavailable".into()))
+        );
+        assert!(matches!(
+            answer("LOGIN_REQUIRED", "Sign in to confirm you're not a bot", ""),
+            Err(Error::Refused(_))
+        ));
+        assert!(matches!(found(429, "", 0), Err(Error::Refused(_))));
     }
 
     #[test]

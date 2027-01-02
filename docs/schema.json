@@ -95,6 +95,7 @@
             "type": "boolean"
           },
           "start_s": {
+            "description": "Without it, a YouTube link's own start time (t=90, t=1m30s, start=90) counts.",
             "minimum": 0,
             "type": "number"
           },
@@ -667,7 +668,7 @@
             "type": "boolean"
           },
           "query": {
-            "description": "A new search: its first page. Give exactly one of query, cursor and more.",
+            "description": "A new search: its first page. A YouTube video's link (watch, youtu.be, shorts, live, embed; with or without https://) gives that one video instead, looked up with one request and no search. A bare 11-character video ID gives that video first, when there is one, and the search's results after it (one request more; not made for a word in one case such as programming). A playlist's or channel's link, and a link whose video is private or removed, are errors that say so. Give exactly one of query, cursor and more.",
             "minLength": 1,
             "type": "string"
           },
@@ -698,6 +699,218 @@
           "listed": {
             "description": "Videos in the window's list now, at most 500; a page appended to it leaves out videos already there.",
             "type": "integer"
+          },
+          "named": {
+            "description": "The video asked for by its link or ID, which is the first of results; null for other searches, and when no video has the ID.",
+            "properties": {
+              "details": {
+                "description": "One video (rows.rs). A field whose value is not known yet is left out.",
+                "properties": {
+                  "age": {
+                    "description": "How old the list said the video is (\"3 days ago\"), as YouTube wrote it. [search]",
+                    "type": "string"
+                  },
+                  "badges": {
+                    "description": "The badges the list showed (New, 4K, CC, LIVE, ...). [search]",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "captions": {
+                    "description": "Caption languages (\"en\", \"ja (auto)\" for automatic ones); fetched only while used. [streams]",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "category": {
+                    "description": "YouTube's category (\"Travel & Events\"). [details]",
+                    "type": "string"
+                  },
+                  "channel": {
+                    "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
+                    "type": "string"
+                  },
+                  "channel_id": {
+                    "description": "The channel's id, from the list or from the details. [search]",
+                    "type": "string"
+                  },
+                  "chapters": {
+                    "description": "The chapters the list showed, each as \"0:00 Title\"; a number in the filter compares their count (chapters:>5). [search]",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "checked": {
+                    "description": "When the details were fetched (views and likes are fetched again after a day). [details]",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "codecs": {
+                    "description": "Codecs of the video and audio streams (av1, vp9, h264, opus, aac); fetched only while used. [streams]",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "comments": {
+                    "description": "Comment count, as YouTube rounds it (\"112K\"); fetched only while used. [social]",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "description": {
+                    "description": "The full description. [details]",
+                    "type": "string"
+                  },
+                  "dubs": {
+                    "description": "How many other languages the video's sound comes in; fetched only while used. [streams]",
+                    "type": "number"
+                  },
+                  "duration_s": {
+                    "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                    "type": "number"
+                  },
+                  "fps": {
+                    "description": "Highest frame rate; fetched only while used. [streams]",
+                    "type": "number"
+                  },
+                  "handle": {
+                    "description": "The channel's @handle, from the list or from the details. [search]",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "The video's id. [search]",
+                    "type": "string"
+                  },
+                  "language": {
+                    "description": "The language of the video's original sound, as a code (\"en-US\", \"ja\"): of the track YouTube marks as the original, else inferred from its automatic captions (language_source says which). Not known when neither says it. [streams]",
+                    "type": "string"
+                  },
+                  "language_source": {
+                    "description": "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all). [streams]",
+                    "type": "string"
+                  },
+                  "likes": {
+                    "description": "Like count (unknown when the channel hides it). [details]",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "likes_per_100_views": {
+                    "description": "Likes for every 100 views. [computed]",
+                    "type": "number"
+                  },
+                  "live": {
+                    "description": "Live now. [search]",
+                    "type": "boolean"
+                  },
+                  "live_end": {
+                    "description": "When a stream ended. [details]",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "live_start": {
+                    "description": "When a stream went live, or is scheduled to (also from the list for an upcoming stream). [details]",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "published": {
+                    "description": "Publish date and time, to the second. For a stream, when it went (or goes) live: YouTube's publish date falls before the start or after the end of a stream. [details]",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "rank": {
+                    "description": "Place in YouTube's order for this list (1 is first). [search]",
+                    "type": "number"
+                  },
+                  "resolution": {
+                    "description": "Height of the highest video stream (2160 for 4K); fetched only while used. The filter takes 1080, 1080p, 4k. [streams]",
+                    "type": "number"
+                  },
+                  "short": {
+                    "description": "A Short (listed in a Shorts shelf, or marked as one in its details). [search]",
+                    "type": "boolean"
+                  },
+                  "snippet": {
+                    "description": "The lines of the description the list showed. [search]",
+                    "type": "string"
+                  },
+                  "subscribers": {
+                    "description": "The channel's subscribers, as YouTube rounds them (\"1.66M\"); fetched only while used, kept per channel. [social]",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tags": {
+                    "description": "The uploader's tags (keywords). [details]",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "title": {
+                    "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
+                    "type": "string"
+                  },
+                  "title_search": {
+                    "description": "The title as the list showed it, when YouTube translated it (it differs from the original); empty when it does not; unknown until the details are fetched. [details]",
+                    "type": "string"
+                  },
+                  "url": {
+                    "description": "A plain watch link, ready for play. [search]",
+                    "type": "string"
+                  },
+                  "verified": {
+                    "description": "The channel has YouTube's verified (or official artist) badge. A list that does not say (a Shorts shelf, a channel's feed) leaves it to the request that gives the subscribers, made only while this field is used. [search]",
+                    "type": "boolean"
+                  },
+                  "views": {
+                    "description": "View count. Exact from a video's search row and from its details; a Short's search row gives it rounded (\"7.5K\") until its details are fetched (views_exact). [search]",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "views_exact": {
+                    "description": "Whether views is the exact count (false: rounded, as a Short's search row gives it). [search]",
+                    "type": "boolean"
+                  },
+                  "views_per_day": {
+                    "description": "Views divided by days since publishing (at least one day). [computed]",
+                    "type": "number"
+                  },
+                  "watching": {
+                    "description": "People watching now, for a stream that is live. [search]",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "url"
+                ],
+                "type": "object"
+              },
+              "objection": {
+                "description": "Why YouTube says that the video does not play (not in this country, an age check), in its words; null when it does not say so.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "start_s": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "url": {
+                "description": "Its link, with the start time the link given had (play starts there).",
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "next": {
             "description": "The cursor for the following page; null at the end of the results, or when the window's list is full.",
@@ -843,7 +1056,7 @@
         ],
         "type": "object"
       },
-      "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason."
+      "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason. The query may be a video's link or its bare ID: see query."
     },
     {
       "cli": "feed [--days <n>] [--limit <n>] [--show]",
@@ -4777,7 +4990,7 @@
             "type": "object"
           },
           "window": {
-            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, missing (what of the list could not be loaded, such as \"2 of 5 channels could not be loaded\", else null), details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
+            "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, named (after a search for a video's link or ID: where it starts, what YouTube says against playing it, or why an ID gave no video; else null), missing (what of the list could not be loaded, such as \"2 of 5 channels could not be loaded\", else null), details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only).",
             "type": "object"
           }
         },

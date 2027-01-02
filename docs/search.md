@@ -10,6 +10,28 @@ Nothing routes around a refusal: when YouTube answers with an HTTP error (a rate
 
 In the window, while the results are in YouTube's order (docs/table.md), a page is asked for when the user scrolls to within five rows of the end, and once, without scrolling, only when the window already shows the whole list. A page that adds no new video (YouTube repeating itself) ends the paging, so the app never keeps asking.
 
+## A video's link or ID
+
+A video's link in the search box lists that video instead of searching for the text. `crates/player/src/link.rs` is the one parser for links: the search (`typed`), `play` and the link copied before a click in the Dock (`canonical`) all use it.
+
+| In the box, or `search <query>`                                                                                                          | What happens                                                                                                                                                          | Requests               |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| A video's link: `watch` (parameters in any order), `youtu.be`, `shorts`, `live`, `embed`, on `www.`, `m.` or `music.`, with or without `https://` | That video as the only row, selected, with its details. Return or a double-click plays it, from the link's start time (`t=1500`, `t=1500s`, `t=25m`, `t=1h2m3s`, `start=`). | 1                      |
+| A bare ID (11 characters)                                                                                                                | The video with that ID first and selected, the search's results under it. When no video has the ID, the results alone.                                                 | 2                      |
+| A plain word of 11 letters (`programming`)                                                                                               | A search, as for any words.                                                                                                                                           | 1                      |
+| A link to a playlist, a channel or another page, or with a cut-off ID                                                                    | The window says what is not supported; the list stays.                                                                                                                | 0                      |
+| The link of a private or removed video                                                                                                   | The window says so in YouTube's words; the list stays.                                                                                                                | 1                      |
+
+- **The request is not an extra one.** It is the details request every listed row gets (docs/table.md), made before the row is listed, so the row needs none of its own. It is asked signed out: a private video of your own counts as private.
+- **Plain words are not looked up.** Letters in one case, or with a capital first, hyphens allowed: about one ID in 4,600 looks like that, and its link still works. Anything else with 11 of an ID's characters (`windows2000`, `GoodMorning`) costs the one small request.
+- **On top, whatever the sort and the filter.** The video asked for stays the first row, also where an earlier filter would hide it, until the sort or the filter is changed for this list.
+- **A video YouTube objects to** (not in this country, an age check) is listed, and the line under the table gives YouTube's reason. That reason is read from the answer to the signed-out request and can be missing; then it shows when the video is played.
+- **A bot check or rate limit** ends it: the search is not sent instead.
+
+## Why a title may not find its video
+
+YouTube shows some videos with a translated title. Checked signed out on 2027-01-01 with one such video: neither several words of the translated title nor all of it, nor most of the original title, brought it up on the pages looked at. YouTube's own results page for the same words left it out as well, and none of the results this app leaves out (playlists, channels) was a video. A phrase in quotation marks, from either title, did bring it up, listed under its original title. So it is YouTube's choice of results, not a lost row: put a phrase of the title in quotation marks, or paste the link.
+
 ## The candidates, measured
 
 One search for `mahler` on 2026-12-08, an Apple M3 Max on macOS 26, with the app's own copy of yt-dlp (the nightly build of 7 December 2026). Footprint is the peak physical footprint of the process that fetches (`/usr/bin/time -l`).

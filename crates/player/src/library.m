@@ -63,7 +63,7 @@ static NSTextField *small_label(void) {
   status = [NSMutableDictionary new];
   applied = typed = @"";
   search = [NSSearchField new];
-  search.placeholderString = @"Search YouTube";
+  search.placeholderString = @"Search YouTube, or paste a video\u2019s link";
   search.sendsWholeSearchString = YES;
   search.target = self;
   search.action = @selector(searchEntered:);
@@ -202,7 +202,7 @@ static NSTextField *small_label(void) {
 
 - (void)showStatus {
   NSMutableArray *parts = [NSMutableArray new];
-  for (NSString *k in @[ @"summary", @"missing", @"details", @"paging" ]) {
+  for (NSString *k in @[ @"summary", @"named", @"missing", @"details", @"paging" ]) {
     NSString *t = status[k];
     if (asked && [k isEqualToString:@"paging"]) t = @"Loading more\u2026";
     if ([t isKindOfClass:NSString.class] && t.length) [parts addObject:t];
@@ -548,6 +548,14 @@ void vf_library_enable(void) {
 }
 
 void vf_library_focus_search(void) { [lib focus:search]; }
+
+// The keyboard goes to the rows, unless someone types a filter.
+void vf_library_focus_rows(void) {
+  vf_on_main(^{
+    if (!lib || (lib->filter.currentEditor && lib.window.firstResponder == lib->filter.currentEditor)) return;
+    [lib.window makeFirstResponder:lib->grid.table];
+  });
+}
 
 // The text in the search field, or NULL. The caller frees it with vf_free.
 char *vf_library_query(void) {

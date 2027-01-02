@@ -171,6 +171,9 @@ pub struct Table {
     /// The filter was set before this list was: from the last time the app ran, or for an earlier list. The window then
     /// says that it hides rows (`filter_notice`).
     filter_kept: bool,
+    /// The list's first row is the video asked for by its link or id: shown on top and never filtered away, until the
+    /// sort or the filter is changed for this list.
+    pinned: bool,
 }
 
 impl Default for Table {
@@ -193,6 +196,7 @@ impl Table {
             fetching: true,
             revision: 0,
             filter_kept: false,
+            pinned: false,
         }
     }
 
@@ -212,6 +216,7 @@ impl Table {
     /// the sort and the filter this kind of list was left with.
     pub fn replace(&mut self, kind: ListKind, rows: Vec<Row>) {
         self.kind = Some(kind);
+        self.pinned = false;
         self.filter_kept = !self.setup().filter.is_empty();
         self.selected.clear();
         self.rows.clear();
@@ -221,6 +226,18 @@ impl Table {
         self.add(rows);
         self.rows.shrink_to_fit();
         self.resort();
+    }
+
+    /// Keep the list's first row on top, whatever the sort and the filter it came into, and select it.
+    pub fn pin_first(&mut self) {
+        self.pinned = true;
+        self.resort();
+        self.selected = self.rows.first().map(|r| r.id.clone()).into_iter().collect();
+    }
+
+    /// Whether the first row is kept on top (`pin_first`).
+    pub fn pinned(&self) -> bool {
+        self.pinned
     }
 
     /// Rows that continue the list (the next page): those not listed yet, at the end of the shown order when they match
@@ -402,6 +419,7 @@ impl Table {
     /// new order now. An empty list is YouTube's order.
     pub fn set_sort(&mut self, keys: Vec<SortKey>) {
         self.setup_mut().sort = keys;
+        self.pinned = false;
         self.revision += 1;
         self.resort();
     }
@@ -412,6 +430,7 @@ impl Table {
         let s = self.setup_mut();
         (s.filter_text, s.filter) = (text.trim().to_string(), filter);
         self.filter_kept = false;
+        self.pinned = false;
         self.revision += 1;
         self.resort();
         Ok(())
@@ -429,6 +448,7 @@ impl Table {
         let list = self.list();
         self.setups[list] = Setup::new(list);
         self.filter_kept = false;
+        self.pinned = false;
         self.revision += 1;
         self.resort();
     }
@@ -440,6 +460,16 @@ impl Table {
 
     /// The order a Re-sort would give.
     fn fresh_order(&self) -> Vec<u32> {
+        let mut v = self.sorted_matches();
+        if self.pinned && !self.rows.is_empty() {
+            v.retain(|&i| i != 0);
+            v.insert(0, 0);
+        }
+        v
+    }
+
+    /// The rows that match the filter, in the sort's order.
+    fn sorted_matches(&self) -> Vec<u32> {
         let now = rows::now_unix();
         let mut v: Vec<u32> = (0..self.rows.len() as u32)
             .filter(|&i| self.setup().filter.eval(&self.rows[i as usize], now) == Truth::Yes)
@@ -584,6 +614,7 @@ impl Table {
         if v.get("filter").is_some() {
             self.filter_kept = false;
         }
+        self.pinned = false;
         self.revision += 1;
         self.resort();
         Ok(())
@@ -853,6 +884,34 @@ mod tests {
         assert_eq!(ids(&t), [want[0].1, want[1].1, want[2].1, "d"], "the unknown one last");
         t.set_columns(parse_columns(&json!(["title", "language"])).unwrap());
         assert_eq!(t.copy(&["c"]), format!("Title\tLanguage\nApple\t{}\n", crate::lang::name("de")));
+    }
+
+    #[test]
+    fn the_video_asked_for_stays_on_top() {
+        let mut t = table();
+        t.set_sort(parse_sort(&json!(["-views"])).unwrap());
+        t.set_filter("views>=50").unwrap();
+        let rows = || vec![row("x", "Asked for", Some(7)), row("a", "A", Some(60)), row("b", "B", Some(70))];
+        t.replace(ListKind::Search("q".into()), rows());
+        assert_eq!(ids(&t), ["b", "a"]);
+        t.pin_first();
+        assert_eq!(
+            ids(&t),
+            ["x", "b", "a"],
+            "on top, though the filter and the sort of before say otherwise"
+        );
+        assert_eq!((t.selected(), t.stale()), (vec!["x"], 0));
+        t.append(vec![row("c", "C", Some(80))]);
+        t.resort();
+        assert_eq!(ids(&t), ["x", "c", "b", "a"]);
+        t.set_filter("views>=70").unwrap();
+        assert_eq!(ids(&t), ["c", "b"], "a filter typed for this list counts for every row");
+        t.pin_first();
+        t.set_sort(parse_sort(&json!(["views"])).unwrap());
+        assert_eq!(ids(&t), ["b", "c"], "and so does a sort");
+        t.pin_first();
+        t.replace(ListKind::Search("r".into()), rows());
+        assert_eq!(ids(&t), ["b"], "the next list has no such row");
     }
 
     #[test]

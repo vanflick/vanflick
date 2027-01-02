@@ -172,6 +172,7 @@ While the table is sorted or filtered, scrolling to the end no longer loads the 
 | `enrich` | `vanflick enrich [start\|stop\|status]` | The fetcher's progress; start (also after a refusal), stop. |
 | `cache` | `vanflick cache [status\|clear]` | The cache's size; clear it. |
 | `view` | `vanflick view save\|load\|delete <name>`, `view list`, `view export <name>` | Saved views. |
+| `search` | `vanflick search <link or ID>` | Lists that video, on top and selected ([docs/search.md](search.md)). |
 | `search` | `vanflick search <query> --youtube-filter` | A search with YouTube's own limits taken from the filter. |
 
 MCP has the same tools, since the MCP adapter generates its tools from the protocol's schema.
@@ -206,4 +207,4 @@ The window and these methods work on the same table, so a change from either sho
 
 The control takes its rows, columns and actions through one small set of functions (`vf_source` in `grid.h`).
 
-`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-lists.ts` tests New Videos, History and Watch Later with a made-up account; `table-failures.ts` tests what the window says when they cannot be loaded; `table-layout.ts` quits the app and opens it again to test the remembered layout; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.
+`packages/measure/src/table-gui.ts` tests all of this in the running app with real clicks and keys on synthetic answers; `table-lists.ts` tests New Videos, History and Watch Later with a made-up account; `table-failures.ts` tests what the window says when they cannot be loaded; `table-layout.ts` quits the app and opens it again to test the remembered layout; `table-links.ts` tests a video's link or ID in the search box; `table-shorts.ts` tests that Shorts get their channel, from their details and from an older cache; `table-scroll.ts` measures scrolling.
