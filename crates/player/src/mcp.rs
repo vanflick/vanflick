@@ -28,7 +28,7 @@ fn call_tool(g: &Global, name: &str, args: Value) -> Value {
     if !known {
         return json!({"isError": true, "content": [{"type": "text", "text": format!("unknown tool {name}")}]});
     }
-    if matches!(name, "play" | "search" | "feed" | "history" | "watch_later")
+    if matches!(name, "play" | "search" | "feed" | "history" | "watch_later" | "watched")
         && let Err(e) = ensure_app(g)
     {
         return json!({"isError": true, "content": [{"type": "text", "text": e}]});

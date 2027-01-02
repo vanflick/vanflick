@@ -1,5 +1,5 @@
 //! The table's layout, kept across restarts: the columns with their order and widths, the sort and the filter, in
-//! `layout.json` in the app's data folder, one layout for each kind of list (search, new videos, history, Watch Later). It is not in `state.json`, whose writer (options.rs) keeps only the playback
+//! `layout.json` in the app's data folder, one layout for each kind of list (search, new videos, watched, history, Watch Later). It is not in `state.json`, whose writer (options.rs) keeps only the playback
 //! options and drops every other key, and never in the settings folder. Search words are never written: the file holds
 //! what the filter bar says, nothing of the search field and nothing of the listed videos.
 //!

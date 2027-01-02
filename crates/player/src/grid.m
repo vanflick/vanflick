@@ -354,8 +354,6 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   hm.delegate = self;
   header.menu = hm;
   NSMenu *rm = [NSMenu new];
-  [rm addItemWithTitle:@"Play" action:@selector(playClicked:) keyEquivalent:@""].target = self;
-  [rm addItemWithTitle:@"Copy" action:@selector(copyClicked:) keyEquivalent:@""].target = self;
   rm.autoenablesItems = NO;
   rm.delegate = self;
   t.menu = rm;
@@ -418,7 +416,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
     if ([selected containsObject:@(order[r])]) [at addIndex:(NSUInteger)r];
   if (![at isEqualToIndexSet:_table.selectedRowIndexes]) [_table selectRowIndexes:at byExtendingSelection:NO];
   if (generation != old) {
-    if (_count) [_table scrollRowToVisible:0];
+    if (_count && ![state[@"shrunk"] boolValue]) [_table scrollRowToVisible:0];
     seenFirst = -1;  // tell the new list what is on screen
   }
   VFGridTable *t = (VFGridTable *)_table;
@@ -531,6 +529,29 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 }
 - (void)rowPicked:(id)sender { [self openRow:_table.clickedRow]; }  // -1 on a header
 - (void)playClicked:(id)sender { [self openRow:_table.clickedRow]; }
+- (void)sendItem:(NSMenuItem *)i { [self.owner grid:self send:i.representedObject]; }
+// The menu of the row under the click.
+- (void)fillRowMenu:(NSMenu *)m {
+  [m removeAllItems];
+  NSInteger r = _table.clickedRow;
+  NSDictionary *d = r >= 0 && r < _count ? [self act:@{@"do" : @"row", @"row" : @(order[r])}] : @{};
+  NSMenuItem * (^add)(NSString *, SEL, NSString *) = ^(NSString *title, SEL action, NSString *command) {
+    NSMenuItem *i = [m addItemWithTitle:title action:action keyEquivalent:@""];
+    i.target = self;
+    i.representedObject = command;
+    i.enabled = d[@"id"] != nil;
+    return i;
+  };
+  NSString *from = [d[@"from"] isKindOfClass:NSString.class] ? d[@"from"] : nil;
+  add(from ? [@"Play from " stringByAppendingString:from] : @"Play", @selector(playClicked:), nil);
+  if (from) add(@"Play from the Beginning", @selector(sendItem:), [@"begin:" stringByAppendingString:d[@"id"]]);
+  [m addItem:NSMenuItem.separatorItem];
+  add(@"Copy", @selector(copyClicked:), nil);
+  NSArray<NSString *> *watched = d[@"watched"];
+  if (!watched.count) return;
+  NSString *title = watched.count == 1 ? @"Remove from Watched" : [NSString stringWithFormat:@"Remove %lu from Watched", (unsigned long)watched.count];
+  add(title, @selector(sendItem:), [@"forget:" stringByAppendingString:[watched componentsJoinedByString:@","]]);
+}
 - (void)copyClicked:(id)sender {
   NSInteger r = _table.clickedRow;
   if (r >= 0 && ![_table isRowSelected:r]) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO];
@@ -581,7 +602,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
 }
 - (void)menuNeedsUpdate:(NSMenu *)m {
   if (m == _table.menu) {
-    for (NSMenuItem *i in m.itemArray) i.enabled = _table.clickedRow >= 0;
+    [self fillRowMenu:m];
     return;
   }
   [m removeAllItems];

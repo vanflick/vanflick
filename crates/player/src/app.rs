@@ -193,6 +193,7 @@ fn stop_locked(c: &mut Ctl) {
 /// Ask the player to stop and wait until its process is gone (it is killed if it does not exit within 3 s). The video
 /// window stays, for the next player.
 fn end_player(c: &mut Ctl) {
+    note_watched(crate::watched::end());
     remember_locked(c);
     c.loaded_key = None;
     let Some(mut p) = c.player.take() else { return };
@@ -209,6 +210,15 @@ fn end_player(c: &mut Ctl) {
     let _ = p.child.kill();
     let _ = p.child.wait();
     let _ = std::fs::remove_file(&p.socket);
+}
+
+/// The watched list changed with the video that plays: so does its row, wherever it is listed.
+fn note_watched(s: crate::watched::Stepped) {
+    match s {
+        Ok(None) => {}
+        Ok(Some((id, w))) => update_row(&id, |r| r.watched = Some(Box::new(w))),
+        Err(e) => log(&e),
+    }
 }
 
 /// Counts players started and ended, so an old player's events never change a newer player's video.
@@ -237,6 +247,7 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
             Some("shape") => ffi::video_shape(v["aspect"].as_f64().unwrap_or(0.0)),
             Some("at") => {
                 if let Some(s) = v["position_s"].as_f64() {
+                    note_watched(crate::watched::at(s, v["length_s"].as_f64().unwrap_or(0.0)));
                     if let Some(p) = PLACE.lock().unwrap().as_mut() {
                         p.at_s = s;
                     }
@@ -247,8 +258,15 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                 }
             }
             Some("jump") => ffi::video_jump(v["text"].as_str().unwrap_or(""), v["forward"] == true),
-            Some("state") => ffi::bar_state(v["state"].as_str().unwrap_or(""), v["speed"].as_f64().unwrap_or(1.0)),
-            Some("about") => ffi::bar_about(&v.to_string()),
+            Some("state") => {
+                let state = v["state"].as_str().unwrap_or("");
+                ffi::bar_state(state, v["speed"].as_f64().unwrap_or(1.0));
+                note_watched(crate::watched::state(state));
+            }
+            Some("about") => {
+                ffi::bar_about(&v.to_string());
+                crate::watched::about(&v);
+            }
             Some("failed") => {
                 tableview::set_playing(None);
                 ffi::bar_state("", 1.0);
@@ -355,9 +373,9 @@ fn start_player(c: &Ctl) -> Result<Player, String> {
 fn play(params: &Value) -> Result<Value, String> {
     let url = params.get("url").and_then(Value::as_str).ok_or("play needs url")?;
     let source = link::source(url)?;
-    let params = &with_links_start(params);
-    let codec = params.get("codec").and_then(Value::as_str).unwrap_or("auto");
-    if !["auto", "vp9", "h264", "av1"].contains(&codec) {
+    let mut params = with_links_start(params);
+    let codec = params.get("codec").and_then(Value::as_str).unwrap_or("auto").to_string();
+    if !["auto", "vp9", "h264", "av1"].contains(&codec.as_str()) {
         return Err(format!("unknown codec {codec}"));
     }
     // The cache keeps every stream the extractor listed, so one entry per link serves every codec and quality.
@@ -367,6 +385,18 @@ fn play(params: &Value) -> Result<Value, String> {
     };
     // The video's window says from now on what becomes of it; the results stay as they are.
     let id = key.as_deref().and_then(link::video_id);
+    // `goes_on`: the same showing of the video, in a new player process (not for clients).
+    let mut take = |k: &str| params.as_object_mut().and_then(|o| o.remove(k)) == Some(json!(true));
+    let (resume, goes_on) = (take("resume"), take("goes_on"));
+    let mut from = None;
+    if let Some(id) = id.filter(|_| resume && params["start_s"].is_null()) {
+        note_watched(crate::watched::flush()); // it may be the one that plays
+        from = crate::watched::resume_at(id).inspect_err(|e| log(e)).ok().flatten();
+        if let Some(s) = from {
+            params["start_s"] = json!(s);
+        }
+    }
+    let params = &params;
     let (title, aspect) = match (&source, id.and_then(|i| table().row(i).cloned())) {
         (_, Some(r)) => (r.title().to_string(), r.is_short().then_some(9.0 / 16.0)),
         (link::Source::Direct { title, .. }, None) => (title.clone(), None),
@@ -374,9 +404,12 @@ fn play(params: &Value) -> Result<Value, String> {
     };
     let mut c = ctl().lock().unwrap();
     ffi::video_open(&window_title(&title), aspect);
-    ffi::video_message("Loading…");
+    ffi::video_message(&match from {
+        Some(s) => format!("Going on from {}…", crate::rows::clock_down(s)),
+        None => "Loading…".into(),
+    });
     tableview::set_playing(id); // before the player can say that it failed
-    let started = start_video(&mut c, params, key.clone());
+    let started = start_video(&mut c, params, key.clone(), &title, goes_on);
     if started.is_err() {
         tableview::set_playing(None);
         ffi::video_message("This video could not be played.");
@@ -406,7 +439,7 @@ fn window_title(title: &str) -> String {
 }
 
 /// Have the player play what `play` was given; `key` is the link in the cache of resolved streams.
-fn start_video(c: &mut Ctl, params: &Value, key: Option<String>) -> Result<Value, String> {
+fn start_video(c: &mut Ctl, params: &Value, key: Option<String>, title: &str, goes_on: bool) -> Result<Value, String> {
     // `mute` mutes this video only. The app's own mute changes only with the volume method (or the settings at start):
     // a muted test play once left every later video silent, clicked results included.
     let mute = play_mute(params, c.prefs.mute);
@@ -417,6 +450,8 @@ fn start_video(c: &mut Ctl, params: &Value, key: Option<String>) -> Result<Value
         kept["mute"] = json!(mute);
         let at_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0);
         *PLACE.lock().unwrap() = Some(Place { params: kept, at_s });
+        let id = key.as_deref().and_then(link::video_id);
+        note_watched(crate::watched::begin(id, title, at_s, goes_on));
     }
     if let Some(cancel) = c.search_cancel.take() {
         cancel.store(true, Relaxed); // an extractor job still running stops now
@@ -472,6 +507,9 @@ fn set_options(params: &Value) -> Result<Value, String> {
     if changed.contains(&"keep_on_top") {
         ffi::video_on_top(c.prefs.keep_on_top);
     }
+    if changed.contains(&"remember_watched") {
+        crate::watched::remember(c.prefs.remember_watched);
+    }
     if changed.contains(&"codec") {
         place_set("codec", Value::Null); // the menu's codec replaces the one asked for this video
     }
@@ -490,7 +528,7 @@ fn set_options(params: &Value) -> Result<Value, String> {
             let chosen = st.pointer("/stream/audio_chosen").cloned();
             end_player(&mut c); // the window stays for the new one
             drop(c);
-            play(&json!({"url": url, "start_s": at, "mute": muted, "audio_chosen": chosen}))?;
+            play(&json!({"url": url, "start_s": at, "mute": muted, "audio_chosen": chosen, "goes_on": true}))?;
             c = ctl().lock().unwrap();
             for k in &changed {
                 applied[*k] = json!("now");
@@ -534,7 +572,14 @@ fn menu_command(cmd: &str) {
             }
         }
         "menu:close" => MENU_OPEN.store(false, Relaxed),
-        _ if cmd.starts_with("pick:") => pick(&cmd[5..]),
+        _ if cmd.starts_with("pick:") => pick(&cmd[5..], None),
+        _ if cmd.starts_with("begin:") => pick(&cmd[6..], Some(0.0)),
+        "watched" => from_window("watched", &json!({"show": true})),
+        "watched:clear" => from_window("watched", &json!({"action": "clear"})),
+        _ if cmd.starts_with("forget:") => {
+            let ids: Vec<&str> = cmd[7..].split(',').collect();
+            from_window("watched", &json!({"action": "remove", "ids": ids}));
+        }
         // The bar: a place in seconds, and a volume.
         _ if cmd.starts_with("goto:") => {
             if let Ok(s) = cmd[5..].parse::<f64>() {
@@ -1769,6 +1814,69 @@ fn list_account(method: &str, limit: u32, results: &[SearchResult], show: bool, 
     json!({"list": method, "results": rows_json(&rows), "extractor_ms": ms})
 }
 
+/// The `watched` method: the watched list (watched.rs), and the window with it.
+fn watched_method(params: &Value) -> Result<Value, String> {
+    use crate::watched;
+    note_watched(watched::flush()); // the place of the video that plays
+    watched::purge_old()?;
+    let show = params["show"] == true;
+    let mut p = params.clone();
+    if show && p["limit"].is_null() {
+        p["limit"] = json!(MAX_ROWS);
+    }
+    let (v, rows) = watched::method(&p).inspect_err(|e| {
+        if show {
+            ffi::window_message(e);
+            show_window();
+        }
+    })?;
+    match p["action"].as_str().unwrap_or("list") {
+        "list" if show => list_watched(rows, v["total"].as_u64().unwrap_or(0) as usize),
+        "list" => {}
+        "remove" => forget_rows(&watched::ids_of(&p)?),
+        _ => {
+            let all: Vec<String> = table().ids().map(str::to_string).collect();
+            forget_rows(&all);
+        }
+    }
+    Ok(v)
+}
+
+/// The watched list in the window.
+fn list_watched(rows: Vec<Row>, total: usize) {
+    let mut c = ctl().lock().unwrap();
+    let (n, on) = (rows.len(), crate::watched::remembers());
+    replace_list(&mut c, ListKind::Watched, rows);
+    let cut = (n < total).then(|| format!("The last {n} of {total} are listed"));
+    let off = (!on && n > 0).then(|| "What you watch now is not remembered".to_string());
+    c.list_missing = Some(cut.into_iter().chain(off).collect::<Vec<_>>().join(" · ")).filter(|t| !t.is_empty());
+    ffi::library_sync(Some(""));
+    push_status(&c);
+    ffi::window_message(match (n, on) {
+        (0, true) => "Nothing watched yet. A video is listed here once it has played for 10 seconds.",
+        (0, false) => "What you watch is not remembered (Remember Watched Videos in the menu is off).",
+        _ => "",
+    });
+    show_window();
+}
+
+/// These entries are gone: out of the watched list in the window; rows of other lists stay, without what it said.
+fn forget_rows(ids: &[String]) {
+    let c = ctl().lock().unwrap();
+    if matches!(table().kind, Some(ListKind::Watched)) {
+        table().remove(ids);
+        ffi::library_sync(None);
+        push_status(&c);
+        if table().loaded() == 0 {
+            ffi::window_message("Nothing is in the list any more.");
+        }
+    } else {
+        for id in ids {
+            update_row(id, |r| r.watched = None);
+        }
+    }
+}
+
 /// Debug builds only: a made-up account's list from the folder in <PREFIX>_ACCOUNT_REPLAY (`history.json`,
 /// `watch_later.json`, as the extractor answers), so the window can be tested without signing in. A list without its file
 /// is asked of the settings' extractor (a stand-in, in a test), so its failures can be tested too.
@@ -1798,12 +1906,12 @@ fn load_more(params: &Value) {
 }
 
 /// Play a video of the window's list, named by its id: the row's own video, whatever is listed by the time this runs.
-/// The one listed for its link starts where that link says.
-fn pick(id: &str) {
+/// The one listed for its link starts where that link says, another one goes on where it was stopped; `start_s` comes first.
+fn pick(id: &str, start_s: Option<f64>) {
     let named = ctl().lock().unwrap().window_search.as_ref().and_then(|w| w.named.clone());
     let named = named.filter(|u| link::video_id(u) == Some(id));
     match named.or_else(|| link::canonical(&format!("https://www.youtube.com/watch?v={id}"))) {
-        Some(url) => from_window("play", &json!({"url": url})),
+        Some(url) => from_window("play", &json!({"url": url, "start_s": start_s, "resume": true})),
         None => log("pick: not a video id"),
     }
 }
@@ -1845,9 +1953,15 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         None => c.list_limit.map(|l| format!("The first {l} are listed")).unwrap_or_default(),
         _ => String::new(),
     };
-    let stopped = c.fetcher.stopped.as_ref().and_then(|s| s["reason"].as_str());
+    let stopped = c
+        .fetcher
+        .stopped
+        .as_ref()
+        .and_then(|s| s["reason"].as_str())
+        .filter(|_| t.fetches());
     let details = match stopped {
         Some(why) => format!("Details stopped: {why}"),
+        None if !t.fetches() => String::new(),
         None if c.fetcher.paused => "Details paused".into(),
         None if c.fetcher.cancel.is_some() => {
             let used = crate::enrich::Wants::of(&t.used_fields());
@@ -1871,7 +1985,7 @@ fn window_status(c: &Ctl, t: &Table) -> Value {
         "named": w.and_then(|w| w.note.as_deref()),
         "missing": c.list_missing,
         "details": details,
-        "details_stopped": stopped.is_some() || c.fetcher.paused,
+        "details_stopped": t.fetches() && (stopped.is_some() || c.fetcher.paused),
         "paging": paging,
         "more": more,
         "loading": w.is_some_and(|w| w.loading),
@@ -2043,7 +2157,7 @@ fn rows_method(params: &Value) -> Result<Value, String> {
         "summary": t.summary(),
     });
     if cells {
-        let states = |r: &Row| fields.iter().map(|&f| r.cell_state(f, now, t.fetching).name()).collect::<Vec<_>>();
+        let states = |r: &Row| fields.iter().map(|&f| r.cell_state(f, now, t.loading()).name()).collect::<Vec<_>>();
         v["states"] = json!(shown().map(states).collect::<Vec<_>>());
     }
     Ok(v)
@@ -2108,7 +2222,7 @@ const FAILURES_TO_STOP: u32 = 3;
 /// The original sound's language and the number of dubs in yt-dlp's answer: the original track, else the automatic
 /// captions (yt-dlp gives a lone track their language, unmarked). A described track ("en-desc") is no language of its
 /// own.
-fn spoken_in(formats: &[crate::extractor::Format], captions: &[String]) -> (Option<(Box<str>, crate::rows::LanguageFrom)>, u32) {
+pub fn spoken_in(formats: &[crate::extractor::Format], captions: &[String]) -> (Option<(Box<str>, crate::rows::LanguageFrom)>, u32) {
     let tracks = formats.iter().filter(|f| f.has_audio()).filter_map(|f| {
         let l = f.language.as_deref()?;
         (!l.ends_with("-desc")).then_some((l, f.language_preference == Some(crate::extractor::ORIGINAL)))
@@ -2229,11 +2343,14 @@ fn seed_from_play(r: &crate::extractor::Resolved, cache: Option<&Path>) {
     });
 }
 
-/// Fill rows from the cache (no request): what was fetched in the last 30 days, and channels' subscribers. Before they
+/// Fill rows from what this Mac knows (no request): whether and how far they were watched, and from the cache what was fetched in the last 30 days, and channels' subscribers. Before they
 /// are listed, so the sort and the filter place them by what the cache knows.
 fn seed_from_cache(c: &mut Ctl, rows: &mut [Row]) {
     if rows.is_empty() {
         return;
+    }
+    if let Err(e) = crate::watched::known(rows) {
+        log(&e);
     }
     let cache = crate::cache::Cache::open(&crate::cache::path()).inspect_err(|e| log(e)).ok();
     let now = crate::rows::now_unix();
@@ -2324,7 +2441,7 @@ fn channel_arrived(id: &str, cache: Option<&crate::cache::Cache>, channels: &mut
 fn kick_fetcher(c: &mut Ctl) {
     let f = &c.fetcher;
     let t = table();
-    if f.cancel.is_some() || f.stopped.is_some() || f.paused || t.loaded() == 0 {
+    if f.cancel.is_some() || f.stopped.is_some() || f.paused || t.loaded() == 0 || !t.fetches() {
         return;
     }
     let w = crate::enrich::Wants::of(&t.used_fields());
@@ -2353,7 +2470,8 @@ fn fetch_worker(cancel: Arc<AtomicBool>) {
             } else {
                 let t = table();
                 let w = crate::enrich::Wants::of(&t.used_fields());
-                crate::enrich::next_job(&t, w, &c.fetcher.tried, &c.fetcher.channels, now)
+                let next = |t: &Table| crate::enrich::next_job(t, w, &c.fetcher.tried, &c.fetcher.channels, now);
+                t.fetches().then(|| next(&t)).flatten()
             };
             let Some((id, source)) = job else {
                 // Only the current worker clears the state: one told to stop may end after a new one started.
@@ -2478,7 +2596,10 @@ fn fetcher_status(c: &mut Ctl) -> Value {
     } else {
         "idle"
     };
-    let p = crate::enrich::pending(&t, w, &f.tried, &f.channels, now);
+    let p = match t.fetches() {
+        true => crate::enrich::pending(&t, w, &f.tried, &f.channels, now),
+        false => [0; 3],
+    };
     let wait = f.budget.wait(Instant::now());
     json!({
         "state": state,
@@ -2590,7 +2711,8 @@ fn forward(method: &str, params: &Value) -> Result<Value, String> {
 
 /// Play the video whose player process died from where it was.
 fn go_on() -> Result<Value, String> {
-    let lost = ctl().lock().unwrap().lost.take().ok_or("nothing is playing")?;
+    let mut lost = ctl().lock().unwrap().lost.take().ok_or("nothing is playing")?;
+    lost["goes_on"] = json!(true);
     play(&lost)
 }
 
@@ -2615,6 +2737,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "search" => search(params).map_err(fail),
         "feed" => feed(params).map_err(fail),
         "history" | "watch_later" => account_list(method, params).map_err(fail),
+        "watched" => watched_method(params).map_err(fail),
         "resume" | "toggle" if ctl().lock().unwrap().lost.is_some() => go_on().map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
@@ -2709,6 +2832,7 @@ fn watch_player() {
         let socket = p.socket.clone();
         c.player = None;
         let _ = std::fs::remove_file(&socket);
+        note_watched(crate::watched::end());
         tableview::set_playing(None);
         ffi::bar_state("", 1.0);
         match status.code() {
@@ -2767,7 +2891,7 @@ fn clipboard_action() {
     match url.filter(|u| !is_loaded(u)) {
         Some(url) => {
             let start = link::start_seconds(&url);
-            from_window("play", &json!({"url": url, "start_s": start}));
+            from_window("play", &json!({"url": url, "start_s": start, "resume": true}));
         }
         None => {
             let dir = {
@@ -2921,6 +3045,10 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     tableview::init(&config_dir);
     crate::layout::start();
     let keep_on_top = prefs.keep_on_top;
+    crate::watched::set_up(prefs.remember_watched, settings.watched.keep_days);
+    if settings.watched.keep_days > 0 {
+        std::thread::spawn(|| crate::watched::purge_old().inspect_err(|e| log(e)));
+    }
     let signin = settings.signin.enabled;
     let audible = [prefs.volume, settings.player.volume.clamp(0.0, 1.0)]
         .into_iter()

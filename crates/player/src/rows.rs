@@ -57,6 +57,8 @@ pub enum Source {
     Streams,
     /// Worked out from other fields.
     Computed,
+    /// The watched list on this Mac (watched.rs); nothing is fetched for it.
+    Watched,
 }
 
 impl Source {
@@ -67,6 +69,7 @@ impl Source {
             Source::Social => "social",
             Source::Streams => "streams",
             Source::Computed => "computed",
+            Source::Watched => "watched",
         }
     }
     /// A bit for `Row::unavailable` and `Row::failed` (only the fetched sources have one).
@@ -75,7 +78,7 @@ impl Source {
             Source::Details => 1,
             Source::Social => 2,
             Source::Streams => 4,
-            Source::Search | Source::Computed => 0,
+            Source::Search | Source::Computed | Source::Watched => 0,
         }
     }
     /// Fetched only while something uses the field (a shown column, the filter or the sort).
@@ -540,6 +543,66 @@ pub const FIELDS: &[Field] = &[
         shown: false,
         get: |r, _| r.details.as_ref().map_or(Val::Unknown, |d| Val::Date(d.fetched, 0)),
     },
+    Field {
+        name: "watched",
+        aliases: &[],
+        title: "Watched",
+        kind: Kind::Bool,
+        source: Source::Watched,
+        description: "The video is in the watched list: it was played in this app (is:watched, !is:watched).",
+        shown: false,
+        get: |r, _| Val::Bool(r.watched.is_some()),
+    },
+    Field {
+        name: "percent_watched",
+        aliases: &["percent", "progress"],
+        title: "% Watched",
+        kind: Kind::Number,
+        source: Source::Watched,
+        description: "How far the video was watched in this app, in percent; 100 when it was seen to the end.",
+        shown: false,
+        get: |r, _| opt_n(r.watched.as_ref().and_then(|w| w.percent())),
+    },
+    Field {
+        name: "stopped_at",
+        aliases: &["stopped"],
+        title: "Stopped at",
+        kind: Kind::Seconds,
+        source: Source::Watched,
+        description: "Where the video was stopped the last time; playing it from the table goes on there.",
+        shown: false,
+        get: |r, _| opt_n(r.watched.as_ref().and_then(|w| w.at_s).map(f64::floor)),
+    },
+    Field {
+        name: "last_watched",
+        aliases: &["watched_on"],
+        title: "Last watched",
+        kind: Kind::Date,
+        source: Source::Watched,
+        description: "When the video was last watched in this app.",
+        shown: false,
+        get: |r, _| r.watched.as_ref().map_or(Val::Unknown, |w| Val::Date(w.last, 0)),
+    },
+    Field {
+        name: "finished",
+        aliases: &[],
+        title: "Finished",
+        kind: Kind::Bool,
+        source: Source::Watched,
+        description: "The video was seen to the end: the last 5 percent, but at least 30 seconds and at most 3 minutes; only the last 5 percent of one under 2 minutes.",
+        shown: false,
+        get: |r, _| opt_b(r.watched.as_ref().map(|w| w.finished())),
+    },
+    Field {
+        name: "times_watched",
+        aliases: &["times"],
+        title: "Times",
+        kind: Kind::Count,
+        source: Source::Watched,
+        description: "How often the video was watched in this app.",
+        shown: false,
+        get: |r, _| opt_n(r.watched.as_ref().map(|w| w.times)),
+    },
 ];
 
 /// The JSON type of a field's value.
@@ -630,6 +693,8 @@ pub struct Row {
     pub details: Option<Box<Details>>,
     pub social: Option<Box<Social>>,
     pub streams: Option<Box<Streams>>,
+    /// What the watched list on this Mac says about it.
+    pub watched: Option<Box<Watched>>,
     /// Sources (`Source::bit`) YouTube answered with nothing for this video (removed, private): never known.
     pub unavailable: u8,
     /// Sources whose request failed this session: not known, and not asked again until `enrich start`.
@@ -721,6 +786,18 @@ pub struct Streams {
     pub language_asked: bool,
 }
 
+/// An entry of the watched list (watched.rs), without what the row has already.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Watched {
+    /// When it was last watched (seconds since 1970).
+    pub last: i64,
+    /// Where it stopped, and how long it is; None for a live stream.
+    pub at_s: Option<f64>,
+    pub length_s: Option<f64>,
+    pub times: u32,
+    pub language: Option<(Box<str>, LanguageFrom)>,
+}
+
 /// How a video's language is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -808,7 +885,9 @@ impl Row {
     }
     /// The original sound's language, and how it is known.
     pub fn language(&self) -> Option<(&str, LanguageFrom)> {
-        self.streams.as_ref()?.language.as_ref().map(|(l, from)| (&**l, *from))
+        let own = self.streams.as_ref().and_then(|s| s.language.as_ref());
+        let kept = || self.watched.as_ref()?.language.as_ref();
+        own.or_else(kept).map(|(l, from)| (&**l, *from))
     }
     /// More about a cell, for its tooltip and VoiceOver: how sure the language is. Only `has_note` fields have one.
     pub fn note(&self, f: usize) -> &'static str {
@@ -869,7 +948,7 @@ impl Row {
             Source::Social if FIELDS[f].name == "verified" => self.social.as_ref().is_some_and(|s| s.verified_asked),
             Source::Social => self.social.as_ref().is_some_and(|s| s.fetched != 0),
             Source::Streams => self.streams.as_ref().is_some_and(|s| s.language_asked || !sound),
-            Source::Search | Source::Computed => true,
+            Source::Search | Source::Computed | Source::Watched => true,
         };
         if fetched && sound && FIELDS[f].name != "dubs" {
             // The video has a language; YouTube's answer just does not say which.
@@ -963,6 +1042,11 @@ pub fn has_note(f: usize) -> bool {
 /// Numbers and lengths line up on the right.
 pub fn right_aligned(f: usize) -> bool {
     matches!(FIELDS[f].kind, Kind::Count | Kind::Number | Kind::Seconds)
+}
+
+/// The same of a position, which is not rounded up: what was reached.
+pub fn clock_down(secs: f64) -> String {
+    clock(secs.floor())
 }
 
 /// "1:23:45" or "4:05".

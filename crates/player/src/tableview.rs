@@ -108,8 +108,10 @@ extern "C" fn cell_fn(generation: u64, row: u32, field: c_int, out: *mut c_char,
             f if (NOTE..NOTE + FIELDS.len() as c_int).contains(&f) => (r.note((f - NOTE) as usize).to_string(), 0),
             f if (0..FIELDS.len() as c_int).contains(&f) => {
                 let (f, now) = (f as usize, rows::now_unix());
-                match r.cell_state(f, now, t.fetching) {
+                match r.cell_state(f, now, t.loading()) {
                     CellState::Known => (one_line(&rows::cell_text(&r.get(f, now), FIELDS[f].kind)), 0),
+                    // Most videos were never watched here: an empty cell says it.
+                    _ if FIELDS[f].source == rows::Source::Watched => (String::new(), 0),
                     s => (String::new(), s as c_int),
                 }
             }
@@ -142,6 +144,7 @@ fn state_json(t: &Table) -> Value {
         "list_title": title,
         "filter": t.filter_text(),
         "arranged": t.arranged(),
+        "shrunk": t.shrunk,
         "sort": t.sort().iter().map(|k| json!({"f": k.field, "descending": k.descending})).collect::<Vec<_>>(),
         "columns": t.columns().iter().map(|c| json!({
             "f": c.field, "title": FIELDS[c.field].title, "about": FIELDS[c.field].description, "right": rows::right_aligned(c.field), "note": rows::has_note(c.field),
@@ -267,6 +270,22 @@ fn act(t: &mut Table, v: &Value) -> (Value, bool) {
             t.select(&ids.iter().map(|s| &**s).collect::<Vec<_>>());
             (json!({}), false)
         }
+        // The menu of the row under the click, which is for the whole selection when the row is in it.
+        "row" => {
+            let Some(r) = v["row"].as_u64().and_then(|i| t.row_by_index(i as u32)) else {
+                return fail("no such row".into());
+            };
+            let selected = t.selected();
+            let ids = if selected.contains(&&*r.id) { selected } else { vec![&*r.id] };
+            let watched: Vec<&str> = ids
+                .iter()
+                .copied()
+                .filter(|id| t.row(id).is_some_and(|r| r.watched.is_some()))
+                .collect();
+            let from = r.watched.as_ref().and_then(|w| w.resume_s()).map(rows::clock_down);
+            (json!({"id": r.id, "from": from, "watched": watched}), false)
+        }
+        "remembers" => (json!({"on": crate::watched::remembers()}), false),
         "copy" => (json!({"text": t.copy(&t.selected())}), false),
         "state" => (json!({"state": state_json(t)}), false),
         // Every field, for the list of columns to show.

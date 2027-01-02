@@ -75,7 +75,7 @@
   },
   "methods": [
     {
-      "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
+      "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--resume] [--mute] [--no-wait]",
       "name": "play",
       "params": {
         "additionalProperties": false,
@@ -92,6 +92,11 @@
           },
           "mute": {
             "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it.",
+            "type": "boolean"
+          },
+          "resume": {
+            "default": false,
+            "description": "Go on where the watched list says that this video was stopped, as a double-click in the window does, unless start_s or the link names a start. One that was seen to the end, or stopped in its first 10 seconds, starts at the beginning.",
             "type": "boolean"
           },
           "start_s": {
@@ -325,7 +330,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -399,6 +404,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -838,6 +847,10 @@
                     "description": "Length in seconds; unknown for a stream that is live now. [search]",
                     "type": "number"
                   },
+                  "finished": {
+                    "description": "The video was seen to the end: the last 5 percent, but at least 30 seconds and at most 3 minutes; only the last 5 percent of one under 2 minutes. [watched]",
+                    "type": "boolean"
+                  },
                   "fps": {
                     "description": "Highest frame rate; fetched only while used. [streams]",
                     "type": "number"
@@ -856,6 +869,11 @@
                   },
                   "language_source": {
                     "description": "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all). [streams]",
+                    "type": "string"
+                  },
+                  "last_watched": {
+                    "description": "When the video was last watched in this app. [watched]",
+                    "format": "date-time",
                     "type": "string"
                   },
                   "likes": {
@@ -881,6 +899,10 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "percent_watched": {
+                    "description": "How far the video was watched in this app, in percent; 100 when it was seen to the end. [watched]",
+                    "type": "number"
+                  },
                   "published": {
                     "description": "Publish date and time, to the second. For a stream, when it went (or goes) live: YouTube's publish date falls before the start or after the end of a stream. [details]",
                     "format": "date-time",
@@ -902,6 +924,10 @@
                     "description": "The lines of the description the list showed. [search]",
                     "type": "string"
                   },
+                  "stopped_at": {
+                    "description": "Where the video was stopped the last time; playing it from the table goes on there. [watched]",
+                    "type": "number"
+                  },
                   "subscribers": {
                     "description": "The channel's subscribers, as YouTube rounds them (\"1.66M\"); fetched only while used, kept per channel. [social]",
                     "minimum": 0,
@@ -913,6 +939,11 @@
                       "type": "string"
                     },
                     "type": "array"
+                  },
+                  "times_watched": {
+                    "description": "How often the video was watched in this app. [watched]",
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "title": {
                     "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
@@ -942,6 +973,10 @@
                   "views_per_day": {
                     "description": "Views divided by days since publishing (at least one day). [computed]",
                     "type": "number"
+                  },
+                  "watched": {
+                    "description": "The video is in the watched list: it was played in this app (is:watched, !is:watched). [watched]",
+                    "type": "boolean"
                   },
                   "watching": {
                     "description": "People watching now, for a stream that is live. [search]",
@@ -1225,6 +1260,143 @@
         "type": "object"
       },
       "summary": "New videos from the subscribed channels (their public feeds; no account). A feed that cannot be loaded gives the videos it had the last time (kept_from). Subscribe with: add channel --url <address>."
+    },
+    {
+      "cli": "watched [list] [--limit <n>] [--offset <n>] [--show] | watched remove <id or link>... | watched clear",
+      "name": "watched",
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "list",
+            "enum": [
+              "list",
+              "remove",
+              "clear"
+            ]
+          },
+          "ids": {
+            "description": "For remove: video ids or links.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "description": "Entries to give: 100 without it, 500 with show.",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Entries to skip, the last watched first.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "description": "Also list them in the app's window and bring it forward.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "keep_days": {
+            "description": "Entries older than this many days are removed (watched.keep_days); null: none is.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remembers": {
+            "description": "Whether what is played now goes into the list (options.remember_watched).",
+            "type": "boolean"
+          },
+          "removed": {
+            "description": "After remove and clear: how many entries there were.",
+            "type": "integer"
+          },
+          "total": {
+            "description": "Entries in the whole list.",
+            "type": "integer"
+          },
+          "videos": {
+            "items": {
+              "description": "One video (rows.rs). A field whose value is not known yet is left out.",
+              "properties": {
+                "channel": {
+                  "description": "The channel's name. A Shorts shelf does not give it: a Short's comes with its details. [search]",
+                  "type": "string"
+                },
+                "channel_id": {
+                  "description": "The channel's id, from the list or from the details. [search]",
+                  "type": "string"
+                },
+                "duration_s": {
+                  "description": "Length in seconds; unknown for a stream that is live now. [search]",
+                  "type": "number"
+                },
+                "finished": {
+                  "description": "The video was seen to the end: the last 5 percent, but at least 30 seconds and at most 3 minutes; only the last 5 percent of one under 2 minutes. [watched]",
+                  "type": "boolean"
+                },
+                "id": {
+                  "description": "The video's id. [search]",
+                  "type": "string"
+                },
+                "language": {
+                  "description": "The language of the video's original sound, as a code (\"en-US\", \"ja\"): of the track YouTube marks as the original, else inferred from its automatic captions (language_source says which). Not known when neither says it. [streams]",
+                  "type": "string"
+                },
+                "language_source": {
+                  "description": "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all). [streams]",
+                  "type": "string"
+                },
+                "last_watched": {
+                  "description": "When the video was last watched in this app. [watched]",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "percent_watched": {
+                  "description": "How far the video was watched in this app, in percent; 100 when it was seen to the end. [watched]",
+                  "type": "number"
+                },
+                "stopped_at": {
+                  "description": "Where the video was stopped the last time; playing it from the table goes on there. [watched]",
+                  "type": "number"
+                },
+                "times_watched": {
+                  "description": "How often the video was watched in this app. [watched]",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "title": {
+                  "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "A plain watch link, ready for play. [search]",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "url"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "remembers"
+        ],
+        "type": "object"
+      },
+      "summary": "The watched list: the videos played in this app, last watched first, with where each stopped (docs/watched.md). It is kept on this Mac only and is not YouTube's history. A video is in it once it has played for 10 seconds or to its end. list gives entries (and lists them in the window with show), remove takes some out, clear deletes the whole list for good."
     },
     {
       "cli": "history [--limit <n>] [--show]",
@@ -1707,7 +1879,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -1781,6 +1953,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -2318,7 +2494,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -2392,6 +2568,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -2929,7 +3109,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3003,6 +3183,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -3561,7 +3745,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3635,6 +3819,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -4193,7 +4381,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -4267,6 +4455,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -4814,7 +5006,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -4888,6 +5080,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -5203,7 +5399,7 @@
       "summary": "Set the volume (0 to 1) and/or mute."
     },
     {
-      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--reset]",
+      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--remember-watched on|off] [--reset]",
       "name": "options",
       "params": {
         "additionalProperties": false,
@@ -5273,6 +5469,9 @@
               }
             ]
           },
+          "remember_watched": {
+            "type": "boolean"
+          },
           "reset": {
             "description": "Back to the defaults from the settings (applied like any other change).",
             "type": "boolean"
@@ -5293,7 +5492,7 @@
       "result": {
         "description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."
       },
-      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
+      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, keeping the video window on top of all others, and remembering what is watched. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
     },
     {
       "cli": "audio-language [original|<language>]",
@@ -5524,7 +5723,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -5598,6 +5797,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -5963,7 +6166,7 @@
             "type": "array"
           },
           "sort": {
-            "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order: the list's own (newest first for new videos, last watched first for the history, the playlist's for Watch Later).",
+            "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order: the list's own (newest first for new videos, last watched first for the watched list and the history, the playlist's for Watch Later).",
             "items": {
               "oneOf": [
                 {
@@ -6020,14 +6223,14 @@
             "type": "array"
           },
           "fields": {
-            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new search table), description.",
+            "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed, watched), on_demand, shown (in a new search table), description.",
             "type": "array"
           },
           "filter": {
             "type": "string"
           },
           "list": {
-            "description": "What the table lists: {list: search, query}, {list: feed}, {list: history} or {list: watch_later}; null before the first list.",
+            "description": "What the table lists: {list: search, query}, {list: feed}, {list: watched}, {list: history} or {list: watch_later}; null before the first list.",
             "type": [
               "object",
               "null"
@@ -6108,7 +6311,7 @@
         },
         "type": "object"
       },
-      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. Each kind of list (search, new videos, history, Watch Later) has its own columns, sort and filter, remembered when the app quits; this shows and sets those of the listed one. With no params it changes nothing."
+      "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. Each kind of list (search, new videos, watched, history, Watch Later) has its own columns, sort and filter, remembered when the app quits; this shows and sets those of the listed one. With no params it changes nothing."
     },
     {
       "cli": "rows [--offset <n>] [--limit <n>] [--fields <field,...>] [--cells]",
@@ -6223,6 +6426,10 @@
                   "description": "Length in seconds; unknown for a stream that is live now. [search]",
                   "type": "number"
                 },
+                "finished": {
+                  "description": "The video was seen to the end: the last 5 percent, but at least 30 seconds and at most 3 minutes; only the last 5 percent of one under 2 minutes. [watched]",
+                  "type": "boolean"
+                },
                 "fps": {
                   "description": "Highest frame rate; fetched only while used. [streams]",
                   "type": "number"
@@ -6241,6 +6448,11 @@
                 },
                 "language_source": {
                   "description": "How the language is known: \"original track\" (YouTube marks the original sound track) or \"automatic captions\" (inferred: their language follows what YouTube hears, and can be wrong, for music above all). [streams]",
+                  "type": "string"
+                },
+                "last_watched": {
+                  "description": "When the video was last watched in this app. [watched]",
+                  "format": "date-time",
                   "type": "string"
                 },
                 "likes": {
@@ -6266,6 +6478,10 @@
                   "format": "date-time",
                   "type": "string"
                 },
+                "percent_watched": {
+                  "description": "How far the video was watched in this app, in percent; 100 when it was seen to the end. [watched]",
+                  "type": "number"
+                },
                 "published": {
                   "description": "Publish date and time, to the second. For a stream, when it went (or goes) live: YouTube's publish date falls before the start or after the end of a stream. [details]",
                   "format": "date-time",
@@ -6287,6 +6503,10 @@
                   "description": "The lines of the description the list showed. [search]",
                   "type": "string"
                 },
+                "stopped_at": {
+                  "description": "Where the video was stopped the last time; playing it from the table goes on there. [watched]",
+                  "type": "number"
+                },
                 "subscribers": {
                   "description": "The channel's subscribers, as YouTube rounds them (\"1.66M\"); fetched only while used, kept per channel. [social]",
                   "minimum": 0,
@@ -6298,6 +6518,11 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "times_watched": {
+                  "description": "How often the video was watched in this app. [watched]",
+                  "minimum": 0,
+                  "type": "integer"
                 },
                 "title": {
                   "description": "The video's original title once its details are fetched, else the title the list showed (which YouTube may have translated). Free text in the filter searches both. [search]",
@@ -6327,6 +6552,10 @@
                 "views_per_day": {
                   "description": "Views divided by days since publishing (at least one day). [computed]",
                   "type": "number"
+                },
+                "watched": {
+                  "description": "The video is in the watched list: it was played in this app (is:watched, !is:watched). [watched]",
+                  "type": "boolean"
                 },
                 "watching": {
                   "description": "People watching now, for a stream that is live. [search]",
@@ -6799,7 +7028,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -6873,6 +7102,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",
@@ -7410,7 +7643,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -7484,6 +7717,10 @@
                     ]
                   }
                 ]
+              },
+              "remember_watched": {
+                "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is.",
+                "type": "boolean"
               },
               "speed": {
                 "description": "Playback rate; the pitch is kept (scaletempo).",

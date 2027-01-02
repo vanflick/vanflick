@@ -2,7 +2,7 @@
 //! and frame-rate caps, codec, audio only, volume, mute, speed, buffer size and hardware decoding. The app remembers them
 //! in its own state file in its data folder (`state.json`), never in the settings folder, which it only reads. Values
 //! not in the state file come from the settings (`player.volume`, `player.mute`, `player.max_height` for auto quality,
-//! `window.keep_on_top`, `player.jump_step_s`).
+//! `window.keep_on_top`, `player.jump_step_s`, `watched.remember`).
 //! docs/playback-options.md says what each one costs.
 use crate::jump::STEPS;
 use crate::settings::Settings;
@@ -33,10 +33,12 @@ pub struct Prefs {
     pub keep_on_top: bool,
     /// Seconds of one jump with `[` or `]` (jump.rs `STEPS`).
     pub jump_step_s: u32,
+    /// Put what is played into the watched list (watched.rs). The app's own, as keep_on_top.
+    pub remember_watched: bool,
 }
 
 /// Options that leave the stream alone; the others restart it at the current position.
-pub const IN_PLACE: [&str; 4] = ["volume", "mute", "keep_on_top", "jump_step_s"];
+pub const IN_PLACE: [&str; 5] = ["volume", "mute", "keep_on_top", "jump_step_s", "remember_watched"];
 
 impl Prefs {
     pub fn from_settings(s: &Settings) -> Prefs {
@@ -52,6 +54,7 @@ impl Prefs {
             mute: s.player.mute,
             keep_on_top: s.window.keep_on_top,
             jump_step_s: s.player.jump_step_s,
+            remember_watched: s.watched.remember,
         }
     }
 
@@ -68,6 +71,7 @@ impl Prefs {
             "mute": self.mute,
             "keep_on_top": self.keep_on_top,
             "jump_step_s": self.jump_step_s,
+            "remember_watched": self.remember_watched,
         })
     }
 
@@ -87,6 +91,7 @@ impl Prefs {
                 "mute" => next.mute = boolean(v, "mute")?,
                 "jump_step_s" => next.jump_step_s = step(v).ok_or_else(|| format!("jump_step_s must be one of {}", steps()))?,
                 "keep_on_top" => next.keep_on_top = boolean(v, "keep_on_top")?,
+                "remember_watched" => next.remember_watched = boolean(v, "remember_watched")?,
                 "speed" => {
                     let s = v.as_f64().ok_or("speed must be a number")?;
                     if !(0.25..=4.0).contains(&s) {
@@ -144,7 +149,7 @@ impl Prefs {
     }
 }
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 12] = [
     "quality",
     "fps",
     "codec",
@@ -156,6 +161,7 @@ const FIELDS: [&str; 11] = [
     "mute",
     "keep_on_top",
     "jump_step_s",
+    "remember_watched",
 ];
 
 /// One of jump.rs's steps, as a number or its text.

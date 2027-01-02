@@ -31,6 +31,12 @@ update = "nightly"
 args = []
 timeout_secs = 90
 
+[watched]
+# The list of what you played, kept on this Mac only (docs/watched.md): whether to remember, until you switch it in the
+# app's menu, and after how many days an entry is removed (0: never).
+remember = true
+keep_days = 0
+
 [network]
 # The proxy for every connection: "system" (default: the Mac's network settings, including a PAC file), "env" (the
 # HTTPS_PROXY family of the environment the app was started with), "none", or a proxy URL (docs/network.md).
