@@ -88,6 +88,10 @@ vanflick feed --show             # also list them in the window
 
 VanFlick remembers each YouTube video you play, on this Mac only: ⌘Y lists them with where each stopped, a double-click goes on from there, and a right-click offers "Play from the Beginning" and "Remove from Watched". "Remember Watched Videos" in the app's menu turns it off, "Clear Watched List…" deletes it, and `vanflick watched` does the same from the command line. No account is needed, and nothing is sent anywhere ([docs/watched.md](docs/watched.md)).
 
+## Open in Chrome
+
+⌘O, the button at the right of the bar over the picture, or a right-click on a row opens the video's page in your everyday Google Chrome at the same second, and pauses VanFlick. Put `chrome_profile_email = "name@example.com"` under `[browser]` in your settings to choose the Chrome profile by its account; without it, Chrome uses the last one. It is an ordinary opening of a link: VanFlick never controls Chrome and reads no cookies ([docs/open-in-chrome.md](docs/open-in-chrome.md)).
+
 ## Signing in (history and Watch Later)
 
 > **YouTube may restrict or suspend an account used this way.** Signing in hands your account's cookie to yt-dlp, a third-party client that YouTube does not authorise, and yt-dlp warns that accounts used with it can be banned. Use an account you can afford to lose, or do not sign in. Everything else in VanFlick works without an account.

@@ -78,6 +78,8 @@ struct Place {
     at_s: f64,
 }
 static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+/// The loaded video is live, so it has no place to go on from elsewhere.
+static LIVE: AtomicBool = AtomicBool::new(false);
 
 impl Place {
     /// The play request that goes on from here.
@@ -264,6 +266,7 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
                 note_watched(crate::watched::state(state));
             }
             Some("about") => {
+                LIVE.store(v["live"] == true, Relaxed);
                 ffi::bar_about(&v.to_string());
                 crate::watched::about(&v);
             }
@@ -450,6 +453,7 @@ fn start_video(c: &mut Ctl, params: &Value, key: Option<String>, title: &str, go
         kept["mute"] = json!(mute);
         let at_s = params.get("start_s").and_then(Value::as_f64).unwrap_or(0.0);
         *PLACE.lock().unwrap() = Some(Place { params: kept, at_s });
+        LIVE.store(false, Relaxed); // until the player knows better
         let id = key.as_deref().and_then(link::video_id);
         note_watched(crate::watched::begin(id, title, at_s, goes_on));
     }
@@ -574,6 +578,25 @@ fn menu_command(cmd: &str) {
         "menu:close" => MENU_OPEN.store(false, Relaxed),
         _ if cmd.starts_with("pick:") => pick(&cmd[5..], None),
         _ if cmd.starts_with("begin:") => pick(&cmd[6..], Some(0.0)),
+        // The video that plays, said under its title; or a row's, said above the table.
+        "browser" => match handle("open_in_browser", &json!({})) {
+            Ok(v) => {
+                if let Some(note) = v["note"].as_str() {
+                    ffi::video_notice(Some(note), false, false);
+                }
+            }
+            Err((_, e)) => {
+                log(&format!("{cmd}: {e}"));
+                ffi::video_notice(Some(&e), false, false);
+            }
+        },
+        _ if cmd.starts_with("browser:") => match handle("open_in_browser", &json!({"video": &cmd[8..]})) {
+            Ok(v) => ffi::library_info(v["note"].as_str().unwrap_or("")),
+            Err((_, e)) => {
+                log(&format!("browser: {e}")); // not which video
+                ffi::library_info(&e);
+            }
+        },
         "watched" => from_window("watched", &json!({"show": true})),
         "watched:clear" => from_window("watched", &json!({"action": "clear"})),
         _ if cmd.starts_with("forget:") => {
@@ -783,6 +806,7 @@ fn push_menu_state() {
     let mut state = menu_state(&c.prefs, &c.settings, st.as_ref(), hw_codecs());
     // Play/Pause goes on with a video whose player died.
     state["loaded"] = json!(st.is_some() || c.lost.is_some());
+    state["has_page"] = json!(loaded_video(&c).is_some());
     drop(c);
     ffi::menu_state(&state.to_string());
 }
@@ -2709,6 +2733,73 @@ fn forward(method: &str, params: &Value) -> Result<Value, String> {
     Ok(status_of(&c))
 }
 
+/// The YouTube video in the video window, by its id, and the one whose player died there.
+fn loaded_video(c: &Ctl) -> Option<String> {
+    let lost = || c.lost.as_ref().and_then(|l| link::canonical(l["url"].as_str()?));
+    let key = c.loaded_key.clone().filter(|_| c.player.is_some()).or_else(lost)?;
+    link::video_id(&key).map(str::to_string)
+}
+
+/// The `open_in_browser` method: a video's YouTube page in the browser of the settings (elsewhere.rs), at the place where
+/// the video is, and the app paused before it opens, so two sounds never play together.
+fn open_in_browser(params: &Value) -> Result<Value, String> {
+    use crate::elsewhere;
+    let asked = match params["video"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => Some(
+            link::canonical(v)
+                .or_else(|| link::canonical(&format!("https://www.youtube.com/watch?v={v}")))
+                .ok_or("not a YouTube video's link or ID")?,
+        ),
+        None => None,
+    };
+    let (browser, loaded, status) = {
+        let c = ctl().lock().unwrap();
+        let status = c.player.as_ref().map(|_| status_of(&c));
+        (c.settings.browser.clone(), loaded_video(&c), status)
+    };
+    let id = match &asked {
+        Some(url) => link::video_id(url).map(str::to_string),
+        None => loaded.clone(),
+    };
+    let id = id.ok_or("No YouTube video is open.")?;
+    let plan = elsewhere::plan(&browser)?; // before anything is paused
+    let state = status.as_ref().and_then(|s| s["state"].as_str()).unwrap_or("").to_string();
+    let named = asked.as_deref().and_then(link::start_seconds).map(|s| s as f64);
+    note_watched(crate::watched::flush());
+    let at_s = if named.is_some() {
+        named
+    } else if loaded.as_deref() == Some(id.as_str()) {
+        // Until the first picture, the place it was asked to start at. A video that is over starts at its beginning.
+        let place = || PLACE.lock().unwrap().as_ref().map(|p| p.at_s);
+        let length = status.as_ref().and_then(|s| s["duration_s"].as_f64());
+        let at = status.as_ref().and_then(|s| s["position_s"].as_f64()).or_else(place);
+        at.filter(|_| state != "ended" && !LIVE.load(Relaxed))
+            .filter(|at| length.is_none_or(|l| *at < l - 1.0))
+    } else {
+        crate::watched::resume_at(&id)?
+    };
+    let playing = matches!(state.as_str(), "playing" | "stalled" | "loading" | "resolving");
+    if playing && forward("pause", &json!({})).is_err() {
+        // Nothing to pause yet: YouTube is still asked for its streams. It would begin to play beside the browser.
+        handle("stop", &json!({})).map_err(|e| e.1)?;
+    }
+    let url = elsewhere::page(&id, at_s);
+    if let Err(e) = elsewhere::open(&plan, &url) {
+        if playing {
+            let _ = forward("resume", &json!({}));
+        }
+        return Err(e);
+    }
+    if plan.profile.is_some() {
+        // The second start of Chrome that carried the link has ended by now, and with it its place in front.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            ffi::activate_app(elsewhere::CHROME_ID);
+        });
+    }
+    Ok(json!({"url": url, "browser": plan.browser, "profile": plan.profile, "paused": playing, "note": plan.note}))
+}
+
 /// Play the video whose player process died from where it was.
 fn go_on() -> Result<Value, String> {
     let mut lost = ctl().lock().unwrap().lost.take().ok_or("nothing is playing")?;
@@ -2738,6 +2829,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
         "feed" => feed(params).map_err(fail),
         "history" | "watch_later" => account_list(method, params).map_err(fail),
         "watched" => watched_method(params).map_err(fail),
+        "open_in_browser" => open_in_browser(params).map_err(fail),
         "resume" | "toggle" if ctl().lock().unwrap().lost.is_some() => go_on().map_err(fail),
         "pause" | "resume" | "toggle" => forward(method, params).map_err(fail),
         "seek" => {
@@ -3050,6 +3142,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         std::thread::spawn(|| crate::watched::purge_old().inspect_err(|e| log(e)));
     }
     let signin = settings.signin.enabled;
+    let browser = crate::elsewhere::short_name(&settings.browser);
     let audible = [prefs.volume, settings.player.volume.clamp(0.0, 1.0)]
         .into_iter()
         .find(|v| *v > 0.0)
@@ -3073,6 +3166,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
         visitor: None,
     })));
     ffi::offer_signin(signin); // before the menus are made
+    ffi::browser_name(&browser);
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, false);
     ffi::window_set_size(w, h);
     ffi::set_command_handler(on_menu_command);

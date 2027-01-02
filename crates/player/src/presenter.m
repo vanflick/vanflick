@@ -852,6 +852,9 @@ static NSMenu *build_playback(void) {
            @[ @[ @"small", @"Small (least memory)" ], @[ @"normal", @"Normal" ], @[ @"large", @"Large (for slow networks)" ] ]);
   [m addItem:mitem(@"Hardware Decoding", @"set:hw_decode=toggle")];
   [m addItem:NSMenuItem.separatorItem];
+  NSMenuItem *page = mitem(vf_open_title, @"browser");
+  page.keyEquivalent = @"o";
+  [m addItem:page];
   NSMenuItem *top = mitem(@"Keep on Top of All Windows", @"set:keep_on_top=toggle");
   top.keyEquivalent = @"t";
   top.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
@@ -931,6 +934,7 @@ static void apply_state(NSMenu *m) {  // main thread
   NSString *c = [i.representedObject isKindOfClass:NSString.class] ? i.representedObject : @"";
   if ([c hasPrefix:@"info:"]) return NO;
   if ([c hasPrefix:@"audio:"]) return [mstate[@"loaded"] boolValue];
+  if ([c isEqualToString:@"browser"]) return [mstate[@"has_page"] boolValue];
   // Space, the arrows, [, ] and M are plain keys: as shortcuts they act only while the video window has the keyboard, so they
   // still type into the search field and move in the table.
   if (i.keyEquivalent.length && !i.keyEquivalentModifierMask && NSApp.currentEvent.type == NSEventTypeKeyDown && !vwin.isKeyWindow) return NO;
@@ -984,6 +988,8 @@ static void add_menu(NSMenu *bar, NSMenu *m) {
 // Without sign-in nothing stands in the menus that could not work.
 BOOL vf_signin_offered;
 void vf_offer_signin(int on) { vf_signin_offered = on != 0; }
+NSString *vf_open_title = @"Open in Chrome";
+void vf_browser_name(const char *name) { vf_open_title = [@"Open in " stringByAppendingString:[NSString stringWithUTF8String:name] ?: @"Browser"]; }
 
 // The app's menu bar: the app menu (About, the library items once the window has them, Hide, Quit), Edit (for the
 // search field), Playback, and Window.
@@ -1453,6 +1459,17 @@ void vf_activate(int pid) {
   if (!a) return;
   if (NSApp) on_main(^{ [NSApp yieldActivationToApplication:a]; });
   [a activateWithOptions:NSApplicationActivateAllWindows];
+}
+
+// Another app to the front, when this one is there: someone who went on to a third app meanwhile is left alone.
+void vf_activate_app(const char *bundle_id) {
+  NSString *b = [NSString stringWithUTF8String:bundle_id];
+  on_main(^{
+    NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:b].firstObject;
+    if (!a || !NSApp.active) return;
+    if (@available(macOS 14, *)) [NSApp yieldActivationToApplication:a];
+    [a activateWithOptions:0];
+  });
 }
 
 // The display of the window with the keyboard (app process).

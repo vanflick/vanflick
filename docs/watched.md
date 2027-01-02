@@ -8,7 +8,7 @@ Every YouTube video played in VanFlick, last watched first: title, channel, leng
 
 - **Watched** (⌘Y) in the app's menu lists it in the results table, with the same sorting, filter, columns, copying and views ([table.md](table.md)). The last 500 are listed; `vanflick watched --offset` gives older ones.
 - **A double-click or Return goes on where the video stopped,** in this list and in every other one, and so does a copied link with no start time of its own when you click VanFlick in the Dock. A finished video, and one stopped in its first 10 seconds, starts at the beginning.
-- **A right-click on a row** has "Play from 12:34", "Play from the Beginning" and "Remove from Watched" (of all selected rows, when the row is one of them).
+- **A right-click on a row** has "Play from 12:34", "Play from the Beginning", "Open in Chrome" and "Remove from Watched" (of all selected rows, when the row is one of them).
 - **Search results and New Videos know it too:** switch on the column "% Watched", "Stopped at", "Last watched", "Watched", "Finished" or "Times", or filter with `is:watched`, `!is:watched` or `percent>50`.
 - **Remember Watched Videos** in the app's menu switches it off and on. While it is off nothing new is written and the list stays as it is.
 - **Clear Watched List…** asks, then deletes the file.

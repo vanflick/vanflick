@@ -1,15 +1,16 @@
 # The bar over the picture
 
-At the bottom of the picture, in the style of YouTube on the web: a line from side to side with the played part red, the loaded part light grey and the rest translucent, and under it play/pause, the sound and the time ("1:05 / 10:34").
+At the bottom of the picture, in the style of YouTube on the web: a line from side to side with the played part red, the loaded part light grey and the rest translucent, and under it play/pause, the sound and the time ("1:05 / 10:34"), with Open in Chrome at the right end.
 
 - **When it shows:** while the pointer moves over the picture, while it rests on the bar, and while the video is paused or over. Not while a video is still loading. 3 seconds after the last movement it fades, together with the pointer. It lies over the picture, which keeps its size and place, also in full screen, where it goes from side to side of the screen when the video has black bars. It looks the same in light and dark mode.
 - **The line:** under the pointer it grows, a red dot shows the position, and a label says the time there. A click jumps; dragging moves the dot and the time, and the video jumps once, when you let go. The video stays paused if it was. The keys ([windows.md](windows.md)) work as before.
 - **Chapters:** when yt-dlp's answer for the video has them, the line has a gap between two chapters and the label has the chapter's name. No request is made for them.
 - **The sound:** the button mutes and unmutes. Under the pointer a slider for the volume opens beside it.
+- **Open in Chrome** opens the page on YouTube at this place and pauses the video ([open-in-chrome.md](open-in-chrome.md)). Under the pointer a label says so. Not for files and plain links, which have no page, and not in windows under 200 points.
 - **The grey part** is what a jump needs no request for ([jumps.md](jumps.md)); for a file on this Mac, all of it.
 - **Live streams** say "Live" instead of a time, the line is full, and a click on it does nothing.
 - **Small windows** show the position without the length, or only the play button, when there is no room.
-- **VoiceOver** has a slider "Position" ("1 minute, 5 seconds of 10 minutes, 34 seconds, Opening"; a step is 5 seconds), play/pause, the sound button and a volume slider, also while the bar is hidden.
+- **VoiceOver** has a slider "Position" ("1 minute, 5 seconds of 10 minutes, 34 seconds, Opening"; a step is 5 seconds), play/pause, the sound button, a volume slider and Open in Chrome, also while the bar is hidden.
 - A right-click on it opens the Playback menu, as on the picture. A click or double-click on it is never one on the picture, and it does not take the keyboard.
 
 ## How it is built

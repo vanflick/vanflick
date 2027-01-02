@@ -271,6 +271,19 @@ fn watched_method() -> Value {
             "keep_days": {"type": ["integer", "null"], "description": "Entries older than this many days are removed (watched.keep_days); null: none is."}}}})
 }
 
+fn open_in_browser_method() -> Value {
+    json!({"name": "open_in_browser", "summary": "Open in Chrome: a video's YouTube page in the person's everyday browser (browser.app, by default Google Chrome, in the profile of browser.chrome_profile_email), from the place where the video is, and pause here first. An ordinary opening of a link: no browser is controlled. When no Chrome profile has that address, nothing is opened and the error says so. A video that is still loading is stopped instead of paused.",
+        "cli": "open-in-browser [<link or id>]",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "video": {"type": "string", "description": "A YouTube video's link or ID: from the link's own start, else where the watched list says it was stopped. Without it, the video in the video window."}}},
+        "result": {"type": "object", "properties": {
+            "url": {"type": "string", "description": "The page, with t= for the place."},
+            "browser": {"type": "string"},
+            "profile": {"type": ["string", "null"], "description": "The folder of the Chrome profile; null when Chrome chooses (the one used last)."},
+            "paused": {"type": "boolean", "description": "Whether a video was playing, which is paused now."},
+            "note": {"type": ["string", "null"], "description": "Said in the window too: Chrome is not installed, so the default browser was used."}}}})
+}
+
 fn view_method() -> Value {
     json!({"name": "view", "summary": "Saved views: the table's columns, sort and filter under a name, saved into the app's data folder (views/<name>.json). load applies one (looked for in the data folder, then the settings folder's views.d/); list gives both folders' views with their source; delete removes one from the data folder. The command view export copies one into the settings folder.",
         "cli": "view (save <name> | load <name> | list | delete <name>)",
@@ -399,6 +412,8 @@ pub fn schema() -> Value {
         m.insert(at, jump_method(status));
         let at = m.iter().position(|x| x["name"] == "history").unwrap_or(m.len());
         m.insert(at, watched_method());
+        let at = m.iter().position(|x| x["name"] == "stop").unwrap_or(m.len());
+        m.insert(at, open_in_browser_method());
     }
     v
 }
