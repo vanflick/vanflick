@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub player: Player,
@@ -69,6 +69,9 @@ pub struct Extractor {
 pub struct Signin {
     /// Off by default. When on, the YouTube cookie comes from the macOS Keychain, never from a file.
     pub enabled: bool,
+    /// The address Google's sign-in page starts with, so only the password is left to type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,17 +89,6 @@ impl Default for Network {
     }
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            player: Player::default(),
-            window: Window::default(),
-            extractor: Extractor::default(),
-            signin: Signin { enabled: false },
-            network: Network::default(),
-        }
-    }
-}
 impl Default for Player {
     fn default() -> Self {
         Self {

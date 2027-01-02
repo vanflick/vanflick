@@ -20,7 +20,7 @@ use crate::table::{ListKind, MAX_ROWS, Table};
 use crate::tableview::table;
 use crate::{brand, ffi, link, locate, player, rpc, tableview, ytsearch};
 use serde_json::{Value, json};
-use std::io::BufRead;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -242,7 +242,9 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
             }
             Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
-            Some("notice") => ffi::video_notice(v.get("text").and_then(Value::as_str), v["sound"] == true),
+            Some("notice") => {
+                ffi::video_notice(v.get("text").and_then(Value::as_str), v["sound"] == true, v["signin"] == true);
+            }
             Some("sound") => {
                 ffi::video_sound(v.get("state").and_then(Value::as_str).unwrap_or(""));
                 std::thread::spawn(push_menu_state); // the Mute item's tick
@@ -420,8 +422,11 @@ fn start_video(c: &mut Ctl, params: &Value, key: Option<String>) -> Result<Value
     fwd["mute"] = json!(mute);
     fwd["options"] = c.prefs.to_json();
     let now = now_unix();
+    // With sign-in on, only an answer for the account is used again: another one came without it (an expired sign-in,
+    // Deny), and the person may have signed in since.
+    let fits = |r: &Value| !c.settings.signin.enabled || r["signed_in"] == true;
     if let Some(k) = &key
-        && let Some((_, r, _)) = c.resolved_cache.iter().find(|(ck, _, e)| ck == k && *e > now + 600)
+        && let Some((_, r, _)) = c.resolved_cache.iter().find(|(ck, r, e)| ck == k && *e > now + 600 && fits(r))
     {
         fwd["resolved"] = r.clone();
     }
@@ -519,6 +524,7 @@ fn menu_command(cmd: &str) {
         "more:20" => load_more(&json!({"more": true, "limit": 20})),
         "more:100" => load_more(&json!({"more": true, "limit": 100})),
         "sound:on" => sound_on(),
+        "signin" => sign_in(),
         // This video's mute, which a play request may have set apart from the app's own.
         "set:mute=toggle" => {
             let muted = {
@@ -531,7 +537,7 @@ fn menu_command(cmd: &str) {
         _ if cmd.starts_with("audio:") => {
             if let Err((_, e)) = handle("audio_language", &json!({"language": &cmd[6..]})) {
                 log(&format!("{cmd}: {e}"));
-                ffi::video_notice(Some(&e), true);
+                ffi::video_notice(Some(&e), true, false);
             }
         }
         "details:start" => from_window("enrich", &json!({"action": "start"})),
@@ -557,6 +563,80 @@ fn menu_command(cmd: &str) {
                 }
                 push_menu_state();
             }
+        }
+    }
+}
+
+/// The sign-in window, while it is open: its Chrome's process id (0 until it is known).
+static SIGNING_IN: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Sign In, from the line under the video's title or the menu: `signin browser` in a process of its own (browser.rs),
+/// whose end is waited for here. Nothing in the app restarts: each play reads the stored cookie.
+fn sign_in() {
+    let (enabled, dir) = {
+        let c = ctl().lock().unwrap();
+        (c.settings.signin.enabled, c.config_dir.clone())
+    };
+    // Under the video's title, where the button was, else in the results window.
+    let say = |text: &str, again: bool| match ffi::video_window_id() {
+        Some(_) => ffi::video_notice(Some(text), false, again),
+        None => {
+            ffi::window_message(text);
+            show_window();
+        }
+    };
+    if !enabled {
+        return say(
+            "Sign-in is off: set signin.enabled = true in your settings, then open the app again.",
+            false,
+        );
+    }
+    {
+        let mut s = SIGNING_IN.lock().unwrap();
+        if let Some(pid) = *s {
+            return ffi::activate(pid); // open already: to the front
+        }
+        *s = Some(0);
+    }
+    say("Sign in to YouTube in the Chrome window that opens.", false);
+    let display = ffi::key_display().to_string();
+    let run = || -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut child = Command::new(exe)
+            .args(["signin", "browser", "--from-app", "--display", &display, "--config-dir"])
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        // The window's process id, then the result over several lines.
+        let mut out = BufReader::new(child.stdout.take().ok_or("no output")?);
+        let mut line = String::new();
+        let _ = out.read_line(&mut line);
+        let first: Value = serde_json::from_str(&line).unwrap_or_default();
+        if let Some(pid) = first["pid"].as_u64() {
+            *SIGNING_IN.lock().unwrap() = Some(pid as u32);
+            ffi::activate(pid as u32);
+            line.clear();
+        }
+        let _ = out.read_to_string(&mut line);
+        let result: Value = serde_json::from_str(&line).unwrap_or_default();
+        match child.wait().map_err(|e| e.to_string())?.success() {
+            true => Ok(()),
+            false => Err(result["error"].as_str().unwrap_or("Signing in did not work.").to_string()),
+        }
+    };
+    let done = run();
+    *SIGNING_IN.lock().unwrap() = None;
+    match done {
+        Ok(()) => {
+            log("signed in");
+            say("Signed in. The next video plays with your account.", false);
+        }
+        Err(e) => {
+            log(&format!("sign-in: {e}"));
+            say(&e, true);
         }
     }
 }
@@ -1517,8 +1597,9 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         ffi::window_message(&format!("Loading {title}…"));
         show_window();
     }
-    let text = cookie.as_ref().map_or("", |c| c.as_str());
-    let res = YtDlp(&settings.extractor).account_list(url, limit, text, Some(&cancel));
+    let cookie = cookie.unwrap_or_else(|| crate::signin::Cookie::new(String::new()));
+    let res = YtDlp(&settings.extractor).account_list(url, limit, &cookie, Some(&cancel));
+    crate::signin::keep(&cookie);
     drop(cookie);
     end_extractor_job(&cancel);
     let (results, run) = res.inspect_err(|e| {

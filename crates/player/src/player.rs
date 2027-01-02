@@ -30,6 +30,10 @@ struct Ctl {
     resolving: bool,
     /// Sign-in is on, but this video was asked for without the account: why, for the line under the title.
     no_account: Option<String>,
+    /// Signing in (again) would help, so the line offers it.
+    offer_signin: bool,
+    /// YouTube refused this video's streams to the account: the rest of this play goes without it.
+    account_refused: bool,
     generation: u64,
     error: Option<String>,
     volume: f64,
@@ -101,7 +105,8 @@ fn say_notice(c: &Ctl) {
     let sound = notice_text(c);
     let about_sound = sound.is_some();
     let lines: Vec<String> = c.no_account.clone().into_iter().chain(sound).collect();
-    emit(json!({"event": "notice", "text": lines.join(" "), "sound": about_sound}));
+    let signin = c.no_account.is_some() && c.offer_signin;
+    emit(json!({"event": "notice", "text": lines.join(" "), "sound": about_sound, "signin": signin}));
 }
 
 fn notice_text(c: &Ctl) -> Option<String> {
@@ -363,6 +368,7 @@ fn play(params: &Value) -> Result<Value, String> {
         c.resolving = true;
         c.error = None;
         c.no_account = None;
+        (c.offer_signin, c.account_refused) = (false, false);
         c.resolved = None;
         (c.answers, c.refused) = (0, false);
         c.url = Some(url.clone());
@@ -434,10 +440,12 @@ fn play(params: &Value) -> Result<Value, String> {
                     }
                 }
                 if r.signin_expired {
-                    c.no_account = Some(format!(
-                        "Playing without your account (not in your history): the stored YouTube sign-in is no longer valid. Store it again with {} signin set.",
-                        brand::COMMAND
-                    ));
+                    c.no_account = Some(
+                        "Your YouTube sign-in has expired. This video plays without your account, so it is not in your history.".into(),
+                    );
+                    c.offer_signin = true;
+                } else if r.not_in_history {
+                    c.no_account = Some("YouTube did not add this video to your history.".into());
                 }
                 c.resolved = Some(r);
                 say_notice(&c);
@@ -514,17 +522,50 @@ fn ask_youtube(
         let mut c = ctl().lock().unwrap();
         if c.generation == generation {
             c.no_account = Some("Playing without your account (not in your history): macOS did not allow the sign-in.".into());
+            c.offer_signin = true; // which stores a cookie this build may read
         }
         None
     });
-    Some(YtDlp(&settings.extractor).resolve(&Request {
-        url,
-        codecs,
-        max_height: prefs.max_height(settings),
-        max_fps: prefs.fps,
-        cookies: cookie.as_ref().map(|c| c.as_str()),
-        mark_watched,
-    }))
+    let resolve = |cookies, mark_watched| {
+        YtDlp(&settings.extractor).resolve(&Request {
+            url,
+            codecs,
+            max_height: prefs.max_height(settings),
+            max_fps: prefs.fps,
+            cookies,
+            mark_watched,
+        })
+    };
+    let Some(cookie) = cookie else {
+        let mut c = ctl().lock().unwrap();
+        if settings.signin.enabled && c.generation == generation && c.no_account.is_none() {
+            c.no_account =
+                Some("You are not signed in to YouTube. This video plays without your account, so it is not in your history.".into());
+            c.offer_signin = true;
+        }
+        drop(c);
+        return Some(resolve(None, mark_watched));
+    };
+    let r = resolve(Some(&cookie), mark_watched);
+    crate::signin::keep(&cookie);
+    match r {
+        Err(e) if start::no_stream_for_account(&e) && current() => {
+            let line = format!("no stream for the account, asking without it: {e}");
+            crate::settings::log_line("player.log", "player", &line);
+            let r = resolve(None, false);
+            let mut c = ctl().lock().unwrap();
+            if r.is_ok() && c.generation == generation {
+                c.account_refused = true;
+                // yt-dlp reports the view before it looks for a stream, or not at all: it does not say which.
+                c.no_account = Some(
+                    "YouTube gave your account no stream that plays here. This video plays without it and may not be in your history."
+                        .into(),
+                );
+            }
+            Some(r)
+        }
+        r => Some(r),
+    }
 }
 
 fn now_unix() -> u64 {
@@ -567,9 +608,12 @@ fn take_over(id: u64, part: Part, at_s: Option<f64>, why: &str) {
     c.start_s = at_s.unwrap_or(c.start_s);
     let at_s = c.start_s;
     let (mut settings, prefs, language) = (c.settings.clone(), c.prefs.clone(), c.language.clone());
-    if r.signin_expired {
-        settings.signin.enabled = false; // it gives nothing, and with it YouTube refuses more (docs/watchdog.md)
+    // An expired sign-in gives nothing, and with it YouTube refuses more (docs/watchdog.md). What YouTube refuses the
+    // account it may serve without it, so a new answer is asked for that way.
+    if r.signin_expired || r.signed_in || c.account_refused {
+        settings.signin.enabled = false;
     }
+    let (was_signed_in, not_in_history) = (r.signed_in, r.not_in_history);
     let what = match part {
         Part::Sound => "the sound of this video",
         Part::Picture if prefs.audio_only => "the sound of this video",
@@ -625,6 +669,14 @@ fn take_over(id: u64, part: Part, at_s: Option<f64>, why: &str) {
     };
     let gone_on = next.and_then(|r| {
         let (video, audio) = (r.video_format.clone(), r.audio_format.clone());
+        if was_signed_in && !r.signed_in {
+            c.account_refused = true;
+            // The first answer put it there, before YouTube refused anything; yt-dlp offers no later moment.
+            c.no_account = Some(match not_in_history {
+                true => "YouTube refused this video to your account. It plays without it and is not in your history.".into(),
+                false => "YouTube refused this video to your account. It plays on without it; your history has it already.".into(),
+            });
+        }
         c.resolved = Some(r);
         restart_saying(&mut c, at_s, Some(&line))?;
         Ok((video, audio))
@@ -984,6 +1036,8 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
         url: None,
         resolving: false,
         no_account: None,
+        offer_signin: false,
+        account_refused: false,
         generation: 0,
         error: None,
         volume,

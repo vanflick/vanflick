@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod brand;
+mod browser;
 mod cache;
 mod collate;
 mod engine;
@@ -335,49 +336,58 @@ fn say_asking() {
     eprintln!("{}", signin::asking_text());
 }
 
-/// signin set (the cookie from standard input into the Keychain) | signin status | signin remove. The cookie is never
-/// printed.
-fn signin_cmd(g: &Global, args: Vec<String>) -> ExitCode {
-    let enabled = load_settings(g).map(|l| l.settings.signin.enabled).unwrap_or(false);
-    match args.first().map(String::as_str).unwrap_or("status") {
-        "set" => {
+/// signin browser (sign in in a throwaway Chrome window) | set (the cookie from standard input into the Keychain) |
+/// status | hand-over (to another build, at installation) | remove. The cookie is never printed, and none of these makes
+/// macOS ask anything.
+fn signin_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let signin = load_settings(g).map(|l| l.settings.signin).unwrap_or_default();
+    let answer = |r: Result<Value, String>| match r {
+        Ok(v) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(1, e),
+    };
+    let account = take_opt(&mut args, "--account").or(signin.account);
+    let minutes = take_opt(&mut args, "--minutes").map_or(Ok(10), |m| m.parse::<u64>());
+    let display = take_opt(&mut args, "--display").map_or(Ok(0), |d| d.parse::<u32>());
+    let (from_app, own) = (take_flag(&mut args, "--from-app"), take_flag(&mut args, "--own"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["browser"] => {
+            let (Ok(minutes), Ok(display)) = (minutes, display) else {
+                return usage();
+            };
+            answer(browser::run(&browser::Ask {
+                account: account.as_deref(),
+                minutes: minutes.clamp(1, 60),
+                display,
+                from_app,
+            }))
+        }
+        ["set"] => {
             use std::io::{IsTerminal, Read};
             if std::io::stdin().is_terminal() {
                 eprintln!("Paste the cookie (a cookies.txt export or a Cookie header), then press Control-D:");
             }
-            let mut input = String::new();
+            let mut input = String::with_capacity(64 * 1024);
             if let Err(e) = std::io::stdin().read_to_string(&mut input) {
                 return fail(1, format!("could not read standard input: {e}"));
             }
             let parsed = signin::normalize(&input);
             // SAFETY: zero bytes are valid UTF-8; the string is dropped right after.
             unsafe { input.as_bytes_mut().fill(0) };
-            let cookie = match parsed {
-                Ok(c) => c,
-                Err(e) => return fail(1, e),
-            };
-            match signin::store(&cookie) {
-                Ok(()) => {
-                    out(&json!({"stored": true, "cookies": cookie.count(), "enabled": enabled, "where": "macOS login Keychain"}));
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(1, e),
-            }
+            answer(parsed.and_then(|c| {
+                signin::store(&c)?;
+                Ok(json!({"stored": true, "cookies": c.count(), "enabled": signin.enabled, "where": "macOS login Keychain"}))
+            }))
         }
-        "status" => match signin::load(say_asking) {
-            Ok(c) => {
-                out(&json!({"enabled": enabled, "stored": c.is_some(), "cookies": c.as_ref().map(|c| c.count())}));
-                ExitCode::SUCCESS
-            }
-            Err(e) => fail(1, e),
-        },
-        "remove" => match signin::remove() {
-            Ok(removed) => {
-                out(&json!({"removed": removed}));
-                ExitCode::SUCCESS
-            }
-            Err(e) => fail(1, e),
-        },
+        [] | ["status"] => answer(signin::status().map(|(c, other)| {
+            json!({"enabled": signin.enabled, "stored": c.is_some(), "cookies": c.as_ref().map(|c| c.count()),
+                "stored_by_another_build": other})
+        })),
+        ["hand-over", to] => answer(signin::hand_over(std::path::Path::new(to))),
+        ["remove"] => answer(signin::remove(true, !own).map(|removed| json!({"removed": removed}))),
         _ => usage(),
     }
 }
@@ -607,14 +617,18 @@ fn main() -> ExitCode {
                 eprintln!("without your account: {e}");
                 None
             });
-            match extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
+            let r = extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
                 url,
                 codecs: &codecs,
                 max_height: l.settings.player.max_height,
                 max_fps: None,
-                cookies: cookie.as_ref().map(|c| c.as_str()),
+                cookies: cookie.as_ref(),
                 mark_watched: true,
-            }) {
+            });
+            if let Some(c) = &cookie {
+                signin::keep(c);
+            }
+            match r {
                 Ok(r) => {
                     out(&serde_json::to_value(&r).unwrap_or_default());
                     ExitCode::SUCCESS

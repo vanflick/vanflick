@@ -47,6 +47,11 @@ tasks:
     # desktop session.
     script: "bun src/refused.ts --bin ../../target/release/vanflick --clips ../../fixtures/language"
     options: { cache: false, runInCI: false }
+  signin:
+    # End-to-end test of playing with the account, and of Sign In (docs/signin.md), in the running app on the same clips,
+    # with a made-up account. Needs a desktop session and Chrome; build first: cargo build -p player.
+    script: "bun src/signin-play.ts --bin ../../target/debug/vanflick --clips ../../fixtures/language"
+    options: { cache: false, runInCI: false }
   language:
     # End-to-end test of the sound's language and the sound sign in the running app, on clips made by
     # scripts/language-clips.sh. Needs a desktop session.
