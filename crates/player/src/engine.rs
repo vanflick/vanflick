@@ -62,8 +62,10 @@ struct Counters {
     outputs: Mutex<Outputs>,     // the sound following the system's default output (reroute_audio)
     sound: Mutex<Option<sync::Track>>, // what the audio sink plays, from its last segment (sync.rs)
     picture: Mutex<Option<sync::Track>>, // what the presenter gets, from its last segment
+    /// The picture was sent to a place before the sound had come at all: both are sent there again when it has (`catch_up`).
+    sound_owed: AtomicBool,
     follow: Mutex<Option<Follow>>, // a seek the picture has been sent and the sound has not yet
-    awaited: AtomicU8,           // a seek the picture has not seen yet (AWAIT_*): frames that come now are old ones
+    awaited: AtomicU8,             // a seek the picture has not seen yet (AWAIT_*): frames that come now are old ones
     jump: Mutex<(Option<Instant>, Option<LastSeek>)>, // the seek under way (since when), and how the last one went
 }
 
@@ -342,6 +344,7 @@ impl Session {
             .qos(false)
             .build();
         let ring = ring_for(r, o.jump_step);
+        let at_start = o.start_s > 0.0;
         let scheme = if ring.is_some() { ring::SCHEME } else { "" };
         pipeline.set_property("uri", format!("{scheme}{}", r.video_url));
         if let Some(a) = &r.audio_url {
@@ -455,7 +458,7 @@ impl Session {
             let kept = src.downcast_ref::<ring::Kept>().cloned();
             if let Some(k) = &kept {
                 src = k.http()?;
-                src.set_property("blocksize", 65_536u32); // each block is a write to the file
+                src.set_property("blocksize", ring::BLOCK);
             }
             let is_text = |name: &str| src.find_property(name).is_some_and(|p| p.value_type() == String::static_type());
             if is_text("proxy") && is_text("location") {
@@ -466,7 +469,7 @@ impl Session {
                     .flatten()
                     .unwrap_or_default();
                 if let (Some(k), Some(size)) = (&kept, &ring)
-                    && let Err(e) = k.keep(size(&location))
+                    && let Err(e) = k.keep(size(&location), at_start)
                 {
                     log(&format!("the temporary file could not be made: {e}"));
                 }
@@ -515,6 +518,7 @@ impl Session {
             };
             let sound_url = r.audio_url.clone();
             let gone = gone.clone();
+            let flush = flush.clone();
             let start_s = o.start_s;
             let audio_only = o.audio_only;
             let mut dog = Watchdog::new(o.stall_after_s);
@@ -572,7 +576,9 @@ impl Session {
                         if start_s > 0.0 {
                             start_check = Some((start_s, Instant::now()));
                         }
-                        if let Err(e) = seek_at(&p, w.counters.sink().filter(|_| apart), rate, start_s) {
+                        let there = w.counters.audio_buffers.load(Relaxed) > taken;
+                        w.counters.sound_owed.store(apart && !there, Relaxed);
+                        if let Err(e) = seek_at(&p, w.counters.sink().filter(|_| apart && there), rate, start_s) {
                             log(&format!(
                                 "the seek to the start position {start_s:.1} s was refused ({e}); playing first"
                             ));
@@ -581,8 +587,22 @@ impl Session {
                         }
                     }
                     follow_picture(&w.counters);
+                    let owed = prep == 0 && w.counters.sound_owed.load(Relaxed);
+                    if owed
+                        && w.counters.audio_buffers.load(Relaxed) > taken
+                        && !w.seeking.load(Relaxed)
+                        && let Some(p) = pl.upgrade()
+                    {
+                        catch_up(&p, &w, &flush, rate);
+                    }
                     let soon = wait_sound.is_some() || w.counters.follow.lock().unwrap().is_some();
-                    let wait = if soon { 10 } else { 100 };
+                    let wait = if soon {
+                        10
+                    } else if owed {
+                        30
+                    } else {
+                        100
+                    };
                     let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(wait)) else {
                         continue;
                     };
@@ -594,6 +614,7 @@ impl Session {
                             playing.store(now == gst::State::Playing, Relaxed);
                             if now == gst::State::Playing && !started {
                                 started = true;
+                                w.loaded.started();
                                 // Playing: every stream there is has reached its sink.
                                 crate::player::sound_track(has_sound || w.counters.audio_sink.lock().unwrap().is_some());
                             }
@@ -727,6 +748,9 @@ impl Session {
                                 // Until the start position is reached, the position says less than it.
                                 let there = prep == 0 && !w.seeking.load(Relaxed) && w.counters.enqueued.load(Relaxed) > 0;
                                 let at = there.then(|| position_of(&p)).flatten().map(|t| t.nseconds() as f64 / 1e9);
+                                // A jump that did not get there: to where it was going.
+                                let jump = *w.counters.jump.lock().unwrap();
+                                let at = at.or_else(|| jump.0.and(jump.1).map(|l| l.to_s));
                                 let text = format!("{err}; {debug}");
                                 let why = crate::net::explain(&stream_route, &text).unwrap_or_else(|| err.to_string());
                                 log(&format!(
@@ -916,6 +940,7 @@ impl Session {
         }
         let mut exact = crate::jump::exact(self.height, target - self.position().unwrap_or(0.0));
         let to_s = target;
+        let owed = self.apart && self.counters.audio_buffers.load(Relaxed) == 0;
         let keyframe = (!exact).then(|| self.loaded.keyframe(&self.video_url, target)).flatten();
         let was_exact = exact;
         if let Some(k) = keyframe {
@@ -942,7 +967,7 @@ impl Session {
             gst::SeekFlags::KEY_UNIT
         };
         let seek = seek_event(self.rate, target, how);
-        *self.counters.follow.lock().unwrap() = (self.apart && !exact).then(|| Follow {
+        *self.counters.follow.lock().unwrap() = (self.apart && !exact && !owed).then(|| Follow {
             seek: seek.seqnum(),
             rate: self.rate,
             asked_s: target,
@@ -952,9 +977,12 @@ impl Session {
         let sent = self.pipeline.send_event(seek);
         if sent
             && exact
-            && let Some(sink) = self.counters.sink().filter(|_| self.apart)
+            && let Some(sink) = self.counters.sink().filter(|_| self.apart && !owed)
         {
             seek_sound(&sink, self.rate, target);
+        }
+        if sent && self.apart {
+            self.counters.sound_owed.store(owed, Relaxed);
         }
         if !sent {
             self.counters.awaited.store(0, Relaxed);
@@ -1320,6 +1348,12 @@ fn ring_for(r: &Resolved, step: Option<u32>) -> Option<impl Fn(&str) -> ring::Si
     let picture = ring::size(step, r.kbps(&r.video_format));
     let sound = r.audio_format.as_ref().map(|f| ring::size(step, r.kbps(f).or(Some(160.0))));
     let sound = r.audio_url.clone().zip(sound);
+    let part = |url: &str| r.formats.iter().find(|f| f.url == url).and_then(|f| f.part).unwrap_or(0);
+    let picture = ring::Size {
+        part: part(&r.video_url),
+        ..picture
+    };
+    let sound = sound.map(|(u, s)| (u.clone(), ring::Size { part: part(&u), ..s }));
     let all = |s: ring::Size| s.ahead + s.behind;
     if let Err(e) = ring::possible(all(picture) + sound.as_ref().map_or(0, |(_, s)| all(*s))) {
         log(&format!("nothing is kept loaded beyond the usual 5 s: {e}"));
@@ -1386,6 +1420,26 @@ fn follow_picture(c: &Counters) {
     drop(follow); // the seek flushes the sound's stream, and a new seek may be asked for meanwhile
     if let Some(sink) = c.sink() {
         seek_sound(&sink, rate, to);
+    }
+}
+
+/// The sound has come, from the beginning, while the picture is elsewhere: both go to where the picture is.
+fn catch_up(p: &gst::Element, w: &WatchCtx, flush: &AtomicBool, rate: f64) {
+    let Some(at_s) = position_of(p).map(|t| t.nseconds() as f64 / 1e9) else {
+        return;
+    };
+    let c = &w.counters;
+    c.sound_owed.store(false, Relaxed);
+    log(&format!("the sound came late; it goes on with the picture at {at_s:.1} s"));
+    c.jump.lock().unwrap().0 = Some(Instant::now());
+    c.awaited.store(AWAIT_FLUSH, Relaxed); // as in Session::seek
+    flush.store(true, Relaxed);
+    w.seeking.store(true, Relaxed);
+    if let Err(e) = seek_at(p, c.sink(), rate, at_s) {
+        log(&format!("the sound stays apart from the picture: {e}"));
+        c.awaited.store(0, Relaxed);
+        w.seeking.store(false, Relaxed);
+        c.jump.lock().unwrap().0 = None;
     }
 }
 

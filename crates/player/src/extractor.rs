@@ -108,6 +108,10 @@ pub struct Format {
     /// long as the advertisement before the video would take. yt-dlp's own downloads wait for it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_at: Option<u64>,
+    /// The most bytes one request should ask for, when the extractor says so: YouTube sends more than that at twice the
+    /// pace of playback only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u64>,
 }
 
 /// The `language_preference` of the original track.
@@ -875,6 +879,7 @@ fn parse_formats(info: &Value) -> Vec<Format> {
                         language: f.get("language").and_then(Value::as_str).map(str::to_string),
                         language_preference: f.get("language_preference").and_then(Value::as_i64),
                         available_at: f.get("available_at").and_then(Value::as_u64),
+                        part: f.pointer("/downloader_options/http_chunk_size").and_then(Value::as_u64),
                     };
                     (x.has_video() || x.has_audio()).then_some(x)
                 })

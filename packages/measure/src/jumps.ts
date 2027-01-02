@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 // Jumps with ] and [ in the running app (docs/jumps.md): sound and picture from two addresses on a server of this
-// process, which limits the speed, counts the requests and can refuse; nothing goes to YouTube. Needs a desktop session
-// and a build with debug assertions. Muted.
+// process, which limits the speed as YouTube does, counts the requests and can refuse; nothing goes to YouTube. Needs a
+// desktop session and a build with debug assertions. Muted.
 //   bun packages/measure/src/jumps.ts --bin target/debug/<command> --clips fixtures/yt [--kind webm|mp4|4k]
 //     [--drive <library>] [--shots <dir>]                                     about 50 s for each kind
-//   ... --times [--buffer small] only prints how long jumps take, and the memory: also works with builds without jumps
+//   ... --times [--line <bytes a second>] [--buffer small] only prints how soon how much is loaded, how long jumps take,
+//   and the memory: also works with builds without jumps
 // The clips (v.webm and a.webm, v.mp4 and a.m4a; fragmented with their index in front, as YouTube's) are made by
 // scripts/jump-clips.sh.
 // # PROCESS-STORM-OK: one app; every command is awaited before the next, one at a time.
@@ -24,27 +25,35 @@ const times = argv.includes("--times");
 const shots = resolve(opt("shots", join("measurements", "jumps")));
 mkdirSync(shots, { recursive: true });
 let refuse = false;
-let speed = kind === "4k" ? 9_000_000 : 3_000_000; // 24 Mbit/s for each address, 72 for 4K
+let refuseNext = 0;
+let speed = Number(opt("line", kind === "4k" ? "9e6" : "3e6")); // 24 Mbit/s for each address, 72 for 4K
+let slowSound = Number.POSITIVE_INFINITY;
+const pace = (file: string) => statSync(join(clips, file)).size / length;
 const server = await serve(
   clips,
-  () => speed,
+  (file) => (file === sound ? Math.min(speed, slowSound) : speed),
   80,
-  () => refuse,
+  () => refuse || refuseNext-- > 0,
+  () => 0,
+  pace,
 );
 const fx = mkdtempSync(join(tmpdir(), "jumps-"));
 const base = `http://127.0.0.1:${server.port}`;
 const kbps = (file: string) => (statSync(join(clips, file)).size * 8) / length / 1000;
 const v = { format_id: "1", url: `${base}/${picture}`, protocol: "https", acodec: "none", tbr: kbps(picture) };
 const a = { format_id: "2", url: `${base}/${sound}`, protocol: "https", vcodec: "none", tbr: kbps(sound) };
+// As yt-dlp's answers say for YouTube: more than this in one request comes slowly.
+const downloader_options = { http_chunk_size: 10 << 20 };
 const formats = [
   {
     ...v,
+    downloader_options,
     vcodec: kind !== "webm" ? "avc1.640028" : "vp09.00.40.08",
     width: kind === "4k" ? 3840 : 1920,
     height: kind === "4k" ? 2160 : 1080,
     fps: 60,
   },
-  { ...a, acodec: kind !== "webm" ? "mp4a.40.2" : "opus", language: "en", language_preference: -1 },
+  { ...a, downloader_options, acodec: kind !== "webm" ? "mp4a.40.2" : "opus", language: "en", language_preference: -1 },
 ];
 writeFileSync(
   join(fx, "answer.json"),
@@ -101,7 +110,12 @@ const check = (what: string, ok: boolean, got?: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `: ${JSON.stringify(got)}`}`);
 };
-const requests = () => server.asked.length;
+/** Requests for a new place: those that go on where the one before ended, or repeat it, are not counted. */
+const requests = () =>
+  server.asked.filter((x, i) => {
+    const before = server.asked.slice(0, i).findLast((y) => y.file === x.file);
+    return !before || (before.to !== x.from && before.from !== x.from);
+  }).length;
 /** The player's temporary files: they have no name, so only the process that has them open can be asked. */
 const files = async () => {
   const pid = String((await status()).player_pid ?? "");
@@ -135,13 +149,24 @@ await cli("play", "https://www.youtube.com/watch?v=jumps000001", "--no-wait");
 if (argv.includes("--buffer")) await cli("options", "--buffer", opt("buffer"));
 const began = await until((s) => s.state === "playing", 15);
 if (!began) throw new Error(`does not play: ${JSON.stringify(await status())}`);
-await sleep(times ? 12 : 8);
+const started = performance.now();
+if (times) {
+  for (const t of [2, 4, 8]) {
+    await sleep(Math.max(0, t - (performance.now() - started) / 1000));
+    const s = await status();
+    console.log(`${t} s: loaded ${((s.loaded?.to_s ?? s.position_s) - s.position_s).toFixed(1)} s ahead`);
+  }
+  for (const d of [10, 30]) {
+    const r = await timed({ delta_s: d });
+    console.log(`early +${d} s: ${r.ms} ms, ${r.requests} requests`);
+  }
+  await sleep(4);
+} else await sleep(8);
 
 if (times) {
   const s = await status();
   const m = s.memory as { footprint_mb: number; player: { footprint_mb: number; peak_mb: number } };
-  console.log(`${kind}: ${requests()} requests in 12 s; loaded ${JSON.stringify(s.loaded)}`);
-  console.log(JSON.stringify(server.asked.map((x) => [x.file, x.from])));
+  console.log(`${kind}: ${server.asked.length} requests so far; loaded ${JSON.stringify(s.loaded)}`);
   console.log(`memory: app ${m.footprint_mb} MB, player ${m.player.footprint_mb} MB (peak ${m.player.peak_mb})`);
   const pid = Number(s.player_pid);
   const [cpu, t0] = [cpuSeconds(pid) ?? 0, performance.now()];
@@ -159,6 +184,8 @@ if (times) {
     const r = await timed({ position_s: p });
     console.log(`to ${p} s: ${r.ms} ms, ${r.requests} requests, -> ${r.at}`);
   }
+  console.log(`${server.asked.length} requests in all, on ${server.connections()} connections`);
+  console.log(JSON.stringify(server.asked.map((x) => [x.file, x.from, x.to - x.from, x.sent])));
   const e = (await status()).memory as { player: { footprint_mb: number; peak_mb: number } };
   console.log(`memory after: player ${e.player.footprint_mb} MB (peak ${e.player.peak_mb})`);
   link.end();
@@ -168,7 +195,13 @@ if (times) {
 }
 
 // ---- Loading ahead: one request for each address
-check("two requests, one for each address", requests() === 2, server.asked);
+check("two places asked for, one in each address", requests() === 2, server.asked);
+const parts = server.asked.filter((x) => x.file === picture);
+check(
+  `in parts the server sends fast (${parts.length} of the picture)`,
+  parts.length > 1 && server.asked.every((x) => x.to - x.from <= 10 << 20),
+  server.asked,
+);
 let s = await status();
 check("much more than the usual 5 s is loaded", (s.loaded?.to_s ?? 0) > s.position_s + 20, s.loaded);
 check("from the start", s.loaded?.from_s === 0, s.loaded);
@@ -302,12 +335,43 @@ n = requests();
 await rpc("jump", { direction: "back", by_s: 2 });
 await sleep(0.5);
 check("back after that needs no request", requests() === n, server.asked.slice(n));
+// (Once the ring is full: the next part is asked for about every 25 s.)
+await until((x) => (x.loaded?.to_s ?? 0) > x.position_s + 60, 20);
 refuse = true;
+n = requests();
 await rpc("jump", { direction: "forward", by_s: 2 });
 await sleep(1);
 s = await status();
 check("a server that refuses does not matter inside it", s.state === "playing" && requests() === n, [s.state, s.error]);
 refuse = false;
+// One part is refused while it plays: it is asked for again and nobody notices.
+const next = async (times: number, by_s: number) => {
+  refuseNext = times;
+  n = server.asked.length;
+  await rpc("jump", { direction: "forward", by_s });
+  await until(() => refuseNext < 0, 20);
+};
+await next(1, 30);
+const states = new Set<string>();
+for (let i = 0; i < 20; i++) {
+  states.add((await status()).state);
+  await sleep(0.1);
+}
+check("a part that is refused once is not noticed", [...states].join() === "playing", [...states]);
+check("and is asked for again", server.asked.slice(n).filter((x) => x.from === server.asked[n]?.from).length === 2, [
+  server.asked.slice(n),
+]);
+// Refused for good: a new answer, as for any refused stream, and on from there.
+await until((x) => (x.loaded?.to_s ?? 0) > x.position_s + 65, 20);
+const aim = (await status()).position_s + 50;
+await next(4, 50);
+const on = await until((x) => x.state === "playing" && x.position_s > aim + 1, 20);
+check("refused for good: a new answer, and on from there", !!on && on.position_s < aim + 15, [aim, await status()]);
+// A jump to a place that is refused.
+refuseNext = 1;
+await rpc("seek", { position_s: 200 });
+const there = await until((x) => x.state === "playing" && x.position_s > 200.5, 20);
+check("a jump that is refused gets there with a new answer", !!there && there.position_s < 210, await status());
 
 // ---- The end, and the files
 await rpc("seek", { position_s: 625 });
@@ -334,6 +398,13 @@ check("the next one has its own", (await files()) === 2, await files());
 await rpc("stop");
 await sleep(0.3);
 check("nothing is left after a stop", named().length === 0, named());
+
+// ---- A start at a position, with a sound that takes longer than the picture waits for it
+slowSound = 2 * pace(sound) * 0.6;
+await cli("play", "https://www.youtube.com/watch?v=jumps000001", "--start", "400", "--no-wait");
+const late = await until((x) => x.sync != null, 20);
+check("a sound that comes late plays the picture's place", Math.abs(late?.sync?.sound_late_ms ?? 1e9) < 45, late?.sync);
+check("which is the start position", Math.abs((late?.position_s ?? 0) - 400) < 15, late?.position_s);
 link.end();
 await app.quit();
 server.close();
