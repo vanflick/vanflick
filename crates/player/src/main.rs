@@ -330,6 +330,11 @@ fn account_list(g: &Global, cmd: &str, mut args: Vec<String>) -> ExitCode {
     }
 }
 
+/// On standard error, so a terminal does not seem to hang while macOS waits for an answer.
+fn say_asking() {
+    eprintln!("{}", signin::asking_text());
+}
+
 /// signin set (the cookie from standard input into the Keychain) | signin status | signin remove. The cookie is never
 /// printed.
 fn signin_cmd(g: &Global, args: Vec<String>) -> ExitCode {
@@ -359,7 +364,7 @@ fn signin_cmd(g: &Global, args: Vec<String>) -> ExitCode {
                 Err(e) => fail(1, e),
             }
         }
-        "status" => match signin::load() {
+        "status" => match signin::load(say_asking) {
             Ok(c) => {
                 out(&json!({"enabled": enabled, "stored": c.is_some(), "cookies": c.as_ref().map(|c| c.count())}));
                 ExitCode::SUCCESS
@@ -598,7 +603,10 @@ fn main() -> ExitCode {
             };
             let codecs = player::codec_order(&l.settings, codec.as_deref());
             use extractor::Extractor;
-            let cookie = signin::for_extractor(&l.settings);
+            let cookie = signin::for_extractor(&l.settings, say_asking).unwrap_or_else(|e| {
+                eprintln!("without your account: {e}");
+                None
+            });
             match extractor::YtDlp(&l.settings.extractor).resolve(&extractor::Request {
                 url,
                 codecs: &codecs,

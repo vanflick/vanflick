@@ -238,7 +238,7 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
             }
             Some("failed") => tableview::set_playing(None),
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
-            Some("notice") => ffi::video_notice(v.get("text").and_then(Value::as_str)),
+            Some("notice") => ffi::video_notice(v.get("text").and_then(Value::as_str), v["sound"] == true),
             Some("sound") => {
                 ffi::video_sound(v.get("state").and_then(Value::as_str).unwrap_or(""));
                 std::thread::spawn(push_menu_state); // the Mute item's tick
@@ -527,7 +527,7 @@ fn menu_command(cmd: &str) {
         _ if cmd.starts_with("audio:") => {
             if let Err((_, e)) = handle("audio_language", &json!({"language": &cmd[6..]})) {
                 log(&format!("{cmd}: {e}"));
-                ffi::video_notice(Some(&e));
+                ffi::video_notice(Some(&e), true);
             }
         }
         "details:start" => from_window("enrich", &json!({"action": "start"})),
@@ -1490,24 +1490,32 @@ fn account_list(method: &str, params: &Value) -> Result<Value, String> {
         }
     })?;
     // Debug builds with a made-up account: whatever the settings' extractor says, without a sign-in.
-    let made_up = cfg!(debug_assertions) && std::env::var_os(brand::env_var("ACCOUNT_REPLAY")).is_some();
-    if let Some(why) = (!made_up).then(|| crate::signin::unavailable(&settings)).flatten() {
-        end_extractor_job(&cancel);
+    let set = |k| std::env::var_os(brand::env_var(k)).is_some();
+    let made_up = cfg!(debug_assertions) && set("ACCOUNT_REPLAY") && !set("KEYCHAIN_REPLAY");
+    let say = |text: &str| {
         if show {
-            ffi::window_message(&why);
+            ffi::window_message(text);
             show_window();
         }
-        return Err(why);
-    }
+    };
+    let cookie = match made_up {
+        true => None,
+        false => match crate::signin::for_list(&settings, || say(&crate::signin::asking_text())) {
+            Ok(c) => Some(c),
+            Err(why) => {
+                end_extractor_job(&cancel);
+                say(&why);
+                return Err(why);
+            }
+        },
+    };
     if show {
         ffi::window_message(&format!("Loading {title}…"));
         show_window();
     }
-    let res = match (!made_up).then(|| crate::signin::for_extractor(&settings)).flatten() {
-        None if made_up => YtDlp(&settings.extractor).account_list(url, limit, "", Some(&cancel)),
-        Some(cookie) => YtDlp(&settings.extractor).account_list(url, limit, cookie.as_str(), Some(&cancel)),
-        None => Err("no cookie stored".into()),
-    };
+    let text = cookie.as_ref().map_or("", |c| c.as_str());
+    let res = YtDlp(&settings.extractor).account_list(url, limit, text, Some(&cancel));
+    drop(cookie);
     end_extractor_job(&cancel);
     let (results, run) = res.inspect_err(|e| {
         log(&format!("{title} failed: {e}"));

@@ -5,10 +5,11 @@
 use crate::brand;
 use crate::settings::Settings;
 use std::ffi::{CString, c_char, c_int};
+use std::sync::{Mutex, PoisonError, TryLockError};
 
 unsafe extern "C" {
     fn vf_keychain_set(service: *const c_char, account: *const c_char, label: *const c_char, data: *const u8, len: usize) -> c_int;
-    fn vf_keychain_get(service: *const c_char, account: *const c_char, out: *mut *mut u8, len: *mut usize) -> c_int;
+    fn vf_keychain_get(service: *const c_char, account: *const c_char, ask: c_int, out: *mut *mut u8, len: *mut usize) -> c_int;
     fn vf_keychain_free(p: *mut u8, len: usize);
     fn vf_keychain_delete(service: *const c_char, account: *const c_char) -> c_int;
 }
@@ -16,6 +17,10 @@ unsafe extern "C" {
 const ACCOUNT: &str = "youtube";
 const NOT_FOUND: c_int = -25300; // errSecItemNotFound
 const INTERACTION_NOT_ALLOWED: c_int = -25308; // errSecInteractionNotAllowed: the login Keychain is locked here
+const CANCELED: c_int = -128; // errSecUserCanceled: Deny
+const AUTH_FAILED: c_int = -25293; // errSecAuthFailed: this build may not read it
+const DUPLICATE: c_int = -25299; // errSecDuplicateItem
+const INVALID_OWNER_EDIT: c_int = -25244; // errSecInvalidOwnerEdit: an entry another build stored
 
 /// A Keychain status in words.
 fn why(st: c_int) -> String {
@@ -23,6 +28,12 @@ fn why(st: c_int) -> String {
         INTERACTION_NOT_ALLOWED => {
             "the login Keychain is locked in this session (over SSH, for example); run this in the desktop session".into()
         }
+        CANCELED | AUTH_FAILED => "macOS was not given permission".into(),
+        DUPLICATE | INVALID_OWNER_EDIT => format!(
+            "an earlier build of {0} stored the entry and this one may not replace it; delete \"{0} YouTube sign-in cookie\" in the Keychain Access app, then run `{1} signin set` again",
+            brand::DISPLAY_NAME,
+            brand::COMMAND
+        ),
         st => format!("OSStatus {st}"),
     }
 }
@@ -118,21 +129,65 @@ pub fn store(c: &Cookie) -> Result<(), String> {
     }
 }
 
-/// The stored cookie, if any.
-pub fn load() -> Result<Option<Cookie>, String> {
+/// One read of the stored cookie. `ask`: macOS may open its own window and ask the person; without it, what it would
+/// have asked about is an error at once.
+fn read(ask: bool) -> Result<Option<Cookie>, c_int> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os(brand::env_var("KEYCHAIN_REPLAY")) {
+        return replay(std::path::Path::new(&dir), ask);
+    }
     let mut p: *mut u8 = std::ptr::null_mut();
     let mut len = 0usize;
-    let st = unsafe { vf_keychain_get(service().as_ptr(), account().as_ptr(), &mut p, &mut len) };
-    if st == NOT_FOUND {
-        return Ok(None);
-    }
-    if st != 0 {
-        return Err(format!("could not read the cookie from the Keychain: {}", why(st)));
+    let st = unsafe { vf_keychain_get(service().as_ptr(), account().as_ptr(), ask.into(), &mut p, &mut len) };
+    match st {
+        0 => {}
+        NOT_FOUND => return Ok(None),
+        st => return Err(st),
     }
     let bytes = unsafe { std::slice::from_raw_parts(p, len) };
     let text = String::from_utf8_lossy(bytes).into_owned();
     unsafe { vf_keychain_free(p, len) };
     Ok(Some(Cookie(text)))
+}
+
+/// Debug builds only: a made-up Keychain that always asks. The person's answer is the file `answer` in the folder in
+/// <PREFIX>_KEYCHAIN_REPLAY, waited for: "deny", or the cookie that Allow would give.
+#[cfg(debug_assertions)]
+fn replay(dir: &std::path::Path, ask: bool) -> Result<Option<Cookie>, c_int> {
+    if !ask {
+        return Err(AUTH_FAILED);
+    }
+    loop {
+        match std::fs::read_to_string(dir.join("answer")) {
+            Ok(t) if t == "deny" => return Err(CANCELED),
+            Ok(t) => return Ok(Some(Cookie(t))),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
+/// One read at a time: macOS's permission to ask is a switch for the whole process, and one window is enough.
+static READING: Mutex<()> = Mutex::new(());
+
+/// The stored cookie, if any. macOS may ask the person whether this build may read it and then waits for the answer, for
+/// as long as it takes; `asking` is called before that, so the window can say so.
+pub fn load(asking: impl Fn()) -> Result<Option<Cookie>, String> {
+    let _one = READING.try_lock().unwrap_or_else(|e| match e {
+        TryLockError::Poisoned(p) => p.into_inner(),
+        TryLockError::WouldBlock => {
+            asking(); // another read waits for the same answer
+            READING.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    });
+    load_with(read, asking).map_err(|st| format!("could not read the cookie from the Keychain: {}", why(st)))
+}
+
+/// Quietly first; only when macOS would have to ask, say so and let it.
+fn load_with<T>(read: impl Fn(bool) -> Result<T, c_int>, asking: impl Fn()) -> Result<T, c_int> {
+    read(false).or_else(|_| {
+        asking();
+        read(true)
+    })
 }
 
 /// Remove the stored cookie. Ok(false) when there was none.
@@ -144,26 +199,32 @@ pub fn remove() -> Result<bool, String> {
     }
 }
 
-/// The cookie for an extractor run: only when sign-in is turned on in the settings and a cookie is stored.
-pub fn for_extractor(settings: &Settings) -> Option<Cookie> {
-    if !settings.signin.enabled {
-        return None;
-    }
-    load().ok().flatten()
+/// What the window says while macOS waits for the person's answer.
+pub fn asking_text() -> String {
+    format!(
+        "macOS is asking whether {} may use your YouTube sign-in. Answer it to go on.",
+        brand::DISPLAY_NAME
+    )
 }
 
-/// Why history and Watch Later are not available, if they are not.
-pub fn unavailable(settings: &Settings) -> Option<String> {
+/// The cookie for a video or a list: only when sign-in is turned on in the settings and a cookie is stored. An error when
+/// one may be stored but macOS did not give it (the person pressed Deny, or the Keychain is locked).
+pub fn for_extractor(settings: &Settings, asking: impl Fn()) -> Result<Option<Cookie>, String> {
     if !settings.signin.enabled {
-        return Some(format!(
+        return Ok(None);
+    }
+    load(asking)
+}
+
+/// The cookie for history and Watch Later, or why they are not available.
+pub fn for_list(settings: &Settings, asking: impl Fn()) -> Result<Cookie, String> {
+    match for_extractor(settings, asking)? {
+        Some(c) => Ok(c),
+        None if !settings.signin.enabled => Err(format!(
             "sign-in is off: set signin.enabled = true in your settings and store a cookie with `{} signin set`",
             brand::COMMAND
-        ));
-    }
-    match load() {
-        Ok(Some(_)) => None,
-        Ok(None) => Some(format!("no cookie stored: run `{} signin set` and paste it", brand::COMMAND)),
-        Err(e) => Some(e),
+        )),
+        None => Err(format!("no cookie stored: run `{} signin set` and paste it", brand::COMMAND)),
     }
 }
 
@@ -192,6 +253,19 @@ mod tests {
         let c = normalize("Cookie: SAPISID=abc; PREF=f6=40000000; bad pair; =x").unwrap();
         assert_eq!(c.count(), 2);
         assert!(c.as_str().contains(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tf6=40000000"));
+    }
+
+    #[test]
+    fn says_that_macos_asks_only_when_it_has_to() {
+        let asked = std::cell::Cell::new(0);
+        let asking = || asked.set(asked.get() + 1);
+        assert_eq!(load_with(|_| Ok(1), asking), Ok(1));
+        assert_eq!(asked.get(), 0, "readable without a question");
+        assert_eq!(load_with(|ask| if ask { Ok(1) } else { Err(AUTH_FAILED) }, asking), Ok(1));
+        assert_eq!(asked.get(), 1, "said before macOS asks");
+        let deny = |ask| Err::<(), _>(if ask { CANCELED } else { AUTH_FAILED });
+        assert_eq!(load_with(deny, asking), Err(CANCELED));
+        assert!(why(CANCELED).contains("permission"));
     }
 
     #[test]

@@ -3,6 +3,10 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 
+// SecKeychainSetUserInteractionAllowed is deprecated with the rest of the file-based keychain's calls, and is what keeps
+// that keychain from opening a window.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 static NSDictionary *query(const char *service, const char *account) {
   return @{
     (id)kSecClass : (id)kSecClassGenericPassword,
@@ -25,14 +29,23 @@ int vf_keychain_set(const char *service, const char *account, const char *label,
 }
 
 // Read the secret into a new buffer (*out, *len); the caller frees it with vf_keychain_free. Returns 0, or
-// errSecItemNotFound (-25300) when there is none, or another OSStatus.
-int vf_keychain_get(const char *service, const char *account, uint8_t **out, size_t *len) {
+// errSecItemNotFound (-25300) when there is none, or another OSStatus. Without `ask` macOS opens no window: what it
+// would have asked about comes back as an error at once. That switch is the whole process's, so the caller lets only one
+// read run at a time.
+int vf_keychain_get(const char *service, const char *account, int ask, uint8_t **out, size_t *len) {
   @autoreleasepool {
     NSMutableDictionary *q = [query(service, account) mutableCopy];
     q[(id)kSecReturnData] = @YES;
     q[(id)kSecMatchLimit] = (id)kSecMatchLimitOne;
     CFTypeRef result = NULL;
+    Boolean before = true;
+    if (!ask) {
+      SecKeychainGetUserInteractionAllowed(&before);
+      OSStatus off = SecKeychainSetUserInteractionAllowed(false);
+      if (off != errSecSuccess) return (int)off;
+    }
     OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &result);
+    if (!ask) SecKeychainSetUserInteractionAllowed(before);
     if (st != errSecSuccess) return (int)st;
     NSData *d = (__bridge_transfer NSData *)result;
     *len = d.length;

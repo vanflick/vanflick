@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn vf_video_shape(aspect: f64);
     fn vf_video_hide();
     fn vf_video_message(text: *const c_char);
-    fn vf_video_notice(text: *const c_char);
+    fn vf_video_notice(text: *const c_char, sound: c_int);
     fn vf_video_sound(state: c_int);
     fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
@@ -323,9 +323,9 @@ pub fn video_message(text: &str) {
 }
 /// App: a line under the video window's title, with a button for the sound's languages (empty takes it away;
 /// None too, for a new video, where a line the person closed may come back).
-pub fn video_notice(text: Option<&str>) {
+pub fn video_notice(text: Option<&str>, sound: bool) {
     let t = text.map(cstr);
-    unsafe { vf_video_notice(t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr())) }
+    unsafe { vf_video_notice(t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), sound.into()) }
 }
 /// App: the sign over the picture: "off" (a button that turns the sound on), "no_track", anything else none.
 pub fn video_sound(state: &str) {

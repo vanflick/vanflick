@@ -274,6 +274,13 @@
             },
             "type": "object"
           },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -1586,6 +1593,13 @@
             },
             "type": "object"
           },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -2131,6 +2145,13 @@
             },
             "type": "object"
           },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -2675,6 +2696,13 @@
               }
             },
             "type": "object"
+          },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
@@ -3242,6 +3270,13 @@
             },
             "type": "object"
           },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -3796,6 +3831,13 @@
               }
             },
             "type": "object"
+          },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
@@ -4426,6 +4468,13 @@
               }
             },
             "type": "object"
+          },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
@@ -5636,6 +5685,13 @@
             },
             "type": "object"
           },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
@@ -6180,6 +6236,13 @@
               }
             },
             "type": "object"
+          },
+          "no_account": {
+            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example). Also in the line under the video's title.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "options": {
             "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
