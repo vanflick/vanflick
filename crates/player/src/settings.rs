@@ -47,6 +47,8 @@ pub struct Player {
 pub struct Window {
     pub width: i32,
     pub height: i32,
+    /// Keep the video window on top of all others, until the option is changed in the app (options.rs).
+    pub keep_on_top: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,7 +105,11 @@ impl Default for Player {
 }
 impl Default for Window {
     fn default() -> Self {
-        Self { width: 862, height: 485 }
+        Self {
+            width: 862,
+            height: 485,
+            keep_on_top: false,
+        }
     }
 }
 impl Default for Extractor {

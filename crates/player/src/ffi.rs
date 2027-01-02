@@ -78,6 +78,7 @@ unsafe extern "C" {
     fn vf_key_display() -> u32;
     fn vf_signin_frame(display: u32, frame: *mut f64);
     fn vf_video_sound(state: c_int);
+    fn vf_video_on_top(on: c_int);
     fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
     fn vf_video_window_number() -> c_long;
@@ -344,6 +345,10 @@ pub fn signin_frame(display: u32) -> (i64, i64, i64, i64) {
     let mut f = [0f64; 4];
     unsafe { vf_signin_frame(display, f.as_mut_ptr()) };
     (f[0] as i64, f[1] as i64, f[2] as i64, f[3] as i64)
+}
+/// App: keep the video window on top of all others, now and for the videos to come.
+pub fn video_on_top(on: bool) {
+    unsafe { vf_video_on_top(on.into()) }
 }
 /// App: the sign over the picture: "off" (a button that turns the sound on), "no_track", anything else none.
 pub fn video_sound(state: &str) {

@@ -787,9 +787,9 @@ fn apply_options(params: &Value) -> Result<Value, String> {
         if let Some(s) = &c.session {
             s.set_volume(vol, mute);
         }
-        for k in changed.iter().filter(|k| crate::options::IN_PLACE.contains(k)) {
-            applied.insert(k.to_string(), json!(if c.session.is_some() { "now" } else { "next video" }));
-        }
+    }
+    for k in changed.iter().filter(|k| crate::options::IN_PLACE.contains(k)) {
+        applied.insert(k.to_string(), json!(if c.session.is_some() { "now" } else { "next video" }));
     }
     if !restart.is_empty() {
         let live = c.session.is_some() && c.resolved.is_some();

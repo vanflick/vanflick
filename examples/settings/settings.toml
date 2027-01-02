@@ -14,6 +14,9 @@ stall_after_s = 3.0
 [window]
 width = 862
 height = 485
+# The video window above all others, on every desktop and over other apps' full-screen windows, until you choose
+# otherwise in the Playback menu (docs/windows.md).
+keep_on_top = false
 
 [extractor]
 # The extractor program. yt-dlp finds Deno on PATH by itself for YouTube's challenges. The default, "yt-dlp", means the

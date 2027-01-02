@@ -184,7 +184,7 @@ static void poll_metrics(void) {  // main thread, every 2 s: the layer's own fra
 // ---- The app's video window: hosts the player's context (above). App process only. It exists while a video is loaded:
 // it is made when one starts and let go when that ends, so its surfaces are not kept between videos.
 static NSSize v_size;               // the video's usual size (settings)
-static NSWindow *vwin;
+static NSPanel *vwin;
 static NSView *vview;
 static NSTextField *vmessage;
 static CALayer *vhost;
@@ -258,18 +258,73 @@ static void video_shape(double aspect) {
 
 static void video_close_now(void);
 
+// The video's window. It is a panel because macOS lets only a panel that does not activate its app be over another app's
+// full-screen window (measured on macOS 26: an ordinary window never is, whatever its collection behaviour; a panel
+// follows the style bit when it changes later). Until it is kept on top it behaves as the ordinary window it was.
+@interface VFVideoWindow : NSPanel
+@end
+@implementation VFVideoWindow
+- (BOOL)canBecomeMainWindow {
+  return YES;
+}
+- (void)setTitle:(NSString *)t {
+  [super setTitle:t];
+  [NSApp changeWindowsItem:self title:t filename:NO];  // AppKit lists no panel in the Window menu by itself
+}
+- (NSAccessibilitySubrole)accessibilitySubrole {
+  return NSAccessibilityStandardWindowSubrole;
+}
+- (void)cancelOperation:(id)sender {  // Esc closes a panel: here it only leaves full screen, as in any window
+  if (self.styleMask & NSWindowStyleMaskFullScreen) [self toggleFullScreen:sender];
+}
+@end
+
+// Keep on Top of All Windows: one level above the one that apps use for windows they keep on top (NSFloatingWindowLevel),
+// so it is also above those, and under everything the system needs (its alerts and permission questions are modal
+// panels, level 8; the Dock 20, the menu bar 24, menus 101, the lock screen far above). docs/windows.md.
+static const NSWindowLevel kOnTop = kCGFloatingWindowLevel + 1;
+static BOOL v_top;  // the option
+
+@interface NSWindow (VFPreventsActivation)
+- (void)_setPreventsActivation:(BOOL)b;
+@end
+
+static void apply_on_top(void) {  // main thread
+  if (!vwin) return;
+  // In its own full screen the window is an ordinary one: a window of every desktop cannot have a desktop of its own.
+  BOOL on = v_top && !v_full;
+  if (on) vwin.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+  else vwin.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
+  // Some macOS versions are reported not to tell the window server when that bit changes later; not seen on macOS 26.
+  if ([vwin respondsToSelector:@selector(_setPreventsActivation:)]) [vwin _setPreventsActivation:on];
+  vwin.level = on ? kOnTop : NSNormalWindowLevel;
+  vwin.collectionBehavior =
+      NSWindowCollectionBehaviorFullScreenPrimary |
+      (on ? NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorCanJoinAllApplications
+          : NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorParticipatesInCycle);
+}
+
+void vf_video_on_top(int on) {
+  on_main(^{
+    v_top = on != 0;
+    apply_on_top();
+  });
+}
+
 @interface VFVideoDelegate : NSObject <NSWindowDelegate>
 @end
 @implementation VFVideoDelegate
 - (void)windowWillEnterFullScreen:(NSNotification *)n {
   video_note_moved();
   v_full = YES;
+  apply_on_top();
 }
 - (void)windowDidEnterFullScreen:(NSNotification *)n {
   if (v_closing) [vwin toggleFullScreen:nil];
 }
 - (void)windowDidExitFullScreen:(NSNotification *)n {
   v_full = NO;
+  apply_on_top();
   double next = v_next_aspect;
   v_next_aspect = 0;
   if (v_closing) video_close_now();
@@ -277,6 +332,7 @@ static void video_close_now(void);
 }
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)w {
   v_full = NO;
+  apply_on_top();
   if (v_closing) video_close_now();
 }
 - (NSSize)window:(NSWindow *)w willUseFullScreenContentSize:(NSSize)s {
@@ -473,11 +529,13 @@ char *vf_language_name(const char *code) {
 }
 
 static void make_video_window(void) {  // main thread
-  vwin = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 200, v_size.width, v_size.height)
-                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
-                                               NSWindowStyleMaskResizable
-                                       backing:NSBackingStoreBuffered
-                                         defer:YES];
+  vwin = [[VFVideoWindow alloc] initWithContentRect:NSMakeRect(80, 200, v_size.width, v_size.height)
+                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                                                    NSWindowStyleMaskResizable
+                                            backing:NSBackingStoreBuffered
+                                              defer:YES];
+  vwin.hidesOnDeactivate = NO;
+  vwin.excludedFromWindowsMenu = NO;
   vwin.releasedWhenClosed = NO;
   vwin.backgroundColor = NSColor.blackColor;
   vdelegate = [VFVideoDelegate new];
@@ -502,6 +560,7 @@ static void make_video_window(void) {  // main thread
   [vwin makeFirstResponder:view];
   v_aspect = 0;
   v_placed = NSZeroRect;
+  apply_on_top();
   apply_sign();
   apply_notice();
 }
@@ -557,11 +616,13 @@ void vf_video_shape(double aspect) {
   });
 }
 
-// Bring the video window forward.
+// Bring the video window forward, with the keyboard. One that is kept on top is seen anyway, so it does not take the
+// keyboard from the app somebody types in.
 void vf_video_front(void) {
   on_main(^{
     if (!vwin) return;
     if (vwin.miniaturized) [vwin deminiaturize:nil];
+    if (v_top && !v_full && !NSApp.active) return [vwin orderFrontRegardless];
     [vwin makeKeyAndOrderFront:nil];
     activate_app();
   });
@@ -574,6 +635,7 @@ static void video_close_now(void) {  // main thread
   v_full = NO;
   placer->save();
   vwin.delegate = nil;
+  [NSApp removeWindowsItem:vwin];
   [vwin orderOut:nil];
   vwin.contentView = nil;
   vwin = nil;
@@ -714,6 +776,11 @@ static NSMenu *build_playback(void) {
   mchoices(msub(m, @"Buffer", @"menu:buffer"), @"buffer",
            @[ @[ @"small", @"Small (least memory)" ], @[ @"normal", @"Normal" ], @[ @"large", @"Large (for slow networks)" ] ]);
   [m addItem:mitem(@"Hardware Decoding", @"set:hw_decode=toggle")];
+  [m addItem:NSMenuItem.separatorItem];
+  NSMenuItem *top = mitem(@"Keep on Top of All Windows", @"set:keep_on_top=toggle");
+  top.keyEquivalent = @"t";
+  top.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+  [m addItem:top];
   [m addItem:NSMenuItem.separatorItem];
   [m addItem:mitem(@"Output: System default", @"info:output")];
   msub(m, @"Stats", @"stats");

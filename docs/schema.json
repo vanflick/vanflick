@@ -282,7 +282,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -318,6 +318,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -1601,7 +1605,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -1637,6 +1641,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -2153,7 +2161,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -2189,6 +2197,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -2705,7 +2717,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -2741,6 +2753,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -3278,7 +3294,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3314,6 +3330,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -3840,7 +3860,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -3876,6 +3896,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -4213,7 +4237,7 @@
       "summary": "Set the volume (0 to 1) and/or mute."
     },
     {
-      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]",
+      "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--reset]",
       "name": "options",
       "params": {
         "additionalProperties": false,
@@ -4247,6 +4271,9 @@
             ]
           },
           "hw_decode": {
+            "type": "boolean"
+          },
+          "keep_on_top": {
             "type": "boolean"
           },
           "mute": {
@@ -4289,7 +4316,7 @@
       "result": {
         "description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."
       },
-      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
+      "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options)."
     },
     {
       "cli": "audio-language [original|<language>]",
@@ -4477,7 +4504,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -4513,6 +4540,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -5693,7 +5724,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -5729,6 +5760,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {
@@ -6245,7 +6280,7 @@
             ]
           },
           "options": {
-            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+            "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
             "properties": {
               "audio_only": {
                 "description": "Sound only: no video is decoded, and none is downloaded when YouTube serves the sound apart. The lightest mode.",
@@ -6281,6 +6316,10 @@
               },
               "hw_decode": {
                 "description": "false: software decoders only (more CPU).",
+                "type": "boolean"
+              },
+              "keep_on_top": {
+                "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md).",
                 "type": "boolean"
               },
               "mute": {

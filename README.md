@@ -34,7 +34,7 @@ vanflick quit
 The menu bar's Playback menu, and the same menu on a right-click or Control-click on the video, set the quality and frame rate, the codec, audio only, mute, volume and speed, the buffer size and hardware decoding, and show Stats. Each change applies to the video that is playing (it restarts at the same position, with no new request to YouTube) and is remembered for the next ones. The command line sets the same options:
 
 ```sh
-vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, --speed 1.5, --buffer small, --hw-decode off
+vanflick options --quality 720 --fps 30      # or --codec vp9, --audio-only on, --speed 1.5, --buffer small, --hw-decode off, --keep-on-top on
 vanflick options --reset                     # back to the settings
 ```
 
