@@ -42,6 +42,11 @@ tasks:
     # goes to YouTube). Needs a desktop session; build first: cargo build -p player.
     script: "bun src/table-gui.ts --bin ../../target/debug/vanflick --shots ../../measurements/table-gui"
     options: { cache: false, runInCI: false }
+  on-top:
+    # End-to-end test of Keep on Top of All Windows beside another app (docs/windows.md), on clips made by
+    # scripts/shape-clips.sh. Needs a desktop session.
+    script: "bun src/on-top.ts --bin ../../target/debug/vanflick --clips ../../fixtures/shapes"
+    options: { cache: false, runInCI: false }
   refused:
     # End-to-end test of streams YouTube refuses (docs/watchdog.md) in the running app, on the same clips. Needs a
     # desktop session.

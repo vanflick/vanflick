@@ -14,6 +14,15 @@ VanFlick has a window for the results (the search field and the table, [table.md
 
 Its place is in `video-window.json`, beside the playback options in the app's data folder: the top left corner, the picture's size, and whether you put it there.
 
+### Keep on Top of All Windows
+
+Off by default. "Keep on Top of All Windows" (⌃⌘T) in the Playback menu, in the menu bar and with a right-click on the picture, or `vanflick options --keep-on-top on`, keeps the video's window above every other one: over other apps' windows, over the ones they keep on top themselves, on every desktop (Space), and over another app's full-screen window. It stays there while you use another app, and it does not take the keyboard from that app, also when a next video starts from the command line. The results window stays an ordinary one. In VanFlick's own full screen the window is an ordinary one too, and it is on top again afterwards. The choice is remembered with the other playback options; `window.keep_on_top` in the settings is the default until you choose.
+
+- **Level:** 4, one above `NSFloatingWindowLevel` (3), which apps use for the windows they keep on top. It is the lowest level that is over those. Alerts and permission questions (modal panels, 8), the Dock (20), the menu bar (24), open menus (101) and the lock screen are all above it, so they stay usable.
+- **Every desktop and other apps' full screen:** `NSWindowCollectionBehaviorCanJoinAllSpaces` with `CanJoinAllApplications`, on a panel with `NSWindowStyleMaskNonactivatingPanel`. Measured on macOS 26.7: an ordinary window of an ordinary app never comes over another app's full-screen window, whatever its collection behaviour (all combinations of the two above with `FullScreenAuxiliary`, `FullScreenPrimary` and `Stationary`), and neither does a panel that activates its app. So the video's window is a panel, and the style is on only while the option is; off, it behaves as the ordinary window it was (Window menu, Esc, full screen, behind other apps). `FullScreenPrimary` stays, for its own full screen.
+- **The keyboard:** a click on the picture gives the video the keyboard (Space, arrows), while the other app stays the active one with its menu bar. A click back in that app returns it.
+- **Not possible for an ordinary app:** to be over the lock screen, the login window or a password question of the system. An app that puts its own window at a higher level than 4 (the Dock's 20, a status window's 25) is over the video.
+
 ## The results window
 
 Closing it leaves the video playing. ⌘F (with the keyboard in the search field), "Search Results" in the Window menu, and a click on the Dock icon bring it back as it was. When both are closed, the app idles as before.
@@ -31,6 +40,7 @@ The row of the video in the video window has a triangle (▶) in its first colum
 | M | Mute |
 | Q | Quit VanFlick |
 | ⌘W | Close the window and stop the video |
+| ⌃⌘T | Keep on top of all windows, on or off |
 
 In the results the same keys keep their meaning for the table and the search field. The menu bar's Playback menu acts on the video from either window; the right-click Playback menu is on the video only.
 
@@ -38,4 +48,4 @@ In the results the same keys keep their meaning for the table and the search fie
 
 Both windows belong to the app process, so the menu bar is VanFlick's whichever is in front ([playback-options.md](playback-options.md) says why). The picture in the video's window is the player process's layer, shown through a `CALayerHost`; there is no third process. `presenter.m` has the window and `place.rs` decides its frame, with the geometry tested on its own.
 
-`packages/measure/src/video-window.ts` tests all of this in the running app, with real clicks and keys, on clips that `scripts/shape-clips.sh` makes.
+`packages/measure/src/video-window.ts` tests all of this in the running app, with real clicks and keys, on clips that `scripts/shape-clips.sh` makes. `on-top.ts` tests Keep on Top beside another app with a window of its own on top and in full screen.

@@ -474,7 +474,8 @@ fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
 }
 
 /// options [--quality auto|2160|...|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off]
-/// [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]
+/// [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off]
+/// [--reset]
 /// With no option, prints the current ones (status.options).
 fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let mut params = json!({});
@@ -497,7 +498,11 @@ fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
             params[key] = json!(v);
         }
     }
-    for (flag, key) in [("--audio-only", "audio_only"), ("--hw-decode", "hw_decode")] {
+    for (flag, key) in [
+        ("--audio-only", "audio_only"),
+        ("--hw-decode", "hw_decode"),
+        ("--keep-on-top", "keep_on_top"),
+    ] {
         if let Some(v) = take_opt(&mut args, flag) {
             params[key] = match v.as_str() {
                 "on" | "true" | "yes" => json!(true),

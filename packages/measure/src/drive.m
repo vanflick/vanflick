@@ -6,7 +6,7 @@
 // One command per line on the Unix socket in DRIVE_SOCKET, one JSON answer per line. Points are in the window's content,
 // from its top left.
 //   views                     every control with its frame, title and state
-//   click X Y [flags] [n]     flags: shift, cmd or - ; n: click count
+//   click X Y [flags] [n]     flags: shift, cmd, ctrl or - ; n: click count
 //   drag X1 Y1 X2 Y2          down, twelve moves, up
 //   text WORDS                types them into the focused field
 //   enter WORDS               puts them into the search field and sends its action, as Return does; needs no keyboard focus
@@ -14,6 +14,7 @@
 //   menu X Y                  the items of the menu a right-click there opens (the menu is not shown)
 //   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
 //   mainmenu MENU|ITEM        an item of the menu bar, when it is enabled
+//   barmenu MENU              the items of a menu of the menu bar
 //   sheet TEXT|BUTTON         types TEXT into the open sheet's field and presses BUTTON
 //   ax                        the first rows as accessibility gives them: each row's cells with label, value and help
 //   axkept                    the cells the last ax gave, read again: a client may hold them after the list has changed
@@ -27,6 +28,7 @@
 //   windows                   the results' and the video's window: place, state, title; and the displays
 //   frame X Y W H             moves and resizes the window as if by hand (AppKit's coordinates)
 //   send SELECTOR             an action to the window (toggleFullScreen:, performMiniaturize:, performClose:, ...)
+//   behaviour N               gives the window this collection behaviour, to try what macOS does with it
 //   reopen                    a click on the app's Dock icon
 //   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
 //   picture                   the size of the window's content, without the title bar and what is under it
@@ -72,7 +74,8 @@ static NSTableView *find_table(void) {
 }
 static NSPoint in_window(double x, double y) { return NSMakePoint(x, main_window().contentView.bounds.size.height - y); }
 static NSEventModifierFlags flags_of(NSString *s) {
-  return ([s containsString:@"shift"] ? NSEventModifierFlagShift : 0) | ([s containsString:@"cmd"] ? NSEventModifierFlagCommand : 0);
+  return ([s containsString:@"shift"] ? NSEventModifierFlagShift : 0) | ([s containsString:@"cmd"] ? NSEventModifierFlagCommand : 0) |
+         ([s containsString:@"ctrl"] ? NSEventModifierFlagControl : 0);
 }
 static NSEvent *mouse(NSEventType t, NSPoint p, NSEventModifierFlags f, NSInteger n) {
   return [NSEvent mouseEventWithType:t
@@ -129,7 +132,8 @@ static id window_state(NSWindow *w) {
   return @{
     @"x" : @(f.origin.x), @"y" : @(f.origin.y), @"w" : @(f.size.width), @"h" : @(f.size.height), @"content_w" : @(c.size.width),
     @"content_h" : @(c.size.height), @"visible" : @(w.visible), @"key" : @(w.keyWindow), @"minimised" : @(w.miniaturized),
-    @"full" : (w.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO, @"title" : w.title, @"number" : @(w.windowNumber)
+    @"full" : (w.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO, @"title" : w.title, @"number" : @(w.windowNumber), @"level" : @(w.level),
+    @"behaviour" : @(w.collectionBehavior)
   };
 }
 
@@ -282,7 +286,7 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
       @125 : [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey], @126 : [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey],
       @121 : [NSString stringWithFormat:@"%C", (unichar)NSPageDownFunctionKey], @119 : [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey],
       @123 : [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey], @124 : [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey],
-      @45 : @"n", @46 : @"m", @3 : @"f", @12 : @"q", @13 : @"w",
+      @45 : @"n", @46 : @"m", @3 : @"f", @12 : @"q", @13 : @"w", @17 : @"t",
       @115 : [NSString stringWithFormat:@"%C", (unichar)NSHomeFunctionKey]
     };
     NSString *s = chars[@(k)] ?: @" ";
@@ -299,6 +303,10 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     if (!i || !i.enabled) return reply(@{@"error" : i ? @"disabled" : @"no such item"});
     dispatch_async(dispatch_get_main_queue(), ^{ [NSApp sendAction:i.action to:i.target from:i]; });
     after();
+  } else if ([cmd isEqualToString:@"barmenu"]) {
+    for (NSMenuItem *i in NSApp.mainMenu.itemArray)
+      if ([i.submenu.title isEqualToString:rest]) return reply(@{@"items" : items_of(i.submenu)});
+    reply(@{@"error" : @"no such menu"});
   } else if ([cmd isEqualToString:@"sheet"]) {
     NSArray<NSString *> *p = [rest componentsSeparatedByString:@"|"];
     __block NSButton *b;
@@ -375,6 +383,9 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     use_video = was;
   } else if ([cmd isEqualToString:@"frame"]) {
     [w setFrame:NSMakeRect(num(1), num(2), num(3), num(4)) display:YES];
+    after();
+  } else if ([cmd isEqualToString:@"behaviour"]) {
+    w.collectionBehavior = (NSWindowCollectionBehavior)num(1);
     after();
   } else if ([cmd isEqualToString:@"send"]) {
     [NSApp sendAction:NSSelectorFromString(rest) to:w from:nil];

@@ -457,6 +457,9 @@ fn set_options(params: &Value) -> Result<Value, String> {
     if changed.contains(&"mute") {
         place_set("mute", json!(c.prefs.mute));
     }
+    if changed.contains(&"keep_on_top") {
+        ffi::video_on_top(c.prefs.keep_on_top);
+    }
     if changed.contains(&"codec") {
         place_set("codec", Value::Null); // the menu's codec replaces the one asked for this video
     }
@@ -2770,6 +2773,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     let prefs = Prefs::load(&crate::options::state_path(), Prefs::from_settings(&settings));
     tableview::init(&config_dir);
     crate::layout::start();
+    let keep_on_top = prefs.keep_on_top;
     let audible = [prefs.volume, settings.player.volume.clamp(0.0, 1.0)]
         .into_iter()
         .find(|v| *v > 0.0)
@@ -2796,6 +2800,7 @@ pub fn run(settings: Settings, sock: PathBuf, config_dir: PathBuf, bundled: bool
     ffi::window_set_size(w, h);
     ffi::set_command_handler(on_menu_command);
     ffi::set_placer(&crate::place::PLACER);
+    ffi::video_on_top(keep_on_top);
     std::thread::spawn(view_sender);
     let es = extractor_settings.clone();
     // The socket thread finds the extractor first (off the main thread, and without a thread of its own); requests wait
@@ -2852,6 +2857,7 @@ mod tests {
         assert_eq!(p("set:speed=1.5"), Some(("options".into(), json!({"speed": 1.5}))));
         assert_eq!(p("set:audio_only=toggle"), Some(("options".into(), json!({"audio_only": true}))));
         assert_eq!(p("set:hw_decode=toggle"), Some(("options".into(), json!({"hw_decode": false}))));
+        assert_eq!(p("set:keep_on_top=toggle"), Some(("options".into(), json!({"keep_on_top": true}))));
         assert_eq!(p("info:output"), None);
         assert_eq!(p("set:nothing=toggle"), None);
     }

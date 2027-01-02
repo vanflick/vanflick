@@ -112,7 +112,7 @@ fn audio_language_method(status: Value) -> Value {
 
 /// The playback options (options.rs): `status.options`, and the params of `options`.
 fn options_schema() -> Value {
-    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume and mute apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
         "properties": {
             "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}], "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\"."},
             "fps": {"oneOf": [{"const": "auto"}, {"const": 30}], "description": "Highest frame rate; auto: whatever the video has (up to 60)."},
@@ -122,7 +122,8 @@ fn options_schema() -> Value {
             "hw_decode": {"type": "boolean", "description": "false: software decoders only (more CPU)."},
             "speed": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "Playback rate; the pitch is kept (scaletempo)."},
             "volume": {"type": "number", "minimum": 0, "maximum": 1},
-            "mute": {"type": "boolean"}}})
+            "mute": {"type": "boolean"},
+            "keep_on_top": {"type": "boolean", "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md)."}}})
 }
 
 /// `status.yt_dlp` (its own value: one more level inside `status_schema` would pass the json! macro's recursion limit).
@@ -139,14 +140,15 @@ fn yt_dlp_schema() -> Value {
 
 /// The `options` method (its own value: inside `schema` it would pass the json! macro's recursion limit).
 fn options_method() -> Value {
-    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
-             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--reset]",
+    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
+             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--reset]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}]},
                 "fps": {"oneOf": [{"const": "auto"}, {"const": 30}]},
                 "codec": {"enum": ["auto", "av1", "vp9", "h264"]},
                 "audio_only": {"type": "boolean"}, "buffer": {"enum": ["small", "normal", "large"]}, "hw_decode": {"type": "boolean"},
                 "speed": {"type": "number", "minimum": 0.25, "maximum": 4}, "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"},
+                "keep_on_top": {"type": "boolean"},
                 "reset": {"type": "boolean", "description": "Back to the defaults from the settings (applied like any other change)."}}},
              "result": {"description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."}})
 }
