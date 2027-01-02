@@ -27,6 +27,7 @@ pub type OutputFn = extern "C" fn(device: u32);
 
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
+    fn vf_offer_signin(on: c_int);
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
     fn vf_library_enabled() -> c_int;
@@ -110,6 +111,10 @@ fn cstr(s: &str) -> CString {
 pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn, accessory: bool) {
     let n = cstr(name);
     unsafe { vf_app_init(n.as_ptr(), w, h, handler, accessory as c_int) }
+}
+/// Whether the menus have what only an account can do (before `app_init`).
+pub fn offer_signin(on: bool) {
+    unsafe { vf_offer_signin(on as c_int) }
 }
 /// Add the search field and the list of videos to the app's window (the app process only).
 pub fn library_enable() {

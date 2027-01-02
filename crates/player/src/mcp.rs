@@ -8,13 +8,14 @@ use std::time::Duration;
 
 const LATEST: &str = "2025-06-18";
 
-fn tools() -> Value {
+/// `signin`: sign-in is on. Without it the account's lists are no tools: they could only fail.
+fn tools(signin: bool) -> Value {
     let schema = rpc::schema();
     let methods = schema["methods"].as_array().cloned().unwrap_or_default();
     Value::Array(
         methods
             .into_iter()
-            .filter(|m| m["name"] != "schema")
+            .filter(|m| m["name"] != "schema" && (signin || !matches!(m["name"].as_str(), Some("history" | "watch_later"))))
             .map(|m| json!({"name": m["name"], "description": m["summary"], "inputSchema": m["params"]}))
             .collect(),
     )
@@ -47,6 +48,7 @@ fn call_tool(g: &Global, name: &str, args: Value) -> Value {
 }
 
 pub fn run(g: &Global) -> ExitCode {
+    let signin = crate::settings::load(&g.config_dir).is_ok_and(|l| l.settings.signin.enabled);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -74,7 +76,7 @@ pub fn run(g: &Global) -> ExitCode {
                 )
             }
             "ping" => rpc::ok(&id, json!({})),
-            "tools/list" => rpc::ok(&id, json!({"tools": tools()})),
+            "tools/list" => rpc::ok(&id, json!({"tools": tools(signin)})),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -88,4 +90,14 @@ pub fn run(g: &Global) -> ExitCode {
         let _ = stdout.flush();
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_accounts_lists_are_tools_only_with_sign_in() {
+        let has = |signin, name: &str| super::tools(signin).as_array().unwrap().iter().any(|t| t["name"] == name);
+        assert!(has(true, "history") && has(true, "watch_later"));
+        assert!(!has(false, "history") && !has(false, "watch_later") && has(false, "feed"));
+    }
 }

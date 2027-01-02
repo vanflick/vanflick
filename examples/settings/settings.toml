@@ -37,6 +37,7 @@ timeout_secs = 90
 proxy = "system"
 
 [signin]
-# Off by default. YouTube may restrict accounts used this way (see the README). The cookie lives in the macOS
+# Off by default: the menus then have no Sign In, History or Watch Later. A copied sign-in may last only minutes to hours
+# (docs/signin.md), and YouTube may restrict accounts used this way (see the README). The cookie lives in the macOS
 # Keychain (`vanflick signin set`), never in this folder.
 enabled = false

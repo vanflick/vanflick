@@ -299,7 +299,7 @@ fn feed(g: &Global, mut args: Vec<String>) -> ExitCode {
             Err(e) => fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
         };
     }
-    match app::feed_json(&g.config_dir, &params) {
+    match app::feed_json(&g.config_dir, &params, None) {
         Ok((v, ..)) => {
             out(&v);
             ExitCode::SUCCESS

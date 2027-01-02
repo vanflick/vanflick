@@ -1,6 +1,6 @@
 # The table
 
-The window lists search results, New Videos, History and Watch Later as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
+The window lists search results, New Videos and, with sign-in on, History and Watch Later as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
 
 ## In the window
 
@@ -28,7 +28,7 @@ They are one table, with the same sorting, filter bar, header menus, copying, sa
 | Watch Later    | the playlist's order            | #, Title, Channel, Length, Language, Published, Views        |
 
 - **Each kind keeps its own columns, sort and filter,** and comes back with them. A saved view can be loaded into any list.
-- **What could not be loaded is said.** When some channels fail, the rows of the others are listed and the line under the table says "2 of 5 channels could not be loaded". When all fail, what was listed stays and the window says "New videos could not be loaded" and why. "No new videos" means that every channel was read and has none; `feed` gives each channel's own error. History and Watch Later say an expired sign-in the same way: yt-dlp only warns of it and then lists nothing.
+- **What could not be loaded is said.** When some channels fail, the rows of the others are listed and the line under the table says "2 of 5 channels could not be loaded". When all fail, the last good list stays or comes back, and the window says "New videos could not be loaded", why, and when it asks again ([feed.md](feed.md)). "No new videos" means that every channel was read and has none; `feed` gives each channel's own error. History and Watch Later say an expired sign-in the same way: yt-dlp only warns of it and then lists nothing.
 - **A video is listed once.** One that the history has twice stands where it was watched last.
 - **Only a search is sent to YouTube.** "Search YouTube with These Limits" takes the search's own filter and sort, also from the command line while another list is shown: a filter typed for the history stays on this Mac.
 - **Opening a row** plays the video with that row's id, whatever is listed by the time it starts.

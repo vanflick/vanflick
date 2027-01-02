@@ -1,5 +1,7 @@
 # Signing in
 
+**Off by default, and best left off:** a sign-in copied from Chrome has lasted minutes to hours (measured below). While it is off, nothing in the app speaks of it: Sign In, History and Watch Later are not in the menus, and the two lists are no MCP tools.
+
 With `signin.enabled = true`, VanFlick uses your YouTube account for everything: each video is asked for with the account's cookie and goes into your YouTube history, and History and Watch Later can be listed. The risk to the account is in the README.
 
 ## Where the cookie is, and who may read it

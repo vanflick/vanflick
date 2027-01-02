@@ -305,7 +305,7 @@ pub fn schema() -> Value {
                 "search_ms": {"type": "integer"},
                 "source": {"enum": ["youtube", "extractor"]},
                 "extractor_ms": {"type": "integer"}, "extractor_peak_mb": {"type": ["number", "null"]}}}},
-            {"name": "feed", "summary": "New videos from the subscribed channels (their public feeds; no account). Subscribe with: add channel --url <address>.",
+            {"name": "feed", "summary": "New videos from the subscribed channels (their public feeds; no account). A feed that cannot be loaded gives the videos it had the last time (kept_from). Subscribe with: add channel --url <address>.",
              "cli": "feed [--days <n>] [--limit <n>] [--show]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7, "description": "Videos published in the last n days."},
@@ -314,7 +314,8 @@ pub fn schema() -> Value {
              "result": {"type": "object", "required": ["days", "channels", "videos"], "properties": {
                 "days": {"type": "integer"},
                 "channels": {"type": "array", "items": {"type": "object", "properties": {
-                    "channel_id": {"type": "string"}, "title": {"type": ["string", "null"]}, "error": {"type": ["string", "null"]}}}},
+                    "channel_id": {"type": "string"}, "title": {"type": ["string", "null"]}, "error": {"type": ["string", "null"]},
+                    "kept_from": {"type": "string", "description": "The feed could not be loaded (see error): its videos are those it gave then (RFC 3339)."}}}},
                 "videos": {"type": "array", "items": {"type": "object", "required": ["id", "title", "url", "published"], "properties": {
                     "id": {"type": "string"}, "title": {"type": "string"}, "channel": {"type": "string"}, "channel_id": {"type": "string"},
                     "published": {"type": "string", "description": "RFC 3339"}, "url": {"type": "string"}}}}}}},

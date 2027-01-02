@@ -981,6 +981,10 @@ static void add_menu(NSMenu *bar, NSMenu *m) {
   [bar addItem:i];
 }
 
+// Without sign-in nothing stands in the menus that could not work.
+BOOL vf_signin_offered;
+void vf_offer_signin(int on) { vf_signin_offered = on != 0; }
+
 // The app's menu bar: the app menu (About, the library items once the window has them, Hide, Quit), Edit (for the
 // search field), Playback, and Window.
 static void build_main_menu(NSString *name) {
@@ -989,7 +993,7 @@ static void build_main_menu(NSString *name) {
   NSMenu *app = [[NSMenu alloc] initWithTitle:name];
   [app addItemWithTitle:[@"About " stringByAppendingString:name] action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
   [app addItemWithTitle:@"Search\u2026" action:@selector(showSearch:) keyEquivalent:@"f"].target = menus;
-  [app addItem:mitem(@"Sign In to YouTube\u2026", @"signin")];
+  if (vf_signin_offered) [app addItem:mitem(@"Sign In to YouTube\u2026", @"signin")];
   [app addItem:NSMenuItem.separatorItem];
   [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
   NSMenuItem *others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
