@@ -28,13 +28,17 @@ macOS ties an entry to the one build that stored it. For a program without an Ap
 
 ## Why a sign-in expires
 
-YouTube renews some of a session's cookies as it is used. Three things end a stored one; the first was VanFlick's fault:
+YouTube renews some of a session's cookies as it is used. Three things end a stored one:
 
 - **The renewed cookies were thrown away.** yt-dlp keeps the cookies YouTube sends it and writes them back when it ends. VanFlick read them and dropped them, so every play sent the cookies of the first day. Since January 2027 they replace the stored ones (`keep` in `signin.rs`). When two runs overlap, the first to end wins; when YouTube has signed the session out, the stored cookie stays as it was.
 - **An open browser renews the session.** YouTube "rotates account cookies frequently on open YouTube browser tabs" ([yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)), after which an exported copy is out of date. So the cookie has to come from a private window that is closed afterwards and was last on `youtube.com/robots.txt`. Sign In does that.
-- **Google ends it.** Chrome on a Mac can tie a session to that Mac ([Device Bound Session Credentials](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials)): short-lived cookies that only Chrome can renew, with a key that does not leave the Mac. Whether and when YouTube then refuses a copy is Google's decision, and VanFlick does nothing against it. `signin browser` lists such sites under `tied_to_this_chrome`.
+- **Google ties it to the browser.** Chrome can tie a session to the computer it was made on ([Device Bound Session Credentials](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials)): "Sessions use short-lived cookies. When one of these cookies expires, Chrome proves possession of the private key before refreshing them." A copy has no such key, so it cannot be renewed. VanFlick does nothing against that. `signin browser` lists such sites under `tied_to_this_chrome`.
 
-Which of them ended a given sign-in cannot be told afterwards. When one has expired, the line under the video's title says so and offers **Sign In…**.
+**Measured in January 2027, with Chrome on a Mac.** Chrome listed google.com and youtube.com as tied. Two of the cookies, `__Secure-1PSIDRTS` and `__Secure-3PSIDRTS`, were valid for 10 minutes; the other sign-in cookies for about a year. The account worked in the first minutes and was signed out when it was next used, within hours; at what moment in between it ended is not known. YouTube did that itself: to one plain request it answered 200, `LOGGED_IN: false`, no bot check, and deleted `LOGIN_INFO`, `SID`, `SAPISID` and the rest. VanFlick had kept the cookies renewed by the last signed-in run, also through an update. yt-dlp says "no longer valid" only when the sign-in cookies are gone after an answer, not when a 10-minute cookie has run out.
+
+The tie is very likely the reason, but that is not proven: it was one measurement, and YouTube does not say why it ends a session. Others describe the same two cookies and the same end ([Brave](https://github.com/brave/brave-browser/issues/61847), [Tarn](https://github.com/rexsystems/tarn/pull/44)).
+
+When a sign-in has expired, the line under the video's title says so and offers **Sign In…**.
 
 ## Sign In
 
