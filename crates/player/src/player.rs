@@ -27,6 +27,8 @@ struct Ctl {
     resolved: Option<Resolved>,
     url: Option<String>,
     resolving: bool,
+    /// Sign-in is on, but this video was asked for without the account: why, for the line under the title.
+    no_account: Option<String>,
     generation: u64,
     error: Option<String>,
     volume: f64,
@@ -83,10 +85,13 @@ pub fn failed() {
     }
 }
 
-/// The line under the window's title about the sound that plays ("" takes it away): app's window only.
+/// The line under the window's title, the app's window only: that the video plays without the account, and about its
+/// sound ("" takes it away).
 fn say_notice(c: &Ctl) {
-    let text = notice_text(c).unwrap_or_default();
-    emit(json!({"event": "notice", "text": text}));
+    let sound = notice_text(c);
+    let about_sound = sound.is_some();
+    let lines: Vec<String> = c.no_account.clone().into_iter().chain(sound).collect();
+    emit(json!({"event": "notice", "text": lines.join(" "), "sound": about_sound}));
 }
 
 fn notice_text(c: &Ctl) -> Option<String> {
@@ -242,7 +247,7 @@ fn mb(b: u64) -> f64 {
 
 fn status_of(c: &Ctl) -> Value {
     let mut v = json!({
-        "state": "idle", "error": c.error, "url": c.url, "title": null, "video_id": null,
+        "state": "idle", "error": c.error, "no_account": c.no_account, "url": c.url, "title": null, "video_id": null,
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
         "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null,
         "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
@@ -346,6 +351,7 @@ fn play(params: &Value) -> Result<Value, String> {
         }
         c.resolving = true;
         c.error = None;
+        c.no_account = None;
         c.resolved = None;
         c.url = Some(url.clone());
         let (volume, muted) = (c.volume, c.mute);
@@ -362,7 +368,29 @@ fn play(params: &Value) -> Result<Value, String> {
             (Some(r), _) => Ok(r),
             (None, Source::Direct { uri, title }) => Ok(Resolved::direct(uri, title)),
             (None, Source::YouTube(u)) => {
-                let cookie = crate::signin::for_extractor(&settings);
+                // macOS may ask the person first, and waits: say so instead of "Loading…", unless another video took over.
+                let current = || ctl().lock().unwrap().generation == gen_now;
+                let asked = std::cell::Cell::new(false);
+                let cookie = crate::signin::for_extractor(&settings, || {
+                    if current() {
+                        asked.set(true);
+                        message(&crate::signin::asking_text());
+                    }
+                });
+                if !current() {
+                    return; // replaced or stopped meanwhile: not resolved, so not in the account's history either
+                }
+                if asked.get() {
+                    message("Loading…");
+                }
+                let cookie = cookie.unwrap_or_else(|why| {
+                    crate::settings::log_line("player.log", "player", &format!("playing without the account: {why}"));
+                    let mut c = ctl().lock().unwrap();
+                    if c.generation == gen_now {
+                        c.no_account = Some("Playing without your account (not in your history): macOS did not allow the sign-in.".into());
+                    }
+                    None
+                });
                 YtDlp(&settings.extractor).resolve(&Request {
                     url: u,
                     codecs: &codecs,
@@ -389,7 +417,10 @@ fn play(params: &Value) -> Result<Value, String> {
                     show(brand::DISPLAY_NAME, None);
                 }
                 failed();
-                c.error = Some(e)
+                c.error = Some(e);
+                if c.no_account.is_some() {
+                    say_notice(&c); // perhaps why
+                }
             }
             Ok(mut r) => {
                 repick(&mut r, &settings, &prefs, play_codec.as_deref(), c.language.as_deref());
@@ -768,6 +799,7 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
         resolved: None,
         url: None,
         resolving: false,
+        no_account: None,
         generation: 0,
         error: None,
         volume,
