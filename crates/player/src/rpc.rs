@@ -81,6 +81,10 @@ fn status_schema() -> Value {
     v["properties"]["yt_dlp"] = yt_dlp_schema();
     v["properties"]["options"] = options_schema();
     v["properties"]["sync"] = sync_schema();
+    v["properties"]["loaded"] = json!({"type": ["object", "null"], "description": "The part of the video around the position that is loaded, sound and picture, so a jump inside it asks the server for nothing (docs/jumps.md): from_s and to_s, and files_mb, the size of the temporary files that hold it. Worked out from the bytes: in a WebM it is an estimate in between the start, the position and the end.",
+        "properties": {"from_s": {"type": "number"}, "to_s": {"type": "number"}, "files_mb": {"type": "number"}}});
+    v["properties"]["last_seek"] = json!({"type": ["object", "null"], "description": "The last seek of this video: to_s, exact (false: to the keyframe before, for a longer jump in a picture above 1080p), and picture_ms, the time until its first picture was handed to the display (null while it is under way).",
+        "properties": {"to_s": {"type": "number"}, "exact": {"type": "boolean"}, "picture_ms": {"type": ["number", "null"]}, "count": {"type": "integer", "description": "Seeks since the stream was last started."}}});
     v
 }
 
@@ -102,6 +106,17 @@ fn audio_track_schema() -> Value {
 }
 
 /// The `audio_language` method.
+/// The `jump` method (its own value, as options).
+fn jump_method(status: Value) -> Value {
+    json!({"name": "jump", "summary": "Jump forward or back by the chosen step (options.jump_step_s), as ] and [ do in the video window. Calls less than a second apart add up to one target, with few seeks; the picture says how far (+30 s). It stops at the start and the end; a paused video stays paused.",
+        "cli": "jump forward|back [--by <seconds>]",
+        "params": {"type": "object", "additionalProperties": false, "required": ["direction"], "properties": {
+            "direction": {"enum": ["forward", "back"]},
+            "by_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds, instead of the chosen step."},
+            "held": {"type": "boolean", "description": "From a key that is held down: counted about six times a second at most."}}},
+        "result": status})
+}
+
 fn audio_language_method(status: Value) -> Value {
     json!({"name": "audio_language", "summary": "The language of this video's sound (the Playback menu's Audio Language): choose one of status.stream.audio_tracks, or original. It switches at the current position, from the streams already listed (no request to YouTube), and holds for this video: other qualities, seeks and restarts keep it. The next video starts in its original language. With no params it changes nothing and returns status.",
         "cli": "audio-language [original|<language>]",
@@ -112,7 +127,7 @@ fn audio_language_method(status: Value) -> Value {
 
 /// The playback options (options.rs): `status.options`, and the params of `options`.
 fn options_schema() -> Value {
-    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute and keep_on_top apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
         "properties": {
             "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}], "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\"."},
             "fps": {"oneOf": [{"const": "auto"}, {"const": 30}], "description": "Highest frame rate; auto: whatever the video has (up to 60)."},
@@ -123,6 +138,7 @@ fn options_schema() -> Value {
             "speed": {"type": "number", "minimum": 0.25, "maximum": 4, "description": "Playback rate; the pitch is kept (scaletempo)."},
             "volume": {"type": "number", "minimum": 0, "maximum": 1},
             "mute": {"type": "boolean"},
+            "jump_step_s": {"enum": [2, 5, 10, 15, 30, 60, 300], "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md)."},
             "keep_on_top": {"type": "boolean", "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md)."}}})
 }
 
@@ -140,15 +156,15 @@ fn yt_dlp_schema() -> Value {
 
 /// The `options` method (its own value: inside `schema` it would pass the json! macro's recursion limit).
 fn options_method() -> Value {
-    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
-             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--reset]",
+    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
+             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--reset]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}]},
                 "fps": {"oneOf": [{"const": "auto"}, {"const": 30}]},
                 "codec": {"enum": ["auto", "av1", "vp9", "h264"]},
                 "audio_only": {"type": "boolean"}, "buffer": {"enum": ["small", "normal", "large"]}, "hw_decode": {"type": "boolean"},
                 "speed": {"type": "number", "minimum": 0.25, "maximum": 4}, "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"},
-                "keep_on_top": {"type": "boolean"},
+                "keep_on_top": {"type": "boolean"}, "jump_step_s": {"enum": [2, 5, 10, 15, 30, 60, 300]},
                 "reset": {"type": "boolean", "description": "Back to the defaults from the settings (applied like any other change)."}}},
              "result": {"description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."}})
 }
@@ -358,7 +374,9 @@ pub fn schema() -> Value {
     // Added here: one more element inside would pass the json! macro's recursion limit.
     if let Some(m) = v["methods"].as_array_mut() {
         let at = m.iter().position(|x| x["name"] == "options").map_or(m.len(), |i| i + 1);
-        m.insert(at, audio_language_method(status));
+        m.insert(at, audio_language_method(status.clone()));
+        let at = m.iter().position(|x| x["name"] == "seek").map_or(m.len(), |i| i + 1);
+        m.insert(at, jump_method(status));
     }
     v
 }

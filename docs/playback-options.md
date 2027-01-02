@@ -22,10 +22,11 @@ Now the player draws the video into a Core Animation context of its own, and the
 | Buffer            | small (1 s or 1 MiB), normal, large (20 s or 32 MiB) | live                                      | playbin3's network buffer; small uses the least memory, large rides out a slow network                              |
 | Hardware decoding | on, off                                              | live; back on starts a new player process | Off decodes on the CPU: about 190 MB more in the player at 1080p60, and it stays until the process ends             |
 | Keep on top       | on, off                                              | at once                                   | None ([windows.md](windows.md)); the app's window only, the stream goes on                                          |
+| Jump step         | 2, 5, 10, 15, 30, 60 s, 5 min                        | at once                                   | None; from the next start of a stream on, a longer one keeps more loaded on disk ([jumps.md](jumps.md))             |
 
 "Live" means the change applies to the video that is playing: the player picks the streams again from the list the extractor returned for that video (no new request to YouTube) and restarts the pipeline at the current position, paused if it was paused. With no video loaded, a change applies to the next one. Turning hardware decoding back on starts a fresh player process at the same position, because the memory the software decoder used stays in the old process until it exits.
 
-The options are remembered in the app's own state file, `state.json` in its data folder (`~/Library/Application Support/<bundle id>/`), never in the settings folder, which the app only reads. An option the state file does not have comes from the settings (`player.volume`, `player.mute`, `window.keep_on_top`; auto quality is `player.max_height`). `options --reset` goes back to them.
+The options are remembered in the app's own state file, `state.json` in its data folder (`~/Library/Application Support/<bundle id>/`), never in the settings folder, which the app only reads. An option the state file does not have comes from the settings (`player.volume`, `player.mute`, `window.keep_on_top`, `player.jump_step_s`; auto quality is `player.max_height`). `options --reset` goes back to them.
 
 ### Which codec
 
@@ -48,7 +49,8 @@ vanflick options --codec vp9 --audio-only on
 vanflick options --speed 1.5 --volume 0.5 --mute
 vanflick options --buffer small --hw-decode off
 vanflick options --keep-on-top on       # the video window above all others
+vanflick options --jump-step 30         # seconds of one jump with [ and ]
 vanflick options --reset                # back to the settings' defaults
 ```
 
-The method is `options` with any of `quality` ("auto" or a height), `fps` ("auto" or 30), `codec`, `audio_only`, `buffer`, `hw_decode`, `speed`, `volume`, `mute`, `keep_on_top` and `reset`. It returns `status` with `changed` (the options that changed), `applied` (each one: `now` or `next video`) and `saved`. The JSON Schema is in [schema.json](schema.json).
+The method is `options` with any of `quality` ("auto" or a height), `fps` ("auto" or 30), `codec`, `audio_only`, `buffer`, `hw_decode`, `speed`, `volume`, `mute`, `keep_on_top`, `jump_step_s` and `reset`. It returns `status` with `changed` (the options that changed), `applied` (each one: `now` or `next video`) and `saved`. The JSON Schema is in [schema.json](schema.json).

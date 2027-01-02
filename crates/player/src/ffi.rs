@@ -79,6 +79,7 @@ unsafe extern "C" {
     fn vf_signin_frame(display: u32, frame: *mut f64);
     fn vf_video_sound(state: c_int);
     fn vf_video_on_top(on: c_int);
+    fn vf_video_jump(text: *const c_char, forward: c_int);
     fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
     fn vf_video_window_number() -> c_long;
@@ -349,6 +350,11 @@ pub fn signin_frame(display: u32) -> (i64, i64, i64, i64) {
 /// App: keep the video window on top of all others, now and for the videos to come.
 pub fn video_on_top(on: bool) {
     unsafe { vf_video_on_top(on.into()) }
+}
+/// App: how far a jump went, over the picture for a moment ("+30 s").
+pub fn video_jump(text: &str, forward: bool) {
+    let t = cstr(text);
+    unsafe { vf_video_jump(t.as_ptr(), forward.into()) }
 }
 /// App: the sign over the picture: "off" (a button that turns the sound on), "no_track", anything else none.
 pub fn video_sound(state: &str) {

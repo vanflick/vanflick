@@ -2,8 +2,9 @@
 //! and frame-rate caps, codec, audio only, volume, mute, speed, buffer size and hardware decoding. The app remembers them
 //! in its own state file in its data folder (`state.json`), never in the settings folder, which it only reads. Values
 //! not in the state file come from the settings (`player.volume`, `player.mute`, `player.max_height` for auto quality,
-//! `window.keep_on_top`).
+//! `window.keep_on_top`, `player.jump_step_s`).
 //! docs/playback-options.md says what each one costs.
+use crate::jump::STEPS;
 use crate::settings::Settings;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -30,10 +31,12 @@ pub struct Prefs {
     /// The video window above all other windows, on every desktop and over other apps' full-screen windows. The app's
     /// own (presenter.m): the player does nothing with it.
     pub keep_on_top: bool,
+    /// Seconds of one jump with `[` or `]` (jump.rs `STEPS`).
+    pub jump_step_s: u32,
 }
 
 /// Options that leave the stream alone; the others restart it at the current position.
-pub const IN_PLACE: [&str; 3] = ["volume", "mute", "keep_on_top"];
+pub const IN_PLACE: [&str; 4] = ["volume", "mute", "keep_on_top", "jump_step_s"];
 
 impl Prefs {
     pub fn from_settings(s: &Settings) -> Prefs {
@@ -48,6 +51,7 @@ impl Prefs {
             volume: s.player.volume.clamp(0.0, 1.0),
             mute: s.player.mute,
             keep_on_top: s.window.keep_on_top,
+            jump_step_s: s.player.jump_step_s,
         }
     }
 
@@ -63,6 +67,7 @@ impl Prefs {
             "volume": self.volume,
             "mute": self.mute,
             "keep_on_top": self.keep_on_top,
+            "jump_step_s": self.jump_step_s,
         })
     }
 
@@ -80,6 +85,7 @@ impl Prefs {
                 "audio_only" => next.audio_only = boolean(v, "audio_only")?,
                 "hw_decode" => next.hw_decode = boolean(v, "hw_decode")?,
                 "mute" => next.mute = boolean(v, "mute")?,
+                "jump_step_s" => next.jump_step_s = step(v).ok_or_else(|| format!("jump_step_s must be one of {}", steps()))?,
                 "keep_on_top" => next.keep_on_top = boolean(v, "keep_on_top")?,
                 "speed" => {
                     let s = v.as_f64().ok_or("speed must be a number")?;
@@ -138,7 +144,7 @@ impl Prefs {
     }
 }
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 11] = [
     "quality",
     "fps",
     "codec",
@@ -149,7 +155,18 @@ const FIELDS: [&str; 10] = [
     "volume",
     "mute",
     "keep_on_top",
+    "jump_step_s",
 ];
+
+/// One of jump.rs's steps, as a number or its text.
+fn step(v: &Value) -> Option<u32> {
+    let n = v.as_f64().or_else(|| v.as_str()?.parse().ok())?;
+    STEPS.into_iter().find(|s| f64::from(*s) == n)
+}
+
+pub fn steps() -> String {
+    STEPS.map(|s| s.to_string()).join(", ")
+}
 
 /// The app's state file: `$<PREFIX>_STATE_FILE` (tests), else `<data folder>/state.json`.
 pub fn state_path() -> PathBuf {
@@ -227,6 +244,7 @@ mod tests {
             json!({"volume": 2}),
             json!({"mute": "yes"}),
             json!({"keep_on_top": 1}),
+            json!({"jump_step_s": 7}),
             json!({"colour": 1}),
             json!({"speed": 2, "codec": "hevc"}),
         ] {

@@ -40,6 +40,8 @@ pub struct Player {
     /// The freeze watchdog: report the video as stalled when no frame is shown for this many seconds while it should be
     /// playing (0 turns it off).
     pub stall_after_s: f64,
+    /// Seconds of one jump with `[` or `]`, until another step is chosen in the app (options.rs).
+    pub jump_step_s: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +102,7 @@ impl Default for Player {
             mute: false,
             lookahead_ms: 100,
             stall_after_s: 3.0,
+            jump_step_s: 10,
         }
     }
 }
@@ -220,6 +223,9 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     let settings: Settings = Value::Table(merged)
         .try_into()
         .map_err(|e: toml::de::Error| format!("settings: {e}"))?;
+    if !crate::jump::STEPS.contains(&settings.player.jump_step_s) {
+        return Err(format!("settings: player.jump_step_s must be one of {}", crate::options::steps()));
+    }
     crate::ytdlp::channel(&settings.extractor.update).map_err(|e| format!("settings: {e}"))?;
     crate::net::Mode::parse(&settings.network.proxy).map_err(|e| format!("settings: {e}"))?;
     Ok(Loaded { settings, origin, files })
@@ -388,6 +394,16 @@ mod tests {
         assert_eq!(load(&d).unwrap().settings.extractor.update, "stable");
         std::fs::write(d.join("settings.toml"), "[extractor]\nupdate = \"weekly\"\n").unwrap();
         assert!(load(&d).err().is_some_and(|e| e.contains("extractor.update")));
+    }
+
+    #[test]
+    fn the_jump_step_is_one_of_the_menus() {
+        let d = tmpdir("step");
+        assert_eq!(load(&d).unwrap().settings.player.jump_step_s, 10);
+        std::fs::write(d.join("settings.toml"), "[player]\njump_step_s = 30\n").unwrap();
+        assert_eq!(load(&d).unwrap().settings.player.jump_step_s, 30);
+        std::fs::write(d.join("settings.toml"), "[player]\njump_step_s = 7\n").unwrap();
+        assert!(load(&d).err().is_some_and(|e| e.contains("2, 5, 10")));
     }
 
     #[test]

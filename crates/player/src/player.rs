@@ -10,6 +10,7 @@
 //! played. Where the system offers no such context, the player shows a window of its own, as before.
 use crate::engine::{Options, Session, State};
 use crate::extractor::{Extractor, Notice, Part, Request, Resolved, Track, Want, YtDlp};
+use crate::jump::Jump;
 use crate::link::{self, Source};
 use crate::options::Prefs;
 use crate::settings::Settings;
@@ -49,6 +50,8 @@ struct Ctl {
     start_s: f64,
     /// New answers asked of YouTube for this play, after refused addresses (start.rs).
     answers: u32,
+    /// The jump under way: key presses that add up (jump.rs).
+    jump: Option<Jump>,
     /// YouTube refused this video's addresses to the end: the app must not keep them for the next play.
     refused: bool,
 }
@@ -204,6 +207,8 @@ fn session_options(settings: &Settings, prefs: &Prefs, volume: f64, mute: bool, 
         buffer: crate::options::buffer_limits(&prefs.buffer),
         hw_decode: prefs.hw_decode,
         speed: prefs.speed,
+        // The smallest buffer is for the least of everything: no file either.
+        jump_step: (prefs.buffer != "small").then_some(prefs.jump_step_s),
         line_shown: false,
     }
 }
@@ -265,7 +270,7 @@ fn status_of(c: &Ctl) -> Value {
     let mut v = json!({
         "state": "idle", "error": c.error, "no_account": c.no_account, "url": c.url, "title": null, "video_id": null,
         "position_s": null, "duration_s": null, "volume": c.volume, "muted": c.mute,
-        "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null,
+        "stream": null, "buffering": false, "hardware_decoder": false, "decoders": [], "frames": null, "audio": null, "sync": null, "loaded": null, "last_seek": null,
         "stall": null, "stalls": 0, "last_stall": null, "recoveries": 0, "last_recovery": null, "memory": memory(), "pid": std::process::id(), "window_id": ffi::window_id(), "window_on_screen": ffi::window_on_screen(),
         "sound": SOUND.lock().unwrap().state(),
         "hosted": ffi::remote_context_id().is_some(), "options": c.prefs.to_json(),
@@ -309,6 +314,8 @@ fn status_of(c: &Ctl) -> Value {
         v["frames"] = json!(snap.frames);
         v["audio"] = json!(snap.audio);
         v["sync"] = json!(snap.sync);
+        v["loaded"] = json!(snap.loaded);
+        v["last_seek"] = json!(snap.last_seek);
         v["volume"] = json!(vol);
         v["muted"] = json!(mute);
     } else if c.error.is_some() {
@@ -333,6 +340,7 @@ fn tracks_json(r: &Resolved) -> Value {
 
 fn stop_locked(c: &mut Ctl) {
     c.generation += 1;
+    c.jump = None;
     c.resolving = false;
     if let Some(s) = c.session.take() {
         drop(s); // stops the pipeline and joins its threads
@@ -851,6 +859,67 @@ fn ended(c: &Ctl) -> bool {
     c.session.as_ref().is_some_and(|s| s.state() == State::Ended)
 }
 
+/// A clock for the presses of a jump.
+fn now_s() -> f64 {
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// Jump by `delta_s` seconds from where the video is, or add that to the jump under way (jump.rs): a later press leads to
+/// one more seek once the keys rest, done by a thread that lives as long as the jump.
+fn jump(params: &Value) -> Result<Value, String> {
+    let by = params.get("delta_s").and_then(Value::as_f64).ok_or("jump needs delta_s")?;
+    let held = params.get("held").and_then(Value::as_bool).unwrap_or(false);
+    let mut c = ctl().lock().unwrap();
+    let s = c.session.as_ref().ok_or("nothing is playing")?;
+    let length = s.duration();
+    // A video that is over is at its end, and one that has not reached its start position yet is as good as there.
+    let at = match ended(&c) {
+        true => length.unwrap_or(0.0),
+        false => s.position().unwrap_or(0.0).max(c.start_s),
+    };
+    let first = c.jump.is_none();
+    let Some(j) = Jump::press(c.jump.clone(), now_s(), at, length, by, held) else {
+        return Ok(status_of(&c));
+    };
+    emit(json!({"event": "jump", "text": j.label(by), "forward": by > 0.0}));
+    c.jump = Some(j);
+    go_to_target(&mut c)?;
+    if first {
+        let generation = c.generation;
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let mut c = ctl().lock().unwrap();
+                if c.generation != generation {
+                    return; // another video, perhaps with a jump of its own
+                }
+                if c.jump.as_ref().is_none_or(|j| j.over(now_s())) {
+                    c.jump = None;
+                    return;
+                }
+                if let Err(e) = go_to_target(&mut c) {
+                    crate::settings::log_line("player.log", "player", &format!("jump: {e}"));
+                }
+            }
+        });
+    }
+    Ok(status_of(&c))
+}
+
+/// Do the seek the jump under way is due, if any.
+fn go_to_target(c: &mut Ctl) -> Result<(), String> {
+    let moving = c.session.as_ref().is_some_and(|s| s.is_seeking()) && !c.prefs.audio_only;
+    let Some(to) = c.jump.as_mut().and_then(|j| j.due(now_s(), moving)) else {
+        return Ok(());
+    };
+    if ended(c) {
+        return restart_locked(c, to);
+    }
+    c.start_s = 0.0;
+    c.session.as_ref().ok_or("nothing is playing")?.seek(to).map(|_| ())
+}
+
 fn with_session(f: impl FnOnce(&Session) -> Result<(), String>) -> Result<Value, String> {
     let c = ctl().lock().unwrap();
     let s = c.session.as_ref().ok_or("nothing is playing")?;
@@ -901,6 +970,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 restart_locked(&mut c, target).map_err(fail)?;
                 return Ok(status_of(&c));
             }
+            c.jump = None;
             c.start_s = 0.0; // from here on the position alone says where the video is
             drop(c);
             with_session(|s| {
@@ -909,6 +979,7 @@ pub fn handle(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             })
             .map_err(fail)
         }
+        "jump" => jump(params).map_err(fail),
         "volume" => {
             let vol = params.get("volume").and_then(Value::as_f64);
             let mute = params.get("mute").and_then(Value::as_bool);
@@ -1010,7 +1081,7 @@ extern "C" fn on_window_event(event: i32, value: f64) {
             ffi::EV_CLOSE => exit_now(0), // closing the window stops the video
             ffi::EV_QUIT => exit_now(EXIT_QUIT),
             ffi::EV_TOGGLE => handle("toggle", &json!({})),
-            ffi::EV_SEEK_BY => handle("seek", &json!({"delta_s": value})),
+            ffi::EV_SEEK_BY => handle("jump", &json!({"delta_s": value})),
             ffi::EV_SHAPE if ffi::remote_context_id().is_some() => {
                 emit(json!({"event": "shape", "aspect": value}));
                 Ok(Value::Null)
@@ -1052,6 +1123,7 @@ pub fn run(settings: Settings, sock: PathBuf, show_errors: bool) -> Result<(), S
         language: None,
         start_s: 0.0,
         answers: 0,
+        jump: None,
         refused: false,
     })));
     ffi::app_init(brand::DISPLAY_NAME, w, h, on_window_event, true);

@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Json, opt, sleep, start } from "./drive.ts";
+import { serve } from "./stream-server.ts";
 
 const clips = resolve(opt("clips"));
 const shots = resolve(opt("shots", join("measurements", "audio-language")));
@@ -17,46 +18,21 @@ mkdirSync(shots, { recursive: true });
 const bin = resolve(opt("bin"));
 
 // ---- The server: files with ranges; it can refuse the next requests, or break a connection off part way.
-let asked: string[] = [];
 let refuse = 0;
 let cutAfter = 0;
 let cuts = 0;
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  idleTimeout: 60,
-  async fetch(req) {
-    const name = new URL(req.url).pathname.slice(1);
-    asked.push(name);
-    if (refuse > 0) {
-      refuse--;
-      return new Response("no", { status: 403 });
-    }
-    const file = Bun.file(join(clips, name));
-    if (!(await file.exists())) return new Response("no", { status: 404 });
-    const from = Number(/bytes=(\d+)-/.exec(req.headers.get("range") ?? "")?.[1] ?? 0);
-    const headers = {
-      "accept-ranges": "bytes",
-      "content-type": name.endsWith("webm") ? "video/webm" : "video/mp4",
-      "content-range": `bytes ${from}-${file.size - 1}/${file.size}`,
-    };
-    const status = req.headers.has("range") ? 206 : 200;
-    if (cutAfter > 0 && name.startsWith("v")) {
-      const part = await file.slice(from, from + cutAfter).bytes();
-      cutAfter = 0;
-      cuts++;
-      const body = new ReadableStream({
-        async pull(c) {
-          c.enqueue(part);
-          await sleep(1);
-          c.error(new Error("cut"));
-        },
-      });
-      return new Response(body, { status, headers });
-    }
-    return new Response(file.slice(from), { status, headers });
+const server = await serve(
+  clips,
+  () => 60_000_000,
+  0,
+  () => refuse > 0 && refuse-- > 0,
+  (file) => {
+    const after = file.startsWith("v") ? cutAfter : 0;
+    if (after) [cutAfter, cuts] = [0, cuts + 1];
+    return after;
   },
-});
+);
+const asked = () => server.asked.map((x) => x.file);
 
 // ---- The extractor's answers, one per made-up video.
 type Sound = [id: string, file: string, codec: string, language: string, mark: number, rate: number];
@@ -135,7 +111,7 @@ const plays = (s: Status) => [
   s.stream.audio_format,
 ];
 const play = async (id: string) => {
-  asked = [];
+  server.asked.length = 0;
   await cli("play", `https://www.youtube.com/watch?v=${id}`);
   return flows(id);
 };
@@ -167,7 +143,9 @@ await drive("use video");
 check("the original plays", plays(s), ["en-US", true, "248", "251-2"]);
 check(
   "only its sound was fetched",
-  asked.filter((f) => !f.startsWith("v")).every((f) => f === "en.webm"),
+  asked()
+    .filter((f) => !f.startsWith("v"))
+    .every((f) => f === "en.webm"),
   true,
 );
 check(
@@ -191,11 +169,11 @@ await flows("speed");
 await cli("seek", "30");
 await flows("seek");
 let before = (await status()).position_s;
-asked = [];
+server.asked.length = 0;
 check("the menu bar's item", await drive(`mainmenu Playback|Audio Language|${it}`), { ok: true });
 s = await until("the dub", (x) => x.stream.audio_language === "it" && x.state === "playing" && x.audio?.buffers > 0);
 check("the dub plays", plays(s), ["it", false, "248", "251-1"]);
-check("its sound was fetched", [asked.includes("it.webm"), asked.includes("en.webm")], [true, false]);
+check("its sound was fetched", [asked().includes("it.webm"), asked().includes("en.webm")], [true, false]);
 check(`it goes on from ${before} s`, s.position_s, near(before + 1, 2));
 check("speed and volume stay", [(s.options as Json).speed, percent(s.audio.volume), s.audio.muted], [1.25, 1, false]);
 await inStep("after the change of language");
@@ -240,20 +218,26 @@ await cli("toggle");
 s = await flows("again from the start");
 check("played again after its end", [s.position_s < 10, ...plays(s)], [true, "ml", false, "248", "251-0"]);
 refuse = 2;
-asked = [];
+server.asked.length = 0;
 await cli("audio-language", "it");
 s = await flows("a refused start");
 check("a start refused by the server", [s.recoveries > 0, refuse, ...plays(s)], [true, 0, "it", false, "248", "251-1"]);
 check(
   "asked again for the same sound",
-  asked.filter((f) => !f.startsWith("v")).every((f) => f === "it.webm"),
+  asked()
+    .filter((f) => !f.startsWith("v"))
+    .every((f) => f === "it.webm"),
   true,
 );
 await inStep("after a refused start");
-cutAfter = 3_000_000;
+await cli("seek", "10");
+cutAfter = 3_000_000; // of a start: a jump inside what is loaded asks for nothing
+await cli("audio-language", "ml");
+await flows("a start that breaks off");
+await sleep(2);
 await cli("seek", "40");
 s = await until("past the break", (x) => x.position_s > 50, 25);
-check("a connection broken off", [cuts, s.state, ...plays(s)], [1, "playing", "it", false, "248", "251-1"]);
+check("a connection broken off", [cuts, s.state, ...plays(s)], [1, "playing", "ml", false, "248", "251-0"]);
 await inStep("after a broken connection");
 check("one extractor run so far", runs(), 1);
 
@@ -370,7 +354,7 @@ check("nothing after stop", [(await status()).sound, await sign()], [null, null]
 check("one extractor run per video", runs(), Object.keys(videos).length);
 
 await app.quit();
-server.stop(true);
+server.close();
 rmSync(answers, { recursive: true, force: true });
 console.log(failed ? `${failed} check(s) failed` : "audio language: all checks passed");
 process.exit(failed ? 1 : 0);
