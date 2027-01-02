@@ -51,7 +51,7 @@ static NSString *spoken(double s) {
 }
 
 @class VFBar;
-typedef NS_ENUM(NSInteger, VFPart) { PartNone, PartLine, PartPlay, PartSound, PartVolume };
+typedef NS_ENUM(NSInteger, VFPart) { PartNone, PartLine, PartPlay, PartSound, PartVolume, PartOpen };
 
 // One part of the bar for VoiceOver: there also while the bar is hidden.
 @interface VFBarPart : NSAccessibilityElement {
@@ -63,13 +63,14 @@ typedef NS_ENUM(NSInteger, VFPart) { PartNone, PartLine, PartPlay, PartSound, Pa
 
 @interface VFBar : NSView {
  @public
-  CALayer *root, *line, *rest, *loaded, *dot, *play, *sound, *tip, *volume, *volume_on, *volume_knob;
+  CALayer *root, *line, *rest, *loaded, *dot, *play, *sound, *open, *tip, *volume, *volume_on, *volume_knob;
   CAGradientLayer *shade, *played;
-  CAShapeLayer *pieces, *play_shape, *sound_shape, *waves;
+  CAShapeLayer *pieces, *play_shape, *sound_shape, *waves, *open_shape;
   CATextLayer *time, *tip_text;
   NSArray<VFBarPart *> *parts;
   NSArray<NSArray *> *chapters;  // [seconds, title] each, in order
   BOOL live, shown, muted, no_sound, inside;
+  BOOL has_page;                 // a YouTube video, which a browser can open
   double level;                  // the volume, 0 to 1
   VFPart hover, held;            // under the pointer, and pressed
   double held_s;                 // where the dot is while it is dragged, and until the player is there
@@ -102,6 +103,16 @@ static CGPathRef speaker_path(void) {
   const CGPoint at[] = {{9, 15}, {13, 15}, {18, 10}, {18, 26}, {13, 21}, {9, 21}};
   CGPathAddLines(p, NULL, at, 6);
   CGPathCloseSubpath(p);
+  return (CGPathRef)CFAutorelease(p);
+}
+// A frame with an arrow out of it: the video's page, elsewhere.
+static CGPathRef open_path(void) {
+  CGMutablePathRef p = CGPathCreateMutable();
+  const CGPoint frame[] = {{16, 24}, {10.5, 24}, {10.5, 11}, {24, 11}, {24, 17}}, head[] = {{19.5, 26}, {26, 26}, {26, 19.5}};
+  CGPathAddLines(p, NULL, frame, 5);
+  CGPathAddLines(p, NULL, head, 3);
+  CGPathMoveToPoint(p, NULL, 17, 17);
+  CGPathAddLineToPoint(p, NULL, 25.5, 25.5);
   return (CGPathRef)CFAutorelease(p);
 }
 // Beside the speaker: one or two arcs, or a cross without sound.
@@ -174,6 +185,14 @@ static CGPathRef waves_path(BOOL off, double level) {
   waves.strokeColor = white;
   waves.lineWidth = 2;
   waves.lineCap = kCALineCapRound;
+  open = add(root, [CALayer layer], @"open");
+  open_shape = (CAShapeLayer *)add(open, [CAShapeLayer layer], @"open shape");
+  open_shape.fillColor = NULL;
+  open_shape.strokeColor = white;
+  open_shape.lineWidth = 2;
+  open_shape.lineCap = kCALineCapRound;
+  open_shape.lineJoin = kCALineJoinRound;
+  open_shape.path = open_path();
   volume = add(root, [CALayer layer], @"volume");
   CALayer *track = add(volume, [CALayer layer], @"volume line");
   track.frame = CGRectMake(0, BUTTON / 2 - 1.5, VOLUME_W, 3);
@@ -185,7 +204,7 @@ static CGPathRef waves_path(BOOL off, double level) {
   volume_knob = add(volume, [CALayer layer], @"volume knob");
   volume_knob.cornerRadius = 6;
   volume_knob.backgroundColor = white;
-  for (CALayer *l in @[ play, sound ]) l.cornerRadius = BUTTON / 2;
+  for (CALayer *l in @[ play, sound, open ]) l.cornerRadius = BUTTON / 2;
   CATextLayer * (^text)(CALayer *, NSString *) = ^(CALayer *in, NSString *name) {
     CATextLayer *t = (CATextLayer *)add(in, [CATextLayer layer], name);
     t.foregroundColor = white;
@@ -200,7 +219,7 @@ static CGPathRef waves_path(BOOL off, double level) {
   tip_text = text(tip, @"tip text");
   tip_text.alignmentMode = kCAAlignmentCenter;
   NSMutableArray *all = [NSMutableArray new];
-  for (NSNumber *n in @[ @(PartLine), @(PartPlay), @(PartSound), @(PartVolume) ]) {
+  for (NSNumber *n in @[ @(PartLine), @(PartPlay), @(PartSound), @(PartVolume), @(PartOpen) ]) {
     VFBarPart *p = [VFBarPart new];
     p->bar = self;
     p->part = n.integerValue;
@@ -233,8 +252,12 @@ static CGPathRef waves_path(BOOL off, double level) {
 - (BOOL)volumeOpen {
   return !no_sound && self.bounds.size.width >= 300 && (hover == PartSound || hover == PartVolume || held == PartVolume);
 }
+- (BOOL)openFits {
+  return has_page && self.bounds.size.width >= 200;
+}
 - (NSRect)rectOf:(VFPart)p {
   switch (p) {
+    case PartOpen: return NSMakeRect(self.bounds.size.width - MARGIN + 6 - BUTTON, BUTTONS_Y, BUTTON, BUTTON);
     case PartLine: return NSInsetRect([self lineRect], 0, -REACH + THICK / 2);
     case PartPlay: return NSMakeRect(MARGIN - 6, BUTTONS_Y, BUTTON, BUTTON);
     case PartSound: return NSMakeRect(MARGIN - 6 + BUTTON + 4, BUTTONS_Y, BUTTON, BUTTON);
@@ -246,6 +269,7 @@ static CGPathRef waves_path(BOOL off, double level) {
   if (p.y > LINE_Y - REACH && p.y < LINE_Y + REACH && NSPointInRect(p, self.bounds)) return PartLine;
   for (NSNumber *n in @[ @(PartPlay), @(PartSound) ])
     if (NSPointInRect(p, [self rectOf:n.integerValue])) return n.integerValue;
+  if ([self openFits] && NSPointInRect(p, [self rectOf:PartOpen])) return PartOpen;
   if ([self volumeOpen] && NSPointInRect(p, NSInsetRect([self rectOf:PartVolume], -8, 0))) return PartVolume;
   return PartNone;
 }
@@ -328,13 +352,16 @@ static CGPathRef waves_path(BOOL off, double level) {
   BOOL off = no_sound || muted || level <= 0;
   CGPathRef wp = waves_path(off, level);
   if (!waves.path || !CGPathEqualToPath(waves.path, wp)) waves.path = wp;
+  open.hidden = ![self openFits];
+  open.frame = [self rectOf:PartOpen];
+  open.backgroundColor = hover == PartOpen ? lit : NULL;
   volume.hidden = ![self volumeOpen];
   volume.frame = [self rectOf:PartVolume];
   CGFloat v = (muted ? 0 : level) * VOLUME_W;
   volume_on.frame = CGRectMake(0, BUTTON / 2 - 1.5, v, 3);
   volume_knob.frame = CGRectMake(v - 6, BUTTON / 2 - 6, 12, 12);
   // The time, as much of it as there is room for.
-  CGFloat x = NSMaxX([self rectOf:volume.hidden ? PartSound : PartVolume]) + (volume.hidden ? 6 : 14), room = b.size.width - MARGIN - x;
+  CGFloat x = NSMaxX([self rectOf:volume.hidden ? PartSound : PartVolume]) + (volume.hidden ? 6 : 14), room = (open.hidden ? b.size.width - MARGIN : NSMinX(open.frame) - 4) - x;
   NSString *t = live ? @"●  Live" : n.state == 4 || length <= 0 ? (at > 0 ? clock_text(at) : @"") : [NSString stringWithFormat:@"%@ / %@", clock_text(at), clock_text(length)];
   if (!live && room < 8.3 * t.length) t = clock_text(at);
   time.hidden = room < 30;
@@ -345,7 +372,12 @@ static CGPathRef waves_path(BOOL off, double level) {
     time.string = a;
   }
   // The label over the pointer: the chapter and the time there.
-  tip.opacity = over ? 1 : 0;
+  tip.opacity = over || hover == PartOpen ? 1 : 0;
+  if (!over && hover == PartOpen) {  // what the button does
+    [self place:tip_text text:vf_open_title size:12 weight:NSFontWeightMedium at:NSMakePoint(8, 4) max:MAX(20, width - 16)];
+    CGFloat w = tip_text.frame.size.width + 16;
+    tip.frame = CGRectMake(MIN(MAX(NSMidX(open.frame) - w / 2, l.origin.x), NSMaxX(l) - w), LINE_Y + 14, w, tip_text.frame.size.height + 8);
+  }
   if (over) {
     double s = held == PartLine ? held_s : [self secondsAt:[self pointer].x];
     NSArray *c = [self chapterAt:s];
@@ -506,6 +538,7 @@ static NSPoint last_point;
       else held_s = [self secondsAt:last_point.x];
       break;
     case PartPlay: vf_send_command(@"toggle"); break;
+    case PartOpen: vf_send_command(@"browser"); break;
     case PartSound:
       if (!no_sound) vf_send_command(off_now(self) ? @"sound:on" : @"set:mute=toggle");
       break;
@@ -573,6 +606,7 @@ static BOOL off_now(VFBar *b) { return b->muted || b->level <= 0; }
       int s = read_now().state;
       return s == 1 || s == 4 ? @"Pause" : s == 3 ? @"Play again" : @"Play";
     }
+    case PartOpen: return vf_open_title;
     case PartSound: return bar->no_sound ? @"No sound track" : off_now(bar) ? @"Turn the sound on" : @"Mute";
     default: return @"Volume";
   }
@@ -593,7 +627,7 @@ static BOOL off_now(VFBar *b) { return b->muted || b->level <= 0; }
   return part == PartLine ? @(read_now().length_s) : part == PartVolume ? @100 : nil;
 }
 - (BOOL)isAccessibilityEnabled {
-  return read_now().state != 0 && !(part == PartLine && ![bar canJump]) && !(part != PartLine && part != PartPlay && bar->no_sound);
+  return read_now().state != 0 && !(part == PartLine && ![bar canJump]) && !((part == PartSound || part == PartVolume) && bar->no_sound) && !(part == PartOpen && !bar->has_page);
 }
 - (BOOL)step:(int)way {
   if (!self.accessibilityEnabled) return NO;
@@ -611,6 +645,7 @@ static BOOL off_now(VFBar *b) { return b->muted || b->level <= 0; }
 - (BOOL)accessibilityPerformPress {
   if (!self.accessibilityEnabled) return NO;
   if (part == PartPlay) vf_send_command(@"toggle");
+  else if (part == PartOpen) vf_send_command(@"browser");
   else if (part == PartSound) vf_send_command(off_now(bar) ? @"sound:on" : @"set:mute=toggle");
   else return NO;
   return YES;
@@ -620,7 +655,7 @@ static BOOL off_now(VFBar *b) { return b->muted || b->level <= 0; }
 // ---- From presenter.m (main thread) and from Rust (any thread)
 
 static NSArray *about_chapters;
-static BOOL about_live;
+static BOOL about_live, about_page;
 
 NSView *vf_bar_make(NSRect frame, NSMenu *menu) {
   VFBar *b = [[VFBar alloc] initWithFrame:frame];
@@ -628,6 +663,7 @@ NSView *vf_bar_make(NSRect frame, NSMenu *menu) {
   b.menu = menu;
   b->chapters = about_chapters;
   b->live = about_live;
+  b->has_page = about_page;
   bar = b;
   return b;
 }
@@ -682,7 +718,7 @@ void vf_bar_state(int state, double speed) {
   dispatch_async(dispatch_get_main_queue(), ^{ [bar changed]; });
 }
 
-// A new video: JSON {"live": bool, "length_s": n, "chapters": [[seconds, title], ...]}.
+// A new video: JSON {"live": bool, "length_s": n, "chapters": [[seconds, title], ...], "id": its YouTube id}.
 void vf_bar_about(const char *json) {
   NSData *d = json ? [NSData dataWithBytes:json length:strlen(json)] : nil;
   NSDictionary *v = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -695,10 +731,12 @@ void vf_bar_about(const char *json) {
   dispatch_async(dispatch_get_main_queue(), ^{
     about_chapters = [v[@"chapters"] isKindOfClass:NSArray.class] ? v[@"chapters"] : nil;
     about_live = [v[@"live"] boolValue];
+    about_page = [v[@"id"] isKindOfClass:NSString.class] && [v[@"id"] length] > 0;
     VFBar *b = bar;
     if (!b) return;
     b->chapters = about_chapters;
     b->live = about_live;
+    b->has_page = about_page;
     b->held_until = 0;
     if (b->shown) [b draw];
   });

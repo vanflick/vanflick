@@ -25,6 +25,7 @@ pub struct Settings {
     pub signin: Signin,
     pub network: Network,
     pub watched: Watched,
+    pub browser: Browser,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +96,26 @@ pub struct Watched {
     pub remember: bool,
     /// Entries last watched longer ago than this many days are removed; 0: none ever is.
     pub keep_days: u32,
+}
+
+/// Where "Open in Chrome" opens a video's page (elsewhere.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Browser {
+    /// "chrome", "default" (the system's default browser), or another browser's name or path.
+    pub app: String,
+    /// The Chrome profile, by the address of the account it is signed in with; without it, the one used last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chrome_profile_email: Option<String>,
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            app: "chrome".into(),
+            chrome_profile_email: None,
+        }
+    }
 }
 
 impl Default for Watched {

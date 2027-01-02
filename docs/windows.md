@@ -45,6 +45,7 @@ The row of the video in the video window has a triangle (▶) in its first colum
 | M | Mute |
 | Q | Quit VanFlick |
 | ⌘W | Close the window and stop the video |
+| ⌘O | Open in Chrome, also from the results ([open-in-chrome.md](open-in-chrome.md)) |
 | ⌃⌘T | Keep on top of all windows, on or off |
 
 In the results the same keys keep their meaning for the table and the search field. The menu bar's Playback menu acts on the video from either window; the right-click Playback menu is on the video only.

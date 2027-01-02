@@ -59,6 +59,9 @@ info("livevideo01", "A live stream", { live_status: "is_live", duration: null })
 const extractor = `for u; do :; done\ncat "${fx}/\${u#*v=}.json" 2>/dev/null || { echo "ERROR: Video unavailable" >&2; exit 1; }`;
 const url = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 
+// The menus name Chrome when it is there: something in its place, which this test never opens.
+const config = /^config_dir\s*=\s*"([^"]+)"/m.exec(readFileSync(join(import.meta.dir, "../../../brand.toml"), "utf8"));
+process.env[`${(config?.[1] ?? "").toUpperCase().replaceAll("-", "_")}_CHROME_APP`] = fx;
 let app = await start(resolve(opt("bin")), fx, undefined, extractor);
 const { views, table, said, row, ids } = tools(() => app);
 const shot = (name: string) => app.drive(`shot ${join(shots, `${name}.png`)}`);
@@ -212,7 +215,7 @@ const menu = await menuAt(0);
 check(
   "the row's menu",
   /^Play from 1:\d\d$/.test(menu[0] ?? "") &&
-    same(menu.slice(1), ["Play from the Beginning", "Copy", "Remove from Watched"]),
+    same(menu.slice(1), ["Play from the Beginning", "Open in Chrome", "Copy", "Remove from Watched"]),
   menu,
 );
 await app.drive("choose Play from the Beginning");

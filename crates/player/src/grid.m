@@ -1,5 +1,6 @@
 // The table control (grid.h).
 #import "grid.h"
+#import "presenter.h"
 #import <CoreText/CoreText.h>
 
 static const CGFloat PAD = 4, ROW_H = 24;
@@ -545,6 +546,7 @@ static void draw_mark(CGContextRef ctx, NSRect cell, NSDictionary *attrs) {
   NSString *from = [d[@"from"] isKindOfClass:NSString.class] ? d[@"from"] : nil;
   add(from ? [@"Play from " stringByAppendingString:from] : @"Play", @selector(playClicked:), nil);
   if (from) add(@"Play from the Beginning", @selector(sendItem:), [@"begin:" stringByAppendingString:d[@"id"]]);
+  add(vf_open_title, @selector(sendItem:), [@"browser:" stringByAppendingString:d[@"id"] ?: @""]);
   [m addItem:NSMenuItem.separatorItem];
   add(@"Copy", @selector(copyClicked:), nil);
   NSArray<NSString *> *watched = d[@"watched"];

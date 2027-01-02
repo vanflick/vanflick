@@ -28,6 +28,8 @@ pub type OutputFn = extern "C" fn(device: u32);
 unsafe extern "C" {
     fn vf_app_init(app_name: *const c_char, w: c_int, h: c_int, handler: EventFn, accessory: c_int);
     fn vf_offer_signin(on: c_int);
+    fn vf_browser_name(name: *const c_char);
+    fn vf_activate_app(bundle_id: *const c_char);
     fn vf_library_enable();
     fn vf_library_query() -> *mut c_char;
     fn vf_library_enabled() -> c_int;
@@ -111,6 +113,16 @@ fn cstr(s: &str) -> CString {
 pub fn app_init(name: &str, w: i32, h: i32, handler: EventFn, accessory: bool) {
     let n = cstr(name);
     unsafe { vf_app_init(n.as_ptr(), w, h, handler, accessory as c_int) }
+}
+/// The browser that "Open in ..." means, in the menus and on the bar (before `app_init`).
+pub fn browser_name(name: &str) {
+    let n = cstr(name);
+    unsafe { vf_browser_name(n.as_ptr()) }
+}
+/// Let another app come to the front, when this one is there.
+pub fn activate_app(bundle_id: &str) {
+    let b = cstr(bundle_id);
+    unsafe { vf_activate_app(b.as_ptr()) }
 }
 /// Whether the menus have what only an account can do (before `app_init`).
 pub fn offer_signin(on: bool) {

@@ -6,6 +6,7 @@ mod brand;
 mod browser;
 mod cache;
 mod collate;
+mod elsewhere;
 mod engine;
 mod enrich;
 mod extractor;
@@ -654,6 +655,12 @@ fn main() -> ExitCode {
         "search" => search(&g, args),
         "feed" => feed(&g, args),
         "history" | "watch-later" => account_list(&g, &cmd, args),
+        // open-in-browser [<link or id>]: that video's page, else the one of the video that is loaded.
+        "open-in-browser" => match args.as_slice() {
+            [] => client(&g, "open_in_browser", json!({})),
+            [v] => client(&g, "open_in_browser", json!({"video": v})),
+            _ => usage(),
+        },
         "watched" => watched_cmd(&g, args),
         "signin" => signin_cmd(&g, args),
         "yt-dlp" => ytdlp_cmd(&g, args),

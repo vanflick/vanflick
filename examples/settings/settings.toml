@@ -37,6 +37,13 @@ timeout_secs = 90
 remember = true
 keep_days = 0
 
+[browser]
+# Where "Open in Chrome" opens a video's page (docs/open-in-chrome.md): "chrome", "default" (the system's default browser),
+# or another browser's name or path.
+app = "chrome"
+# The Chrome profile, by the address of the account it is signed in with. Without it, the profile used last.
+# chrome_profile_email = "name@example.com"
+
 [network]
 # The proxy for every connection: "system" (default: the Mac's network settings, including a PAC file), "env" (the
 # HTTPS_PROXY family of the environment the app was started with), "none", or a proxy URL (docs/network.md).
