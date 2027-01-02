@@ -95,7 +95,7 @@ Sign-in is off by default. To turn it on:
 
 Then every video you play goes into your YouTube history, and `vanflick history` and `vanflick watch-later` list those videos (also `--show`, the window's menu, and the socket and MCP methods `history` and `watch_later`). The lists run yt-dlp, so they wait until no video plays; asked for during playback, the window says why nothing was loaded.
 
-YouTube ends such a sign-in now and then. The line under the video's title then says so, with a **Sign In…** button; the video plays without your account meanwhile. The same happens when YouTube refuses a video's streams to the account.
+**Such a sign-in may last only minutes to hours.** Chrome can tie a session to the computer it was made on; then only Chrome can renew it, and that is very likely why YouTube soon signs VanFlick's copy out ([docs/signin.md](docs/signin.md)). The line under the video's title then says so, with a **Sign In…** button; the video plays without your account meanwhile. The same happens when YouTube refuses a video's streams to the account.
 
 The cookie is never written to a file or a log, never printed, and never sent over the socket or MCP. An update passes it from the old build to the new one, so macOS asks for no password. `vanflick signin status` says whether one is stored; `vanflick signin remove` deletes it. Over SSH the login Keychain is locked, so sign in and start the app in your desktop session. To store cookies you exported yourself, use `vanflick signin set`. How it all works, and what it does not protect against: [docs/signin.md](docs/signin.md).
 
