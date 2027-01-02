@@ -30,7 +30,7 @@
 //   reopen                    a click on the app's Dock icon
 //   draws                     how often the table's rows and header were drawn since the last call (counted from the first)
 //   picture                   the size of the window's content, without the title bar and what is under it
-//   strip [BUTTON]            the text of the line under the title (null: none), or presses a button in it
+//   strip [BUTTON]            the text and buttons of the line under the title (null: none), or presses a button in it
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
@@ -399,12 +399,14 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     NSTitlebarAccessoryViewController *a = w.titlebarAccessoryViewControllers.firstObject;
     __block NSString *text;
     __block NSButton *b;
+    NSMutableArray *buttons = [NSMutableArray new];
     if (a && !a.hidden)
       each_view(a.view, ^(NSView *v) {
         if ([v isKindOfClass:NSTextField.class] && !text) text = ((NSTextField *)v).stringValue;
+        if ([v isKindOfClass:NSButton.class] && !v.hidden) [buttons addObject:((NSButton *)v).title];
         if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqualToString:rest]) b = (NSButton *)v;
       });
-    if (!rest.length) return reply(@{@"text" : text ?: NSNull.null});
+    if (!rest.length) return reply(@{@"text" : text ?: NSNull.null, @"buttons" : buttons});
     [b performClick:nil];
     reply(@{@"ok" : @(b != nil)});
   } else if ([cmd isEqualToString:@"grab"]) {

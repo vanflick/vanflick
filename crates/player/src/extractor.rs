@@ -1,6 +1,7 @@
 //! Extractor interface: turns a page URL into stream URLs. The only implementation runs yt-dlp (which uses Deno for
 //! YouTube's challenges) as a separate, short-lived process, once per video, never during playback.
 use crate::settings::Extractor as ExtractorSettings;
+use crate::signin::Cookie;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -39,6 +40,12 @@ pub struct Resolved {
     /// Asked with the stored sign-in, which YouTube no longer accepts: this is the answer anybody gets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signin_expired: bool,
+    /// The answer YouTube gave the signed-in account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_in: bool,
+    /// YouTube did not take the view into the account's history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_in_history: bool,
 }
 
 /// The details yt-dlp's answer for a played video already holds: what the table fetches otherwise (enrich.rs).
@@ -364,6 +371,8 @@ impl Resolved {
             formats: Vec::new(),
             meta: None,
             signin_expired: false,
+            signed_in: false,
+            not_in_history: false,
         }
     }
 
@@ -381,8 +390,8 @@ pub struct Request<'a> {
     pub max_height: u32,
     /// Highest frame rate, when capped.
     pub max_fps: Option<u32>,
-    /// Sign-in cookies (cookies.txt text) when sign-in is on.
-    pub cookies: Option<&'a str>,
+    /// The sign-in cookies, when sign-in is on.
+    pub cookies: Option<&'a Cookie>,
     /// Signed in: put the view into the account's history. Not when the same play asks for new addresses.
     pub mark_watched: bool,
 }
@@ -437,6 +446,8 @@ pub struct Run {
     pub problem: Option<String>,
     /// It warned that the sign-in cookie is no longer valid.
     pub expired: bool,
+    /// It warned that the view could not be put into the account's history.
+    pub unmarked: bool,
     pub peak_mb: Option<f64>,
 }
 
@@ -444,8 +455,8 @@ impl YtDlp<'_> {
     /// Run the extractor once with `args` (the settings' extra arguments come after them), wait for it within the time
     /// limit, and parse its JSON. `cancel` stops it early (a video started playing). `cookies` (sign-in) reach it over
     /// one end of a socket pair as its descriptor 3 (`--cookies /dev/fd/3`), never through a file; what it writes back
-    /// there when it exits is read and dropped.
-    pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>, cookies: Option<&str>) -> Result<Run, String> {
+    /// there when it ends, the cookies as YouTube left them, goes into `Cookie::came_back`.
+    pub fn run(&self, args: &[&str], cancel: Option<&AtomicBool>, cookies: Option<&Cookie>) -> Result<Run, String> {
         let t0 = Instant::now();
         let tools = crate::locate::tools(self.0);
         let found = tools.extractor.as_ref().map_err(|e| match crate::ytdlp::updating() {
@@ -495,9 +506,9 @@ impl YtDlp<'_> {
             .map_err(|e| format!("could not start the extractor ({}): {e}", exe.display()))?;
         let pid = child.id() as i32;
         let cookie_t = match (pair, cookies) {
-            (Some((mut ours, theirs)), Some(text)) => {
+            (Some((mut ours, theirs)), Some(cookie)) => {
                 drop(theirs); // the child holds its own copy as descriptor 3
-                let text = text.to_string();
+                let text = cookie.as_str().to_string();
                 Some(std::thread::spawn(move || {
                     let _ = ours.write_all(text.as_bytes());
                     let mut text = text;
@@ -505,8 +516,16 @@ impl YtDlp<'_> {
                     unsafe { text.as_bytes_mut().fill(0) };
                     let _ = ours.shutdown(std::net::Shutdown::Write);
                     let mut sink = [0u8; 4096];
-                    while ours.read(&mut sink).is_ok_and(|n| n > 0) {}
+                    let mut back = Vec::with_capacity(64 * 1024); // not moved while it grows, so nothing stays behind
+                    while let Ok(n) = ours.read(&mut sink)
+                        && n > 0
+                    {
+                        if back.len() + n <= back.capacity() {
+                            back.extend_from_slice(&sink[..n]);
+                        }
+                    }
                     sink.fill(0);
+                    String::from_utf8(back).unwrap_or_default()
                 }))
             }
             _ => None,
@@ -546,8 +565,12 @@ impl YtDlp<'_> {
         };
         let out = out_t.join().unwrap_or_default();
         let err = err_t.join().unwrap_or_default();
-        if let Some(t) = cookie_t {
-            let _ = t.join();
+        // Also after a failure about the video: YouTube may have changed the cookies before it.
+        if let (Some(t), Some(c)) = (cookie_t, cookies)
+            && let Ok(back) = t.join()
+            && status.code().is_some()
+        {
+            c.came_back(back);
         }
         if !status.success() {
             let tail: String = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no message").to_string();
@@ -562,6 +585,7 @@ impl YtDlp<'_> {
             ms: t0.elapsed().as_millis(),
             problem: list_problem(&err),
             expired: err.lines().any(|l| l.starts_with("WARNING: ") && l.contains(EXPIRED)),
+            unmarked: err.lines().any(|l| l.starts_with("WARNING: ") && l.contains(UNMARKED)),
             peak_mb: (peak > 0).then(|| peak as f64 / 1_048_576.0),
         })
     }
@@ -588,7 +612,7 @@ impl YtDlp<'_> {
         &self,
         url: &str,
         limit: u32,
-        cookies: &str,
+        cookies: &Cookie,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Vec<SearchResult>, Run), String> {
         check_url(url)?;
@@ -612,16 +636,15 @@ impl YtDlp<'_> {
 
 /// What yt-dlp's warning says when YouTube no longer accepts the cookie.
 const EXPIRED: &str = "cookies are no longer valid";
+/// And when it could not put the view into the history ("Unable to mark watched", "... fully watched").
+const UNMARKED: &str = "Unable to mark ";
 
 /// The warning that means a list is not what the account holds, in plain words. Others (an old yt-dlp, a missing
 /// JavaScript runtime) say nothing about the list.
 fn list_problem(stderr: &str) -> Option<String> {
     let said = |w: &str| stderr.lines().filter_map(|l| l.strip_prefix("WARNING: ")).find(|l| l.contains(w));
     if said(EXPIRED).is_some() {
-        return Some(format!(
-            "the stored YouTube sign-in is no longer valid; store it again with {} signin set",
-            crate::brand::COMMAND
-        ));
+        return Some(format!("your YouTube sign-in has expired. {}", crate::signin::how_to_sign_in()));
     }
     [
         "may not extract correctly",
@@ -698,6 +721,8 @@ impl Extractor for YtDlp<'_> {
             language: None,
         });
         r.signin_expired = run.expired;
+        r.signed_in = req.cookies.is_some() && !run.expired;
+        r.not_in_history = r.signed_in && req.mark_watched && run.unmarked;
         r.extractor_ms = run.ms;
         r.extractor_peak_mb = run.peak_mb;
         Ok(r)
@@ -745,6 +770,8 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
         formats,
         meta: Some(parse_meta(info)),
         signin_expired: false,
+        signed_in: false,
+        not_in_history: false,
     })
 }
 
@@ -986,21 +1013,23 @@ mod tests {
             command: fake.display().to_string(),
             ..Default::default()
         };
-        let ask = |cookies, mark_watched| {
+        let made_up = Cookie::new("# made up\n".into());
+        let ask = |mark_watched| {
             let r = YtDlp(&settings)
                 .resolve(&Request {
                     url: "https://v.example.com/w",
                     codecs: &[],
                     max_height: 1080,
                     max_fps: None,
-                    cookies,
+                    cookies: Some(&made_up),
                     mark_watched,
                 })
                 .unwrap();
+            assert!(!r.signed_in, "an expired sign-in is none");
             (r.signin_expired, std::fs::read_to_string(&said).unwrap().contains("--mark-watched"))
         };
-        assert_eq!(ask(Some("# made up\n"), true), (true, true));
-        assert_eq!(ask(Some("# made up\n"), false), (true, false), "new addresses for the same play");
+        assert_eq!(ask(true), (true, true));
+        assert_eq!(ask(false), (true, false), "new addresses for the same play");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1239,7 +1268,7 @@ mod tests {
         let old = "WARNING: Your yt-dlp version (2026.01.01) is older than 90 days!\n";
         assert_eq!(list_problem(old), None);
         let expired = format!("{old}WARNING: [youtube:tab] history: The provided YouTube account cookies are no longer valid. They have");
-        assert!(list_problem(&expired).unwrap().contains("sign-in is no longer valid"));
+        assert!(list_problem(&expired).unwrap().contains("sign-in has expired"));
         let said = "WARNING: [youtube:tab] WL: YouTube said: ERROR - Unknown error.";
         assert_eq!(
             list_problem(said).as_deref(),

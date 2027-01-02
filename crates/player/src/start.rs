@@ -48,6 +48,22 @@ pub fn is_refusal(not_authorized: bool, message: &str, debug: &str) -> bool {
             .any(|t| t.contains("(403)") || t.contains("(401)") || t.contains("Forbidden"))
 }
 
+/// Whether an answer YouTube gave the signed-in account failed for want of a stream that plays here (the clients yt-dlp
+/// then uses offer fewer, some only with a token this app does not make), so that it is worth asking without the account.
+/// Not a bot check, a connection that failed, or a video the account may not see either.
+pub fn no_stream_for_account(error: &str) -> bool {
+    [
+        "Requested format is not available",
+        "No video formats found",
+        "Only images are available",
+        "is not offered as a plain stream",
+        "has no URL",
+        "no video stream chosen",
+    ]
+    .iter()
+    .any(|w| error.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +92,17 @@ mod tests {
         assert_eq!(refused_part(v, Some(a)), Part::Picture);
         assert_eq!(refused_part(v, None), Part::Picture);
         assert_eq!(refused_part("http://x/v", Some("http://x/a")), Part::Picture);
+    }
+
+    #[test]
+    fn only_a_want_of_streams_is_asked_again_without_the_account() {
+        let e = |t: &str| no_stream_for_account(&format!("the extractor failed (exit status: 1): ERROR: [youtube] x: {t}"));
+        assert!(e(
+            "Requested format is not available. Use --list-formats for a list of available formats"
+        ));
+        assert!(!e("Sign in to confirm you\u{2019}re not a bot."));
+        assert!(!e("Private video"));
+        assert!(!no_stream_for_account("the extractor took longer than 60 s"));
     }
 
     #[test]

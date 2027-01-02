@@ -318,7 +318,8 @@ static NSTextField *vnotice_text;
 static NSString *vnotice_now;     // what it says, kept apart from the window, which is made anew for a video after a stop
 static NSString *vnotice_closed;  // the text the person closed; the same one does not come back
 static BOOL vnotice_sound;        // it is about the sound, so the languages are offered beside it
-static NSButton *vnotice_pick;
+static BOOL vnotice_signin;       // signing in again would help, so that is offered
+static NSButton *vnotice_pick, *vnotice_sign;
 
 static void apply_notice(void);
 
@@ -331,6 +332,9 @@ static void apply_notice(void);
 - (void)languages:(NSButton *)b {
   NSMenu *m = submenu_of(ctx_menu, @"menu:audio");
   [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, b.isFlipped ? NSMaxY(b.bounds) + 4 : -4) inView:b];
+}
+- (void)signIn:(id)sender {
+  if (on_command) on_command("signin");
 }
 - (void)closeNotice:(id)sender {
   vnotice_closed = vnotice_now;
@@ -393,13 +397,15 @@ static void make_notice(void) {  // main thread
   [vnotice_text setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
   NSButton *pick = [NSButton buttonWithTitle:@"Audio Language…" target:vcontrols action:@selector(languages:)];
   NSButton *close = [NSButton buttonWithTitle:@"Close" target:vcontrols action:@selector(closeNotice:)];
+  NSButton *sign = [NSButton buttonWithTitle:@"Sign In…" target:vcontrols action:@selector(signIn:)];
   vnotice_pick = pick;
-  for (NSButton *b in @[ pick, close ]) {
+  vnotice_sign = sign;
+  for (NSButton *b in @[ sign, pick, close ]) {
     b.controlSize = NSControlSizeSmall;
     b.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     b.refusesFirstResponder = YES;
   }
-  NSStackView *row = [NSStackView stackViewWithViews:@[ vnotice_text, pick, close ]];
+  NSStackView *row = [NSStackView stackViewWithViews:@[ vnotice_text, sign, pick, close ]];
   row.edgeInsets = NSEdgeInsetsMake(2, 12, 6, 12);
   row.frame = NSMakeRect(0, 0, 400, 30);
   vnotice = [NSTitlebarAccessoryViewController new];
@@ -421,6 +427,7 @@ static void apply_notice(void) {  // main thread
     vnotice_text.stringValue = vnotice_now;
     vnotice_text.toolTip = vnotice_now;
     vnotice_pick.hidden = !vnotice_sound;
+    vnotice_sign.hidden = !vnotice_signin;
   }
   vnotice.hidden = !show;
   [vwin layoutIfNeeded];
@@ -435,15 +442,17 @@ static void apply_notice(void) {  // main thread
   video_view_changed();
 }
 
-// A line under the window's title, with the languages to choose from when it is about the `sound` ("" takes it away; NULL
+// A line under the window's title, with the languages to choose from when it is about the `sound`, and Sign In when that
+// would help ("" takes it away; NULL
 // too, for a new video, where a line the person closed may come back). Without a window it waits for the next one.
-void vf_video_notice(const char *text, int sound) {
+void vf_video_notice(const char *text, int sound, int signin) {
   NSString *t = text && *text ? [NSString stringWithUTF8String:text] : nil;
   BOOL new_video = text == NULL;
   on_main(^{
     if (new_video) vnotice_closed = nil;
     vnotice_now = t;
     vnotice_sound = sound != 0;
+    vnotice_signin = signin != 0;
     apply_notice();
   });
 }
@@ -827,6 +836,7 @@ static void build_main_menu(NSString *name) {
   NSMenu *app = [[NSMenu alloc] initWithTitle:name];
   [app addItemWithTitle:[@"About " stringByAppendingString:name] action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
   [app addItemWithTitle:@"Search\u2026" action:@selector(showSearch:) keyEquivalent:@"f"].target = menus;
+  [app addItem:mitem(@"Sign In to YouTube\u2026", @"signin")];
   [app addItem:NSMenuItem.separatorItem];
   [app addItemWithTitle:[@"Hide " stringByAppendingString:name] action:@selector(hide:) keyEquivalent:@"h"];
   NSMenuItem *others = [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
@@ -1280,3 +1290,32 @@ void vf_send_command(NSString *cmd) {
 NSMenuItem *vf_menu_item(NSString *title, NSString *cmd) { return mitem(title, cmd); }
 void vf_on_main(dispatch_block_t b) { on_main(b); }
 void vf_on_main_sync(dispatch_block_t b) { on_main_sync(b); }
+
+void vf_activate(int pid) {
+  NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+  if (!a) return;
+  if (NSApp) on_main(^{ [NSApp yieldActivationToApplication:a]; });
+  [a activateWithOptions:NSApplicationActivateAllWindows];
+}
+
+// The display of the window with the keyboard (app process).
+uint32_t vf_key_display(void) {
+  __block uint32_t d = 0;
+  vf_on_main_sync(^{ d = [(NSApp.keyWindow ?: NSApp.mainWindow).screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue]; });
+  return d;
+}
+
+// Where the sign-in window goes: in the middle of `display`, else of the built-in one, else of the main one.
+void vf_signin_frame(uint32_t display, double *frame) {
+  CGDirectDisplayID all[16], on = CGMainDisplayID();
+  uint32_t n = 0;
+  CGGetActiveDisplayList(16, all, &n);
+  for (uint32_t i = 0; i < n; i++)
+    if (display ? all[i] == display : CGDisplayIsBuiltin(all[i])) on = all[i];
+  CGRect b = CGDisplayBounds(on);
+  double w = fmin(1000, b.size.width), h = fmin(900, b.size.height - 90);
+  frame[0] = b.origin.x + (b.size.width - w) / 2;
+  frame[1] = b.origin.y + 40;
+  frame[2] = w;
+  frame[3] = h;
+}

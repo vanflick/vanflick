@@ -151,7 +151,7 @@ fn save_state(d: &Path, st: &State) -> Result<(), String> {
     std::fs::rename(&tmp, d.join("state.json")).map_err(|e| format!("state.json: {e}"))
 }
 
-fn lock_file(d: &Path, name: &str) -> Option<File> {
+pub fn lock_file(d: &Path, name: &str) -> Option<File> {
     std::fs::create_dir_all(d).ok()?;
     std::fs::OpenOptions::new()
         .create(true)
@@ -161,7 +161,7 @@ fn lock_file(d: &Path, name: &str) -> Option<File> {
         .ok()
 }
 
-fn flock(f: &File, op: i32) -> bool {
+pub fn flock(f: &File, op: i32) -> bool {
     // SAFETY: flock on a descriptor this File owns.
     unsafe { libc::flock(f.as_raw_fd(), op) == 0 }
 }

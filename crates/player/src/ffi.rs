@@ -73,7 +73,10 @@ unsafe extern "C" {
     fn vf_video_shape(aspect: f64);
     fn vf_video_hide();
     fn vf_video_message(text: *const c_char);
-    fn vf_video_notice(text: *const c_char, sound: c_int);
+    fn vf_video_notice(text: *const c_char, sound: c_int, signin: c_int);
+    fn vf_activate(pid: c_int);
+    fn vf_key_display() -> u32;
+    fn vf_signin_frame(display: u32, frame: *mut f64);
     fn vf_video_sound(state: c_int);
     fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
@@ -323,9 +326,24 @@ pub fn video_message(text: &str) {
 }
 /// App: a line under the video window's title, with a button for the sound's languages (empty takes it away;
 /// None too, for a new video, where a line the person closed may come back).
-pub fn video_notice(text: Option<&str>, sound: bool) {
+pub fn video_notice(text: Option<&str>, sound: bool, signin: bool) {
     let t = text.map(cstr);
-    unsafe { vf_video_notice(t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), sound.into()) }
+    unsafe { vf_video_notice(t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), sound.into(), signin.into()) }
+}
+/// Bring another app's process to the front, when macOS allows it.
+pub fn activate(pid: u32) {
+    unsafe { vf_activate(pid as c_int) }
+}
+/// App: the display of the window with the keyboard (its CoreGraphics id), 0 without one.
+pub fn key_display() -> u32 {
+    unsafe { vf_key_display() }
+}
+/// Where the sign-in window goes on `display`, or on the built-in one for 0: x, y, width and height in points, from the
+/// main display's top left. Any process.
+pub fn signin_frame(display: u32) -> (i64, i64, i64, i64) {
+    let mut f = [0f64; 4];
+    unsafe { vf_signin_frame(display, f.as_mut_ptr()) };
+    (f[0] as i64, f[1] as i64, f[2] as i64, f[3] as i64)
 }
 /// App: the sign over the picture: "off" (a button that turns the sound on), "no_track", anything else none.
 pub fn video_sound(state: &str) {

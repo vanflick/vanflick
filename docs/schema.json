@@ -46,9 +46,9 @@
       "summary": "The app's own copy of yt-dlp (official standalone macOS build, nightly channel unless extractor.update says stable or off). status: the yt-dlp this command would use, its version and channel, the own copy and the last update check (read from disk; the app need not run; the same object as status.yt_dlp). update: check the channel now and install a newer build, verified against the release's SHA2-256SUMS and swapped in while no extractor runs, keeping the build before it (--force installs the latest even when it is installed). The app checks by itself at most once a day, and after a failure that looks like a YouTube change at most once an hour."
     },
     {
-      "cli": "signin set | signin status | signin remove",
+      "cli": "signin browser [--account <address>] [--minutes <n>] [--display <id>] | signin set | signin status | signin hand-over <app or program> | signin remove [--own]",
       "name": "signin",
-      "summary": "Sign-in for history and Watch Later: store the YouTube cookie (read from standard input) in the macOS Keychain, show whether one is stored, or remove it. Off unless signin.enabled is true; the cookie is never printed or sent over the socket."
+      "summary": "Sign-in, so plays go into the account's history and its lists can be read. Off unless signin.enabled is true. browser: sign in in a throwaway Chrome window; prints {event: window, pid, x, y, width, height} on one line when it is open, then the result. set: store a cookie from standard input. status: whether one is stored. hand-over: give it to another build, at installation. remove: delete it (--own: only this build's). The cookie is kept in the macOS Keychain, never printed or sent over the socket, and none of these makes macOS ask anything."
     },
     {
       "cli": "view export <name> [--no-commit]",
@@ -275,7 +275,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -1594,7 +1594,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -2146,7 +2146,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -2698,7 +2698,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -3271,7 +3271,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -3833,7 +3833,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -4470,7 +4470,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -5686,7 +5686,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
@@ -6238,7 +6238,7 @@
             "type": "object"
           },
           "no_account": {
-            "description": "Sign-in is on, but this video was asked for without the account, and why (macOS did not give the cookie: Deny, for example; or YouTube no longer accepts the stored sign-in). Also in the line under the video's title.",
+            "description": "Sign-in is on, but this video was asked for without the account, and why (nobody is signed in, macOS did not give the cookie, the sign-in has expired, or YouTube refused the streams to the account), or YouTube did not take the view into the history. Also in the line under the video's title.",
             "type": [
               "string",
               "null"
