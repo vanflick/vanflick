@@ -189,6 +189,24 @@ pub fn at(position_s: f64) {
     emit(json!({"event": "at", "position_s": position_s}));
 }
 
+/// The same with the video's length and what is loaded, for the bar over the picture.
+pub fn at_in(position_s: f64, length_s: Option<f64>, loaded: Option<(f64, f64)>) {
+    let (from_s, to_s) = loaded.unwrap_or((0.0, 0.0));
+    emit(json!({"event": "at", "position_s": position_s, "length_s": length_s.unwrap_or(0.0), "from_s": from_s, "to_s": to_s}));
+}
+
+/// What the video does now (engine.rs, when it changes): playing, paused, ended, loading.
+pub fn state_is(state: State, speed: f64) {
+    emit(json!({"event": "state", "state": state, "speed": speed}));
+}
+
+/// The new video's length and chapters, and whether it is live, for the bar.
+fn say_about(r: &Resolved) {
+    let live = r.meta.as_ref().and_then(|m| m.live_status.as_deref()) == Some("is_live");
+    let chapters: Vec<Value> = r.chapters.iter().map(|c| json!([c.at_s, c.title])).collect();
+    emit(json!({"event": "about", "live": live, "length_s": r.duration_s, "chapters": chapters}));
+}
+
 /// What to pick for this video: the play request's codec, else the chosen codec, else the settings order (auto).
 fn want_codecs(settings: &Settings, prefs: &Prefs, play_codec: Option<&str>) -> Vec<String> {
     codec_order(settings, play_codec.or(Some(prefs.codec.as_str())))
@@ -383,6 +401,7 @@ fn play(params: &Value) -> Result<Value, String> {
         let (volume, muted) = (c.volume, c.mute);
         sound(|s| (s.track, s.volume, s.muted, s.said) = (None, volume, muted, Some(""))); // said again in any case
         at(start_s); // after the last word of the video before
+        emit(json!({"event": "state", "state": ""})); // no bar over the picture until this one is there
         emit(json!({"event": "notice", "text": null})); // a new video: also forgets a line the person closed
         gen_now = c.generation;
         (c.settings.clone(), c.prefs.clone())
@@ -434,6 +453,7 @@ fn play(params: &Value) -> Result<Value, String> {
                     sound_track(has);
                 }
                 let o = session_options(&settings, &prefs, c.volume, c.mute, start_s);
+                say_about(&r); // first: the session knows better how long it is
                 match Session::start(&r, &o) {
                     Ok(s) => {
                         let aspect = r.width.zip(r.height).filter(|_| !prefs.audio_only);

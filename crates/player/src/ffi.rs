@@ -79,6 +79,9 @@ unsafe extern "C" {
     fn vf_signin_frame(display: u32, frame: *mut f64);
     fn vf_video_sound(state: c_int);
     fn vf_video_on_top(on: c_int);
+    fn vf_bar_at(at_s: f64, length_s: f64, from_s: f64, to_s: f64);
+    fn vf_bar_state(state: c_int, speed: f64);
+    fn vf_bar_about(json: *const c_char);
     fn vf_video_jump(text: *const c_char, forward: c_int);
     fn vf_language_name(code: *const c_char) -> *mut c_char;
     fn vf_video_view(w: *mut f64, h: *mut f64, scale: *mut f64, on_screen: *mut c_int);
@@ -350,6 +353,26 @@ pub fn signin_frame(display: u32) -> (i64, i64, i64, i64) {
 /// App: keep the video window on top of all others, now and for the videos to come.
 pub fn video_on_top(on: bool) {
     unsafe { vf_video_on_top(on.into()) }
+}
+/// App, for the bar: where the video is, its length (0: not known) and what is loaded, in seconds.
+pub fn bar_at(at_s: f64, length_s: f64, from_s: f64, to_s: f64) {
+    unsafe { vf_bar_at(at_s, length_s, from_s, to_s) }
+}
+/// App, for the bar: what the video does, and its speed. An empty state is no video.
+pub fn bar_state(state: &str, speed: f64) {
+    let n = match state {
+        "playing" => 1,
+        "paused" => 2,
+        "ended" => 3,
+        "loading" => 4,
+        _ => 0,
+    };
+    unsafe { vf_bar_state(n, speed) }
+}
+/// App, for the bar: a new video's length, chapters and whether it is live, as JSON.
+pub fn bar_about(json: &str) {
+    let j = cstr(json);
+    unsafe { vf_bar_about(j.as_ptr()) }
 }
 /// App: how far a jump went, over the picture for a moment ("+30 s").
 pub fn video_jump(text: &str, forward: bool) {

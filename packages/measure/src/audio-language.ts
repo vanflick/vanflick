@@ -126,7 +126,7 @@ const menu = async () => {
 type Control = { class: string; title: string; label: string; x: number; y: number; w: number; h: number };
 const sign = async () => ((await drive("views")).controls as Control[]).find((c) => c.class === "VFSign") ?? null;
 const shot = async (name: string) =>
-  check(`shot ${name}`, await drive(`grab ${join(shots, `${name}.png`)}`), { ok: true });
+  check(`shot ${name}`, (await drive(`grab ${join(shots, `${name}.png`)}`)).ok, true);
 /** The sound and the picture play the same moment of the clip (docs/sync.md). */
 const inStep = async (when: string) => {
   const s = await until(`in step ${when}`, (x) => x.state === "playing" && x.sync !== null);

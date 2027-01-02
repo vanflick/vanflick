@@ -37,6 +37,9 @@ pub struct Resolved {
     /// The video's details from the same answer, which the app keeps in the table's cache (no request of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
+    /// The video's chapters, from the same answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
     /// Asked with the stored sign-in, which YouTube no longer accepts: this is the answer anybody gets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signin_expired: bool,
@@ -46,6 +49,13 @@ pub struct Resolved {
     /// YouTube did not take the view into the account's history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_in_history: bool,
+}
+
+/// A chapter: where it starts, and its name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Chapter {
+    pub at_s: f64,
+    pub title: String,
 }
 
 /// The details yt-dlp's answer for a played video already holds: what the table fetches otherwise (enrich.rs).
@@ -375,6 +385,7 @@ impl Resolved {
             extractor_peak_mb: None,
             formats: Vec::new(),
             meta: None,
+            chapters: vec![],
             signin_expired: false,
             signed_in: false,
             not_in_history: false,
@@ -774,10 +785,31 @@ pub fn parse(info: &Value) -> Result<Resolved, String> {
         extractor_peak_mb: None,
         formats,
         meta: Some(parse_meta(info)),
+        chapters: parse_chapters(info),
         signin_expired: false,
         signed_in: false,
         not_in_history: false,
     })
+}
+
+/// yt-dlp's `chapters`, in order. Two at least: one alone divides nothing.
+fn parse_chapters(info: &Value) -> Vec<Chapter> {
+    let list = info
+        .get("chapters")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut l: Vec<Chapter> = list
+        .iter()
+        .filter_map(|c| {
+            let at_s = c.get("start_time").and_then(Value::as_f64).filter(|s| *s >= 0.0)?;
+            let title = c.get("title").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            Some(Chapter { at_s, title })
+        })
+        .collect();
+    l.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+    l.dedup_by(|a, b| a.at_s == b.at_s);
+    if l.len() < 2 { vec![] } else { l }
 }
 
 fn parse_meta(info: &Value) -> Meta {
@@ -865,6 +897,27 @@ mod tests {
         assert!(parts[parts.len() - 2].starts_with("b["));
         assert!(parts.last().unwrap().starts_with("bv[") && !parts.last().unwrap().contains('+'));
         assert!(!sel.contains("acodec"), "an audio codec would put a dub before the original");
+    }
+
+    #[test]
+    fn reads_chapters_in_order() {
+        use serde_json::json;
+        let c = |v: Value| parse_chapters(&json!({ "chapters": v }));
+        let l = c(json!([
+            {"start_time": 90.5, "end_time": 200, "title": "Walk"},
+            {"start_time": 0, "end_time": 90.5, "title": " Intro "},
+            {"title": "no time"}
+        ]));
+        assert_eq!(
+            l.iter().map(|c| (c.at_s, c.title.as_str())).collect::<Vec<_>>(),
+            [(0.0, "Intro"), (90.5, "Walk")]
+        );
+        assert!(
+            c(json!([{"start_time": 0, "title": "All"}])).is_empty(),
+            "one chapter divides nothing"
+        );
+        assert!(c(Value::Null).is_empty());
+        assert!(parse_chapters(&json!({})).is_empty());
     }
 
     #[test]

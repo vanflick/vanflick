@@ -11,6 +11,11 @@
 //   text WORDS                types them into the focused field
 //   enter WORDS               puts them into the search field and sends its action, as Return does; needs no keyboard focus
 //   key CODE [flags]          one key (36 Return, 53 Escape, 125 down, ...)
+//   appearance light|dark     the app's look
+//   hover X Y | leave         the pointer moves over the video's bar, or leaves the picture
+//   bar                       the bar over the picture: its layers, the line's pieces, what VoiceOver gets, its timers
+//   axstep PART WAY           VoiceOver's increment (1), decrement (-1) or press (0) on a part of the bar
+//   down X Y | move X Y | up X Y  a drag in steps
 //   typed CODE CHARS PLAIN [flags]  one key as a layout gives it: what it types, and without modifiers; alt, held too
 //   menu X Y                  the items of the menu a right-click there opens (the menu is not shown)
 //   choose TITLE              an item of the last menu ("Columns|Likes" for a submenu's)
@@ -294,6 +299,47 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     if ([s characterAtIndex:0] >= 0xF700) f |= NSEventModifierFlagFunction | (k >= 123 ? NSEventModifierFlagNumericPad : 0);
     post_key(w, s, (unsigned short)k, f);
     after();
+  } else if ([cmd isEqualToString:@"hover"] || [cmd isEqualToString:@"leave"]) {
+    // A moved pointer does not come through the event queue for a window that is not in front, so the bar gets it here.
+    __block NSView *bar;
+    each_view(w.contentView, ^(NSView *v) { if ([v isKindOfClass:NSClassFromString(@"VFBar")]) bar = v; });
+    NSEvent *e = mouse(NSEventTypeMouseMoved, in_window(num(1), num(2)), 0, 0);
+    if ([cmd isEqualToString:@"leave"]) [bar mouseExited:e];
+    else [bar mouseMoved:e];
+    reply(@{@"ok" : @(bar != nil)});
+  } else if ([cmd isEqualToString:@"bar"]) {
+    __block NSView *bar;
+    each_view(w.contentView, ^(NSView *v) { if ([v isKindOfClass:NSClassFromString(@"VFBar")]) bar = v; });
+    NSMutableDictionary *layers = [NSMutableDictionary new];
+    CALayer *root = bar.layer.sublayers.firstObject;
+    CGFloat h = bar.bounds.size.height;
+    NSMutableArray<CALayer *> *all = [NSMutableArray arrayWithArray:root.sublayers ?: @[]];
+    for (NSUInteger n = 0; n < all.count; n++) {
+      CALayer *l = all[n];
+      [all addObjectsFromArray:l.sublayers ?: @[]];
+      if (!l.name) continue;
+      CGRect r = [l convertRect:l.bounds toLayer:root];
+      NSMutableDictionary *d = [@{@"x" : @(r.origin.x), @"y" : @(h - CGRectGetMaxY(r)), @"w" : @(r.size.width), @"h" : @(r.size.height), @"on" : @(!l.hidden && l.opacity > 0)} mutableCopy];
+      if ([l isKindOfClass:CATextLayer.class]) d[@"text"] = [((CATextLayer *)l).string description] && [((CATextLayer *)l).string isKindOfClass:NSAttributedString.class] ? [((CATextLayer *)l).string string] : @"";
+      layers[l.name] = d;
+    }
+    NSMutableArray *ax = [NSMutableArray new];
+    for (id<NSAccessibility> p in bar.accessibilityChildren)
+      [ax addObject:@{@"role" : p.accessibilityRole ?: @"", @"label" : p.accessibilityLabel ?: @"", @"value" : [p.accessibilityValue description] ?: @"", @"enabled" : @(p.accessibilityEnabled)}];
+    __block NSUInteger pieces = 0;
+    CAShapeLayer *mask = nil;
+    for (CALayer *l in root.sublayers) if ([l.name isEqualToString:@"line"]) mask = (CAShapeLayer *)l.mask;
+    if (mask.path) CGPathApplyWithBlock(mask.path, ^(const CGPathElement *e) { if (e->type == kCGPathElementMoveToPoint) pieces++; });
+    reply(@{@"there" : @(bar != nil), @"shown" : @(root != nil && root.opacity > 0), @"in_tree" : @(root != nil), @"layers" : layers, @"ax" : ax, @"pieces" : @(pieces), @"first" : w.firstResponder.className ?: @"", @"timers" : @([[bar valueForKey:@"tick"] isValid] + [[bar valueForKey:@"hide"] isValid])});
+  } else if ([cmd isEqualToString:@"axstep"]) {
+    __block NSView *bar;
+    each_view(w.contentView, ^(NSView *v) { if ([v isKindOfClass:NSClassFromString(@"VFBar")]) bar = v; });
+    NSArray<id<NSAccessibility>> *p = bar.accessibilityChildren;
+    BOOL ok = num(2) > 0 ? [p[(NSUInteger)num(1)] accessibilityPerformIncrement] : num(2) < 0 ? [p[(NSUInteger)num(1)] accessibilityPerformDecrement] : [p[(NSUInteger)num(1)] accessibilityPerformPress];
+    reply(@{@"ok" : @(ok)});
+  } else if ([cmd isEqualToString:@"down"] || [cmd isEqualToString:@"move"] || [cmd isEqualToString:@"up"]) {
+    post(mouse([cmd isEqualToString:@"down"] ? NSEventTypeLeftMouseDown : [cmd isEqualToString:@"up"] ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged, in_window(num(1), num(2)), 0, 1));
+    after();
   } else if ([cmd isEqualToString:@"typed"]) {
     NSString *flags = a.count > 4 ? a[4] : @"";
     NSEventModifierFlags f = flags_of(flags) | ([flags containsString:@"alt"] ? NSEventModifierFlagOption : 0);
@@ -436,7 +482,13 @@ static void run(NSString *line, void (^reply)(id)) {  // main thread
     if (!i) return reply(@{@"error" : @"no image"});
     NSBitmapImageRep *b = [[NSBitmapImageRep alloc] initWithCGImage:i];
     CGImageRelease(i);
-    reply(@{@"ok" : @([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:rest atomically:YES])});
+    // The lowest 100 points as one number, to compare two pictures of a window.
+    size_t from = (size_t)MAX(0, b.pixelsHigh - 100 * w.backingScaleFactor) * (size_t)b.bytesPerRow, sum = 1469598103u;
+    for (size_t n = from; n < (size_t)b.bytesPerPlane; n++) sum = (sum ^ b.bitmapData[n]) * 1099511628211u;
+    reply(@{@"bottom" : [NSString stringWithFormat:@"%zx", sum], @"ok" : @([[b representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:rest atomically:YES])});
+  } else if ([cmd isEqualToString:@"appearance"]) {
+    NSApp.appearance = [NSAppearance appearanceNamed:[rest isEqualToString:@"dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    after();
   } else if ([cmd isEqualToString:@"scroll"]) {
     Scroller *s = [Scroller new];
     s->down = 1;

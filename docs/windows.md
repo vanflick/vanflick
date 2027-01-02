@@ -23,6 +23,10 @@ Off by default. "Keep on Top of All Windows" (⌃⌘T) in the Playback menu, in 
 - **The keyboard:** a click on the picture gives the video the keyboard (Space, arrows), while the other app stays the active one with its menu bar. A click back in that app returns it.
 - **Not possible for an ordinary app:** to be over the lock screen, the login window or a password question of the system. An app that puts its own window at a higher level than 4 (the Dock's 20, a status window's 25) is over the video.
 
+### The bar over the picture
+
+While the pointer moves over the picture, and while the video is paused, a bar at the bottom shows where the video is, with play/pause, the sound and the time; a click or a drag on its line jumps ([player-bar.md](player-bar.md)).
+
 ## The results window
 
 Closing it leaves the video playing. ⌘F (with the keyboard in the search field), "Search Results" in the Window menu, and a click on the Dock icon bring it back as it was. When both are closed, the app idles as before.
