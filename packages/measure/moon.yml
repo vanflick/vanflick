@@ -52,6 +52,11 @@ tasks:
     # scripts/jump-clips.sh from a server that counts the requests. Needs a desktop session.
     script: "bun src/jumps.ts --bin ../../target/debug/vanflick --clips ../../fixtures/jumps"
     options: { cache: false, runInCI: false }
+  bar:
+    # End-to-end test of the bar over the picture (docs/player-bar.md), on the clips of scripts/shape-clips.sh. Needs a
+    # desktop session.
+    script: "bun src/player-bar.ts --bin ../../target/debug/vanflick --clips ../../fixtures/shapes --shots ../../measurements/player-bar"
+    options: { cache: false, runInCI: false }
   refused:
     # End-to-end test of streams YouTube refuses (docs/watchdog.md) in the running app, on the same clips. Needs a
     # desktop session.

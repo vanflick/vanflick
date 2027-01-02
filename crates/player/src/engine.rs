@@ -63,7 +63,7 @@ struct Counters {
     sound: Mutex<Option<sync::Track>>, // what the audio sink plays, from its last segment (sync.rs)
     picture: Mutex<Option<sync::Track>>, // what the presenter gets, from its last segment
     follow: Mutex<Option<Follow>>, // a seek the picture has been sent and the sound has not yet
-    awaited: Mutex<Option<gst::Seqnum>>, // the picture's seek whose segment has not come yet: frames are old ones
+    awaited: AtomicU8,           // a seek the picture has not seen yet (AWAIT_*): frames that come now are old ones
     jump: Mutex<(Option<Instant>, Option<LastSeek>)>, // the seek under way (since when), and how the last one went
 }
 
@@ -96,6 +96,13 @@ impl Counters {
     fn sink(&self) -> Option<gst::Element> {
         self.audio_sink.lock().unwrap().as_ref().and_then(|w| w.upgrade())
     }
+
+    /// A seek was asked for and has not reached the picture's sink: what comes out of it is from the old place. (For a
+    /// second at most, should the sink never see it.)
+    fn seek_on_its_way(&self) -> bool {
+        let since = || self.jump.lock().unwrap().0;
+        self.awaited.load(Relaxed) != 0 && since().is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    }
 }
 
 /// Changes of the system's default output during this session, and the last one.
@@ -104,6 +111,10 @@ struct Outputs {
     changes: u64,
     last: Option<Value>,
 }
+
+/// The seek's flush has not reached the presenter yet; it has, and its segment is next; nothing is waited for (0).
+const AWAIT_FLUSH: u8 = 1;
+const AWAIT_SEGMENT: u8 = 2;
 
 const PULL_SAMPLE: u8 = 0; // waiting for a frame from the decoder (appsink empty)
 const PULL_CLOCK: u8 = 1; // holding a frame until it is within the lookahead of the clock
@@ -149,8 +160,6 @@ pub struct Session {
     video_url: String,
     /// The picture's height, when the extractor said it.
     height: Option<u32>,
-    /// The video is a file on this computer.
-    local: bool,
     /// The bin around the audio sink (vfaudio), when the sink is the app's own, so it can move to another device.
     audio_bin: Option<gst::Bin>,
 }
@@ -375,7 +384,7 @@ impl Session {
         counters.last_enqueued_rt.store(-1, Relaxed);
         counters.buffering_pct.store(-1, Relaxed);
         counters.loading_shown.store(o.line_shown, Relaxed);
-        let loaded = Arc::new(Loaded::default());
+        let loaded = Arc::new(Loaded::of(!r.video_url.starts_with("http")));
         {
             let d = decoders.clone();
             let c = counters.clone();
@@ -418,12 +427,19 @@ impl Session {
 
         if let Some(pad) = sink.static_pad("sink") {
             let c = counters.clone();
+            pad.add_probe(gst::PadProbeType::EVENT_FLUSH, move |_, info| {
+                if info.event().is_some_and(|e| e.type_() == gst::EventType::FlushStop) {
+                    let _ = c.awaited.compare_exchange(AWAIT_FLUSH, AWAIT_SEGMENT, Relaxed, Relaxed);
+                }
+                gst::PadProbeReturn::Ok
+            });
+            let c = counters.clone();
             pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
                 if let Some(gst::EventView::Segment(e)) = info.event().map(|e| e.view())
                     && let Some(track) = e.segment().downcast_ref::<gst::ClockTime>().and_then(sync::Track::of)
                 {
                     *c.picture.lock().unwrap() = Some(track);
-                    c.awaited.lock().unwrap().take_if(|n| *n == e.seqnum());
+                    let _ = c.awaited.compare_exchange(AWAIT_SEGMENT, 0, Relaxed, Relaxed);
                     if let Some(f) = c.follow.lock().unwrap().as_mut().filter(|f| f.seek == e.seqnum()) {
                         f.landed_s = Some(track.at_s);
                     }
@@ -491,6 +507,10 @@ impl Session {
                 sync: sync::Reporter::default(),
                 audio_only: o.audio_only,
                 told_s: None,
+                told_to_s: 0.0,
+                told_state: None,
+                loaded: loaded.clone(),
+                speed: rate,
                 has_sound,
             };
             let sound_url = r.audio_url.clone();
@@ -515,6 +535,7 @@ impl Session {
                 let t0 = Instant::now();
                 let mut next_watch = Duration::ZERO;
                 while !stopping.load(Relaxed) {
+                    w.tell_state();
                     // The watchdog reads its counters every half second, between bus messages.
                     if t0.elapsed() >= next_watch {
                         next_watch = t0.elapsed() + Duration::from_millis(500);
@@ -805,7 +826,6 @@ impl Session {
             loaded,
             video_url: r.video_url.clone(),
             height: r.height,
-            local: !r.video_url.starts_with("http"),
             audio_bin,
         };
         // On failure the session is dropped here, which releases the presenter and the pipeline again.
@@ -901,8 +921,6 @@ impl Session {
         if let Some(k) = keyframe {
             (target, exact) = (k, true); // both streams to the keyframe's own place
         }
-        self.flush.store(true, Relaxed);
-        self.seeking.store(true, Relaxed);
         {
             let mut j = self.counters.jump.lock().unwrap();
             let count = j.1.map_or(0, |l| l.count) + 1;
@@ -914,13 +932,16 @@ impl Session {
             };
             *j = (Some(Instant::now()), Some(now));
         }
+        // In this order: a frame taken from now on counts as an old one until the seek has reached the sink.
+        self.counters.awaited.store(AWAIT_FLUSH, Relaxed);
+        self.flush.store(true, Relaxed);
+        self.seeking.store(true, Relaxed);
         let how = if exact {
             gst::SeekFlags::ACCURATE
         } else {
             gst::SeekFlags::KEY_UNIT
         };
         let seek = seek_event(self.rate, target, how);
-        *self.counters.awaited.lock().unwrap() = Some(seek.seqnum());
         *self.counters.follow.lock().unwrap() = (self.apart && !exact).then(|| Follow {
             seek: seek.seqnum(),
             rate: self.rate,
@@ -936,7 +957,7 @@ impl Session {
             seek_sound(&sink, self.rate, target);
         }
         if !sent {
-            *self.counters.awaited.lock().unwrap() = None;
+            self.counters.awaited.store(0, Relaxed);
             *self.counters.follow.lock().unwrap() = None;
             self.seeking.store(false, Relaxed);
             *self.counters.jump.lock().unwrap() = (None, None);
@@ -959,12 +980,7 @@ impl Session {
     /// The part of the video around the position that needs no request to jump to. A local file is all there.
     pub fn loaded(&self) -> Option<Span> {
         let (at, whole) = (self.position()?, self.duration()?);
-        let all = Span {
-            from_s: 0.0,
-            to_s: whole,
-            files_mb: 0.0,
-        };
-        self.loaded.span(at, whole).or(self.local.then_some(all))
+        self.loaded.span(at, whole)
     }
 
     pub fn position(&self) -> Option<f64> {
@@ -1608,7 +1624,17 @@ impl Pull {
             let Some(p) = self.pl.upgrade() else { break };
             self.sync_clock(&p);
             counters.pull.store(PULL_SAMPLE, Relaxed);
-            let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else {
+            // Paused, the sink has one frame, which it hands out only when asked for that; it comes again on playing. Asking
+            // for a sample throws that frame away, so that is asked only while playing (and for the very first frame).
+            let pulled = if first || playing.load(Relaxed) {
+                sink.try_pull_sample(gst::ClockTime::from_mseconds(100))
+            } else if show_one {
+                sink.try_pull_preroll(gst::ClockTime::from_mseconds(50))
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+                None
+            };
+            let Some(sample) = pulled else {
                 if sink.is_eos() {
                     counters.video_eos.store(true, Relaxed);
                     std::thread::sleep(Duration::from_millis(50));
@@ -1622,11 +1648,8 @@ impl Pull {
                 continue;
             };
             // A frame that was on its way when a seek began.
-            if counters.awaited.lock().unwrap().is_some() {
-                let since = counters.jump.lock().unwrap().0;
-                if since.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-                    continue;
-                }
+            if counters.seek_on_its_way() {
+                continue;
             }
             let Some(rt) = buf.pts().and_then(|pts| seg.to_running_time(pts)) else {
                 continue;
@@ -1735,7 +1758,7 @@ impl Pull {
                 }
                 counters.enqueued.fetch_add(1, Relaxed);
                 counters.last_enqueued_rt.store(rt, Relaxed);
-                if self.seeking.swap(false, Relaxed) {
+                if !counters.seek_on_its_way() && self.seeking.swap(false, Relaxed) {
                     // The first frame after a seek is on the layer.
                     let (since, last) = &mut *counters.jump.lock().unwrap();
                     if let (Some(t), Some(l)) = (since.take(), last) {
@@ -1845,11 +1868,25 @@ struct WatchCtx {
     audio_only: bool,
     /// The position the app was last told (player.rs `at`).
     told_s: Option<f64>,
+    /// And how far the loaded part went then, and the state (player.rs `state_is`).
+    told_to_s: f64,
+    told_state: Option<State>,
+    loaded: Arc<Loaded>,
+    speed: f64,
     /// The video has sound, as far as its streams say.
     has_sound: bool,
 }
 
 impl WatchCtx {
+    /// Tell the app when the state changed, for the bar over the picture.
+    fn tell_state(&mut self) {
+        let now = self.state.lock().unwrap().0;
+        if self.told_state != Some(now) {
+            self.told_state = Some(now);
+            crate::player::state_is(now, self.speed);
+        }
+    }
+
     /// Once, after audio::JUDGE_AFTER_S of playback: say in the log whether sound comes out, and why not.
     fn judge_audio(&self, p: &gst::Element) {
         let c = &self.counters;
@@ -1898,11 +1935,14 @@ impl WatchCtx {
             false => enqueued > 0 && !self.seeking.load(Relaxed),
         };
         let position_s = there.then(|| position_of(p)).flatten().map(|t| t.nseconds() as f64 / 1e9);
-        if let Some(at_s) = position_s
-            && self.told_s.is_none_or(|t| (t - at_s).abs() >= 1.0)
-        {
-            self.told_s = Some(at_s);
-            crate::player::at(at_s);
+        if let Some(at_s) = position_s {
+            let length_s = p.query_duration::<gst::ClockTime>().map(|t| t.nseconds() as f64 / 1e9);
+            let span = length_s.and_then(|l| self.loaded.span(at_s, l)).map(|s| (s.from_s, s.to_s));
+            let to_s = span.map_or(0.0, |s| s.1);
+            if self.told_s.is_none_or(|t| (t - at_s).abs() >= 1.0) || (to_s - self.told_to_s).abs() >= 2.0 {
+                (self.told_s, self.told_to_s) = (Some(at_s), to_s);
+                crate::player::at_in(at_s, length_s, span);
+            }
         }
         let s = watchdog::Sample {
             at,

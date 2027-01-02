@@ -23,6 +23,13 @@ void vf_on_main_sync(dispatch_block_t b);
 
 void vf_window_show(const char *title);
 void vf_video_front(void);
+
+// bar.m: the bar over the bottom of the picture. Main thread.
+NSView *vf_bar_make(NSRect frame, NSMenu *menu);
+void vf_bar_end(void);
+void vf_bar_volume(double level, BOOL muted);
+void vf_bar_no_sound(BOOL none);
+void vf_bar_shown(BOOL shown);  // presenter.m: what is at the bottom of the picture makes room for it
 void vf_library_enable(void);  // library.m: build the window's content, once
 void vf_library_focus_search(void);
 

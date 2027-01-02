@@ -376,6 +376,9 @@ static NSMenu *submenu_of(NSMenu *m, NSString *tag);
 }
 @end
 static VFSign *vsign;
+static NSLayoutConstraint *vsign_low;  // its distance from the bottom
+static BOOL vbar_shown;
+static CGFloat sign_low(void) { return vbar_shown ? -72 : -16; }
 static int vsign_state;  // 0 none, 1 sound off, 2 no sound track
 
 // The line under the title: about the sound's language or the account, never over the picture.
@@ -424,7 +427,7 @@ static void apply_sign(void) {  // main thread
     [vview addSubview:vsign];
     [NSLayoutConstraint activateConstraints:@[
       [vsign.leadingAnchor constraintEqualToAnchor:vview.leadingAnchor constant:16],
-      [vsign.bottomAnchor constraintEqualToAnchor:vview.bottomAnchor constant:-16], [vsign.heightAnchor constraintEqualToConstant:36],
+      (vsign_low = [vsign.bottomAnchor constraintEqualToAnchor:vview.bottomAnchor constant:sign_low()]), [vsign.heightAnchor constraintEqualToConstant:36],
       [vsign.widthAnchor constraintGreaterThanOrEqualToConstant:36]
     ]];
   }
@@ -444,12 +447,19 @@ static void apply_sign(void) {  // main thread
   }
   vsign.toolTip = off ? @"The sound is off. Click to turn it on." : nil;
   vsign.accessibilityLabel = label;
-  vsign.hidden = vsign_state == 0;
+  vsign.hidden = vsign_state == 0 || (off && vbar_shown);  // the bar's sound button says and does the same
+}
+
+void vf_bar_shown(BOOL shown) {
+  vbar_shown = shown;
+  vsign_low.constant = sign_low();
+  apply_sign();
 }
 
 void vf_video_sound(int state) {
   on_main(^{
     vsign_state = state;
+    vf_bar_no_sound(state == 2);
     apply_sign();
   });
 }
@@ -573,6 +583,8 @@ char *vf_language_name(const char *code) {
   }
 }
 
+static void menu_sound(void);
+
 static void make_video_window(void) {  // main thread
   vwin = [[VFVideoWindow alloc] initWithContentRect:NSMakeRect(80, 200, v_size.width, v_size.height)
                                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
@@ -602,6 +614,8 @@ static void make_video_window(void) {  // main thread
   ]];
   vwin.contentView = view;
   vview = view;
+  [view addSubview:vf_bar_make(view.bounds, ctx_menu)];
+  menu_sound();
   [vwin makeFirstResponder:view];
   v_aspect = 0;
   v_placed = NSZeroRect;
@@ -682,6 +696,7 @@ static void video_close_now(void) {  // main thread
   vwin.delegate = nil;
   [NSApp removeWindowsItem:vwin];
   [vwin orderOut:nil];
+  vf_bar_end();
   vwin.contentView = nil;
   vwin = nil;
   vview = nil;
@@ -689,6 +704,7 @@ static void video_close_now(void) {  // main thread
   vdelegate = nil;
   vjump = nil;
   vjump_side[0] = vjump_side[1] = nil;
+  vsign_low = nil;
   vsign = nil;  // the next video's window gets its own
   vsign_state = 0;
   vnotice = nil;
@@ -948,9 +964,15 @@ void vf_menu_state(const char *json) {
   if (![st isKindOfClass:NSDictionary.class]) return;
   on_main(^{
     mstate = st;
+    menu_sound();
     if (bar_playback) apply_state(bar_playback);
     if (ctx_menu) apply_state(ctx_menu);
   });
+}
+
+static void menu_sound(void) {  // the bar shows the same volume and mute as the menus
+  NSDictionary *o = [mstate[@"options"] isKindOfClass:NSDictionary.class] ? mstate[@"options"] : nil;
+  if (o) vf_bar_volume([o[@"volume"] doubleValue], [o[@"mute"] boolValue]);
 }
 
 static void add_menu(NSMenu *bar, NSMenu *m) {

@@ -594,6 +594,8 @@ struct Source {
 /// The streams of a session, filled in as the pipeline is built.
 #[derive(Default)]
 pub struct Loaded {
+    /// The video is a file on this computer: all of it is there.
+    local: bool,
     sources: Mutex<Vec<Source>>,
 }
 
@@ -607,6 +609,13 @@ pub struct Span {
 }
 
 impl Loaded {
+    pub fn of(local: bool) -> Loaded {
+        Loaded {
+            local,
+            ..Loaded::default()
+        }
+    }
+
     /// An element was added anywhere in the pipeline.
     pub fn added(&self, el: &gst::Element) {
         let kept = el.downcast_ref::<Kept>();
@@ -654,6 +663,13 @@ impl Loaded {
     /// What is loaded in every stream around `position_s`. Times come from the bytes: exact in an MP4; else exact where
     /// playback reads now, at the start and at the end, and in between as if the bit rate were even.
     pub fn span(&self, position_s: f64, duration_s: f64) -> Option<Span> {
+        if self.local {
+            return Some(Span {
+                from_s: 0.0,
+                to_s: duration_s,
+                files_mb: 0.0,
+            });
+        }
         let all = self.sources.lock().unwrap();
         let mut both: Option<Span> = None;
         for s in all.iter() {

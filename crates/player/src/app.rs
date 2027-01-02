@@ -236,12 +236,23 @@ fn read_player_events(out: ChildStdout, generation: u64, hosted: Arc<AtomicBool>
             }
             Some("shape") => ffi::video_shape(v["aspect"].as_f64().unwrap_or(0.0)),
             Some("at") => {
-                if let (Some(s), Some(p)) = (v["position_s"].as_f64(), PLACE.lock().unwrap().as_mut()) {
-                    p.at_s = s;
+                if let Some(s) = v["position_s"].as_f64() {
+                    if let Some(p) = PLACE.lock().unwrap().as_mut() {
+                        p.at_s = s;
+                    }
+                    let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
+                    if v.get("length_s").is_some() {
+                        ffi::bar_at(s, n("length_s"), n("from_s"), n("to_s"));
+                    }
                 }
             }
             Some("jump") => ffi::video_jump(v["text"].as_str().unwrap_or(""), v["forward"] == true),
-            Some("failed") => tableview::set_playing(None),
+            Some("state") => ffi::bar_state(v["state"].as_str().unwrap_or(""), v["speed"].as_f64().unwrap_or(1.0)),
+            Some("about") => ffi::bar_about(&v.to_string()),
+            Some("failed") => {
+                tableview::set_playing(None);
+                ffi::bar_state("", 1.0);
+            }
             Some("message") => ffi::video_message(v.get("text").and_then(Value::as_str).unwrap_or("")),
             Some("notice") => {
                 ffi::video_notice(v.get("text").and_then(Value::as_str), v["sound"] == true, v["signin"] == true);
@@ -524,6 +535,17 @@ fn menu_command(cmd: &str) {
         }
         "menu:close" => MENU_OPEN.store(false, Relaxed),
         _ if cmd.starts_with("pick:") => pick(&cmd[5..]),
+        // The bar: a place in seconds, and a volume.
+        _ if cmd.starts_with("goto:") => {
+            if let Ok(s) = cmd[5..].parse::<f64>() {
+                from_window("seek", &json!({"position_s": s}));
+            }
+        }
+        _ if cmd.starts_with("volume:") => {
+            if let Ok(v) = cmd[7..].parse::<f64>() {
+                from_window("volume", &json!({"volume": v, "mute": false}));
+            }
+        }
         "cache:clear" => from_window("cache", &json!({"action": "clear"})),
         "more:20" => load_more(&json!({"more": true, "limit": 20})),
         "more:100" => load_more(&json!({"more": true, "limit": 100})),
@@ -2594,6 +2616,7 @@ fn watch_player() {
         c.player = None;
         let _ = std::fs::remove_file(&socket);
         tableview::set_playing(None);
+        ffi::bar_state("", 1.0);
         match status.code() {
             Some(0) => ffi::video_hide(),
             Some(player::EXIT_QUIT) => {

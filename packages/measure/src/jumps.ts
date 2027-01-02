@@ -267,6 +267,7 @@ await rpc("pause");
 await went("paused, a jump works", 10, () => press(30, "]"), "+10 s");
 s = await status();
 check("and stays paused", s.state === "paused", s.state);
+check(`with the new picture, in ${s.last_seek?.picture_ms} ms`, s.last_seek?.picture_ms != null, s.last_seek);
 await rpc("seek", { position_s: 3 });
 await until((x) => x.last_seek?.picture_ms != null);
 await sleep(0.3);
