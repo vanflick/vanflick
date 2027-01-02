@@ -24,6 +24,7 @@ pub struct Settings {
     pub extractor: Extractor,
     pub signin: Signin,
     pub network: Network,
+    pub watched: Watched,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +86,24 @@ pub struct Network {
     /// settings, including a PAC file), "env" (the HTTPS_PROXY family of the environment the app was started with),
     /// "none", or a proxy URL (http://, socks5://, ...). net.rs, docs/network.md.
     pub proxy: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Watched {
+    /// Put what is played into the watched list, until the option is changed in the app (options.rs).
+    pub remember: bool,
+    /// Entries last watched longer ago than this many days are removed; 0: none ever is.
+    pub keep_days: u32,
+}
+
+impl Default for Watched {
+    fn default() -> Self {
+        Self {
+            remember: true,
+            keep_days: 0,
+        }
+    }
 }
 
 impl Default for Network {

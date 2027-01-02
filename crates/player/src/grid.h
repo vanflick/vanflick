@@ -20,6 +20,7 @@ enum { VF_FIELD_ID = -2, VF_FIELD_NOTE = 1000 };
 @class VFGrid;
 @protocol VFGridOwner <NSObject>
 - (void)grid:(VFGrid *)g open:(NSString *)videoId;                    // double-click or Return
+- (void)grid:(VFGrid *)g send:(NSString *)command;                    // from a row's menu (app.rs `menu_command`)
 - (void)grid:(VFGrid *)g clicked:(NSInteger)field add:(BOOL)add;      // a header; add: with Shift or Command
 - (void)grid:(VFGrid *)g fillMenu:(NSMenu *)m forColumn:(NSInteger)field;  // a header's menu (field -1: beside the columns)
 - (void)gridColumnsChanged:(VFGrid *)g;                               // moved or resized by hand
@@ -35,7 +36,7 @@ enum { VF_FIELD_ID = -2, VF_FIELD_NOTE = 1000 };
 // Do something (tableview.rs `act`) and give the answer.
 - (NSDictionary *)act:(NSDictionary *)what;
 // Read the order again, and the columns, sort and selection from `state`. The selection and the scroll
-// position stay with their rows; a new list starts at its top.
+// position stay with their rows; a new list starts at its top, unless only rows were taken out (`shrunk`).
 - (void)sync:(NSDictionary *)state;
 - (void)redraw;
 // Redraw these cells (a bit per field) of the row with this index, when it is on screen.

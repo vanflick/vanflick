@@ -200,11 +200,16 @@ pub fn state_is(state: State, speed: f64) {
     emit(json!({"event": "state", "state": state, "speed": speed}));
 }
 
-/// The new video's length and chapters, and whether it is live, for the bar.
+/// The new video's length and chapters, and whether it is live, for the bar; what else the watched list keeps of it.
 fn say_about(r: &Resolved) {
     let live = r.meta.as_ref().and_then(|m| m.live_status.as_deref()) == Some("is_live");
     let chapters: Vec<Value> = r.chapters.iter().map(|c| json!([c.at_s, c.title])).collect();
-    emit(json!({"event": "about", "live": live, "length_s": r.duration_s, "chapters": chapters}));
+    let m = r.meta.as_ref();
+    let language = m.and_then(|m| crate::app::spoken_in(&r.formats, &m.captions).0);
+    emit(
+        json!({"event": "about", "live": live, "length_s": r.duration_s, "chapters": chapters, "id": r.id, "title": r.title,
+        "channel": m.and_then(|m| m.channel.as_deref()), "channel_id": m.and_then(|m| m.channel_id.as_deref()), "language": language}),
+    );
 }
 
 /// What to pick for this video: the play request's codec, else the chosen codec, else the settings order (auto).

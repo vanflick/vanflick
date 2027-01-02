@@ -25,6 +25,8 @@ pub enum ListKind {
     Feed,
     History,
     WatchLater,
+    /// What was played in this app (watched.rs).
+    Watched,
 }
 
 impl ListKind {
@@ -34,6 +36,7 @@ impl ListKind {
             ListKind::Feed => json!({"list": "feed"}),
             ListKind::History => json!({"list": "history"}),
             ListKind::WatchLater => json!({"list": "watch_later"}),
+            ListKind::Watched => json!({"list": "watched"}),
         }
     }
     /// Its place in `LISTS` and `Table::setups`.
@@ -43,6 +46,7 @@ impl ListKind {
             ListKind::Feed => 1,
             ListKind::History => 2,
             ListKind::WatchLater => 3,
+            ListKind::Watched => 4,
         }
     }
 }
@@ -58,8 +62,9 @@ struct List {
 }
 const SEARCH: usize = 0;
 /// The order of the rows without a sort is the list's own: YouTube's order for a search, newest first for new videos,
-/// the most recently watched first for the history, the playlist's order for Watch Later.
-const LISTS: [List; 4] = [
+/// the most recently watched first for the history, the playlist's order for Watch Later,
+/// the last watched first for the watched list.
+const LISTS: [List; 5] = [
     List {
         key: "search",
         title: "Search results",
@@ -80,6 +85,19 @@ const LISTS: [List; 4] = [
         key: "watch_later",
         title: "Watch Later",
         columns: &["rank", "title", "channel", "duration_s", "language", "published", "views"],
+    },
+    List {
+        key: "watched",
+        title: "Watched",
+        columns: &[
+            "title",
+            "channel",
+            "duration_s",
+            "stopped_at",
+            "percent_watched",
+            "last_watched",
+            "language",
+        ],
     },
 ];
 
@@ -157,15 +175,17 @@ pub struct Table {
     /// The rows shown, as indexes into `rows`, in the held order.
     order: Vec<u32>,
     /// Each kind of list's columns, sort and filter, by `ListKind::index`: every list comes back as it was left.
-    setups: [Setup; 4],
+    setups: [Setup; 5],
     /// The positions the window shows now (first, last), for fetching their details first.
     visible: Option<(usize, usize)>,
     /// Counts the lists put in the table, so work for an older list is dropped.
     pub generation: u64,
     /// The rows selected in the window, by video id.
     selected: Vec<Box<str>>,
-    /// Missing details are on their way (the fetcher was not stopped): empty cells say "loading" rather than "unknown".
+    /// The fetcher of the details was not stopped (`loading`).
     pub fetching: bool,
+    /// The list is the one from before, less the rows taken out of it: the window keeps its place.
+    pub shrunk: bool,
     /// Counts changes of the columns, the sort and the filter, so layout.rs knows when there is something to write.
     pub revision: u64,
     /// The filter was set before this list was: from the last time the app ran, or for an earlier list. The window then
@@ -194,6 +214,7 @@ impl Table {
             generation: 0,
             selected: Vec::new(),
             fetching: true,
+            shrunk: false,
             revision: 0,
             filter_kept: false,
             pinned: false,
@@ -216,6 +237,7 @@ impl Table {
     /// the sort and the filter this kind of list was left with.
     pub fn replace(&mut self, kind: ListKind, rows: Vec<Row>) {
         self.kind = Some(kind);
+        self.shrunk = false;
         self.pinned = false;
         self.filter_kept = !self.setup().filter.is_empty();
         self.selected.clear();
@@ -252,6 +274,31 @@ impl Table {
             }
         }
         self.rows.len() - from
+    }
+
+    /// Take these rows out. The others keep their order, their place and the selection.
+    pub fn remove(&mut self, ids: &[String]) {
+        let gone = |id: &str| ids.iter().any(|x| x == id);
+        let order: Vec<Box<str>> = self.shown().map(|r| r.id.clone()).filter(|id| !gone(id)).collect();
+        self.rows.retain(|r| !gone(&r.id));
+        self.by_id.clear();
+        for (i, r) in self.rows.iter_mut().enumerate() {
+            r.rank = i as u32;
+            self.by_id.insert(r.id.clone(), r.rank);
+        }
+        self.order = order.iter().filter_map(|id| self.by_id.get(id).copied()).collect();
+        self.selected.retain(|id| !gone(id));
+        self.generation += 1;
+        self.shrunk = true;
+    }
+
+    /// Whether the listed rows' details may be asked for. Never the watched list's: which videos those are stays here.
+    pub fn fetches(&self) -> bool {
+        self.kind != Some(ListKind::Watched)
+    }
+    /// Missing details are on their way: empty cells say "loading" rather than "unknown".
+    pub fn loading(&self) -> bool {
+        self.fetching && self.fetches()
     }
 
     fn add(&mut self, rows: Vec<Row>) {
@@ -299,7 +346,7 @@ impl Table {
     pub fn update_cells(&mut self, id: &str, f: impl FnOnce(&mut Row)) -> Option<(u32, u64)> {
         let i = *self.by_id.get(id)?;
         let now = rows::now_unix();
-        let fetching = self.fetching;
+        let fetching = self.loading();
         let look = |r: &Row, f: usize| (rows::cell_text(&r.get(f, now), FIELDS[f].kind), r.cell_state(f, now, fetching));
         let before: Vec<_> = self.setup().columns.iter().map(|c| look(&self.rows[i as usize], c.field)).collect();
         f(&mut self.rows[i as usize]);
@@ -1041,6 +1088,20 @@ mod tests {
         assert_eq!(w.restore_layout(&v).unwrap_err(), "feed: unknown field gone");
         assert_eq!(w.filter_text(), "views>=5");
         assert_eq!(w.layout_json().get("feed"), None);
+    }
+
+    #[test]
+    fn rows_are_taken_out_in_place() {
+        let mut t = table();
+        t.set_sort(parse_sort(&json!(["-views"])).unwrap());
+        t.select(&["a", "d"]);
+        let g = t.generation;
+        t.remove(&["a".into(), "zz".into()]);
+        assert_eq!((ids(&t), t.selected(), t.loaded()), (vec!["c", "d", "b"], vec!["d"], 3));
+        assert!(t.generation > g && t.shrunk, "indexes mean other rows now");
+        assert_eq!((t.row("d").unwrap().rank, t.stale()), (2, 0));
+        t.replace(ListKind::Watched, vec![]);
+        assert!(!t.shrunk && !t.loading(), "nothing is asked for the watched list");
     }
 
     #[test]

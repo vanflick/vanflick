@@ -29,6 +29,7 @@ mod rows;
 mod rpc;
 mod settings;
 mod signin;
+mod sqlite;
 mod start;
 mod sync;
 mod table;
@@ -36,6 +37,7 @@ mod tableview;
 mod timing;
 mod views;
 mod watchdog;
+mod watched;
 mod ytdlp;
 mod ytsearch;
 
@@ -160,7 +162,7 @@ fn dock_launch(g: &Global) -> ExitCode {
             let _ = rpc::call(
                 &g.socket,
                 "play",
-                json!({"url": url, "start_s": link::start_seconds(&url)}),
+                json!({"url": url, "start_s": link::start_seconds(&url), "resume": true}),
                 Duration::from_secs(10),
             );
         }
@@ -191,6 +193,7 @@ fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
     let start = take_opt(&mut args, "--start");
     let mute = take_flag(&mut args, "--mute");
     let no_wait = take_flag(&mut args, "--no-wait");
+    let resume = take_flag(&mut args, "--resume");
     let [url] = args.as_slice() else { return usage() };
     let mut params = json!({"url": url});
     if let Some(c) = codec {
@@ -204,6 +207,9 @@ fn play(g: &Global, mut args: Vec<String>) -> ExitCode {
     }
     if mute {
         params["mute"] = json!(true);
+    }
+    if resume {
+        params["resume"] = json!(true);
     }
     if let Err(e) = ensure_app(g) {
         return fail(1, e);
@@ -331,6 +337,51 @@ fn account_list(g: &Global, cmd: &str, mut args: Vec<String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(1, e.unwrap_or_else(|| "the app stopped answering".into())),
+    }
+}
+
+/// watched [--limit <n>] [--offset <n>] [--show] | watched remove <id or link>... | watched clear: the watched list, through
+/// the app, whose window then changes with it, or from the file when no app runs.
+fn watched_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
+    let mut params = json!({"action": "list"});
+    for (flag, key) in [("--limit", "limit"), ("--offset", "offset")] {
+        if let Some(v) = take_opt(&mut args, flag) {
+            match v.parse::<u32>() {
+                Ok(n) => params[key] = json!(n),
+                Err(_) => return fail(2, format!("{flag} takes a number, not {v}")),
+            }
+        }
+    }
+    let show = take_flag(&mut args, "--show");
+    match args.first().map(String::as_str) {
+        None => {}
+        Some("list" | "clear") if args.len() == 1 => params["action"] = json!(args[0]),
+        Some("remove") if args.len() > 1 => {
+            params = json!({"action": "remove", "ids": args[1..]});
+        }
+        _ => return usage(),
+    }
+    if show {
+        params["show"] = json!(true);
+        if let Err(e) = ensure_app(g) {
+            return fail(1, e);
+        }
+    }
+    let answer = match rpc::call(&g.socket, "watched", params.clone(), Duration::from_secs(30)) {
+        Err(None) => load_settings(g).and_then(|l| {
+            let prefs = options::Prefs::load(&options::state_path(), options::Prefs::from_settings(&l.settings));
+            watched::set_up(prefs.remember_watched, l.settings.watched.keep_days);
+            watched::purge_old()?;
+            Ok(watched::method(&params)?.0)
+        }),
+        r => r.map_err(Option::unwrap_or_default),
+    };
+    match answer {
+        Ok(v) => {
+            out(&v);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(1, e),
     }
 }
 
@@ -494,7 +545,7 @@ fn volume(g: &Global, mut args: Vec<String>) -> ExitCode {
 
 /// options [--quality auto|2160|...|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off]
 /// [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off]
-/// [--jump-step 2|5|10|15|30|60|300] [--reset]
+/// [--jump-step 2|5|10|15|30|60|300] [--remember-watched on|off] [--reset]
 /// With no option, prints the current ones (status.options).
 fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
     let mut params = json!({});
@@ -522,6 +573,7 @@ fn options_cmd(g: &Global, mut args: Vec<String>) -> ExitCode {
         ("--audio-only", "audio_only"),
         ("--hw-decode", "hw_decode"),
         ("--keep-on-top", "keep_on_top"),
+        ("--remember-watched", "remember_watched"),
     ] {
         if let Some(v) = take_opt(&mut args, flag) {
             params[key] = match v.as_str() {
@@ -602,6 +654,7 @@ fn main() -> ExitCode {
         "search" => search(&g, args),
         "feed" => feed(&g, args),
         "history" | "watch-later" => account_list(&g, &cmd, args),
+        "watched" => watched_cmd(&g, args),
         "signin" => signin_cmd(&g, args),
         "yt-dlp" => ytdlp_cmd(&g, args),
         "volume" => volume(&g, args),

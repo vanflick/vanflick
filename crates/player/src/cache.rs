@@ -7,7 +7,7 @@
 //! Why SQLite rather than a compact file of our own: measured in docs/memory.md. A lookup reads a few pages from disk;
 //! nothing is held in memory but a page cache capped at 256 KB, and the connection is closed when no fetching runs.
 use crate::rows::{Details, Social, Streams};
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use crate::sqlite::{Bind, Db};
 use std::path::{Path, PathBuf};
 
 /// When this process last dropped old entries.
@@ -15,35 +15,6 @@ static LAST_PURGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::
 
 /// How long fetched details are kept.
 pub const KEEP_S: i64 = 30 * 86400;
-
-type Db = *mut c_void;
-type Stmt = *mut c_void;
-
-#[link(name = "sqlite3")]
-unsafe extern "C" {
-    fn sqlite3_open_v2(filename: *const c_char, db: *mut Db, flags: c_int, vfs: *const c_char) -> c_int;
-    fn sqlite3_close_v2(db: Db) -> c_int;
-    fn sqlite3_exec(db: Db, sql: *const c_char, cb: *const c_void, arg: *mut c_void, err: *mut *mut c_char) -> c_int;
-    fn sqlite3_prepare_v2(db: Db, sql: *const c_char, n: c_int, stmt: *mut Stmt, tail: *mut *const c_char) -> c_int;
-    fn sqlite3_bind_text(stmt: Stmt, i: c_int, text: *const c_char, n: c_int, destructor: isize) -> c_int;
-    fn sqlite3_bind_int64(stmt: Stmt, i: c_int, v: i64) -> c_int;
-    fn sqlite3_step(stmt: Stmt) -> c_int;
-    fn sqlite3_column_text(stmt: Stmt, i: c_int) -> *const u8;
-    fn sqlite3_column_bytes(stmt: Stmt, i: c_int) -> c_int;
-    fn sqlite3_column_int64(stmt: Stmt, i: c_int) -> i64;
-    fn sqlite3_finalize(stmt: Stmt) -> c_int;
-    fn sqlite3_errmsg(db: Db) -> *const c_char;
-    fn sqlite3_free(p: *mut c_void);
-}
-
-const OK: c_int = 0;
-const ROW: c_int = 100;
-const DONE: c_int = 101;
-const OPEN_READWRITE: c_int = 0x2;
-const OPEN_CREATE: c_int = 0x4;
-const OPEN_NOMUTEX: c_int = 0x8000;
-/// SQLITE_TRANSIENT: SQLite copies the bound text.
-const TRANSIENT: isize = -1;
 
 /// The cache file: `$<PREFIX>_DATA_DIR` or the app's data folder.
 pub fn path() -> PathBuf {
@@ -63,50 +34,21 @@ pub struct Cache {
     db: Db,
 }
 
-// SAFETY: the connection is opened without SQLite's own mutex (NOMUTEX) and is only ever used by one thread at a time:
-// the app keeps it behind a Mutex.
-unsafe impl Send for Cache {}
+const TABLES: &str = "PRAGMA synchronous = NORMAL;
+    CREATE TABLE IF NOT EXISTS video (id TEXT PRIMARY KEY, details TEXT, details_at INTEGER, social TEXT, social_at INTEGER,
+      streams TEXT, streams_at INTEGER, seen INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS channel (id TEXT PRIMARY KEY, subscribers INTEGER, at INTEGER NOT NULL) WITHOUT ROWID;";
 
-impl Drop for Cache {
-    fn drop(&mut self) {
-        // SAFETY: every statement is finalized before its function returns; the handle is closed once.
-        unsafe { sqlite3_close_v2(self.db) };
-    }
-}
-
-fn c(s: &str) -> CString {
-    CString::new(s.replace('\0', "")).unwrap_or_default()
-}
-
-/// One prepared statement, finalized when dropped.
-struct St(Stmt);
-impl Drop for St {
-    fn drop(&mut self) {
-        // SAFETY: prepared by sqlite3_prepare_v2 and finalized once.
-        unsafe { sqlite3_finalize(self.0) };
-    }
+fn said(e: String) -> String {
+    format!("cache: {e}")
 }
 
 impl Cache {
-    /// Open (or create) the cache at `path`, with a small page cache, and drop entries older than 30 days.
+    /// Open (or create) the cache at `path`, and drop entries older than 30 days.
     pub fn open(path: &Path) -> Result<Cache, String> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        }
-        let p = c(&path.to_string_lossy());
-        let mut db: Db = std::ptr::null_mut();
-        // SAFETY: p is a valid C string; db receives a handle (closed in Drop even when open fails).
-        let rc = unsafe { sqlite3_open_v2(p.as_ptr(), &mut db, OPEN_READWRITE | OPEN_CREATE | OPEN_NOMUTEX, std::ptr::null()) };
-        let cache = Cache { db };
-        if rc != OK {
-            return Err(format!("the cache {} could not be opened: {}", path.display(), cache.error()));
-        }
-        cache.exec(
-            "PRAGMA busy_timeout = 3000; PRAGMA cache_size = -256; PRAGMA temp_store = FILE; PRAGMA mmap_size = 0; PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS video (id TEXT PRIMARY KEY, details TEXT, details_at INTEGER, social TEXT, social_at INTEGER,
-               streams TEXT, streams_at INTEGER, seen INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS channel (id TEXT PRIMARY KEY, subscribers INTEGER, at INTEGER NOT NULL) WITHOUT ROWID;",
-        )?;
+        let cache = Cache {
+            db: Db::open(path, TABLES).map_err(said)?,
+        };
         // Old entries go at most once a day (an open is cheap; a DELETE on every open is not).
         let now = crate::rows::now_unix();
         if now - LAST_PURGE.load(std::sync::atomic::Ordering::Relaxed) > 86400 {
@@ -116,106 +58,22 @@ impl Cache {
         Ok(cache)
     }
 
-    fn error(&self) -> String {
-        // SAFETY: errmsg returns a string owned by SQLite, valid until the next call on this handle.
-        unsafe {
-            let m = sqlite3_errmsg(self.db);
-            if m.is_null() {
-                "unknown error".into()
-            } else {
-                CStr::from_ptr(m).to_string_lossy().into_owned()
-            }
-        }
-    }
-
-    fn exec(&self, sql: &str) -> Result<(), String> {
-        let s = c(sql);
-        let mut err: *mut c_char = std::ptr::null_mut();
-        // SAFETY: valid handle and SQL; the error text is freed with sqlite3_free.
-        let rc = unsafe { sqlite3_exec(self.db, s.as_ptr(), std::ptr::null(), std::ptr::null_mut(), &mut err) };
-        if rc != OK {
-            let m = if err.is_null() {
-                self.error()
-            } else {
-                // SAFETY: err is a NUL-terminated string from SQLite.
-                let m = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
-                unsafe { sqlite3_free(err as *mut c_void) };
-                m
-            };
-            return Err(format!("cache: {m}"));
-        }
-        Ok(())
-    }
-
-    fn prepare(&self, sql: &str) -> Result<St, String> {
-        let s = c(sql);
-        let mut st: Stmt = std::ptr::null_mut();
-        // SAFETY: valid handle and SQL; the statement is finalized by St's Drop.
-        let rc = unsafe { sqlite3_prepare_v2(self.db, s.as_ptr(), -1, &mut st, std::ptr::null_mut()) };
-        let st = St(st);
-        if rc != OK {
-            return Err(format!("cache: {}", self.error()));
-        }
-        Ok(st)
-    }
-
-    fn bind(&self, st: &St, i: c_int, v: &Bind) -> Result<(), String> {
-        // SAFETY: the statement is live; SQLite copies text (TRANSIENT).
-        let rc = unsafe {
-            match v {
-                Bind::Text(t) => sqlite3_bind_text(st.0, i, t.as_ptr() as *const c_char, t.len() as c_int, TRANSIENT),
-                Bind::Int(n) => sqlite3_bind_int64(st.0, i, *n),
-            }
-        };
-        if rc != OK {
-            Err(format!("cache: {}", self.error()))
-        } else {
-            Ok(())
-        }
-    }
-
     fn run(&self, sql: &str, args: &[Bind]) -> Result<(), String> {
-        let st = self.prepare(sql)?;
-        for (i, a) in args.iter().enumerate() {
-            self.bind(&st, i as c_int + 1, a)?;
-        }
-        // SAFETY: a live statement.
-        match unsafe { sqlite3_step(st.0) } {
-            DONE | ROW => Ok(()),
-            _ => Err(format!("cache: {}", self.error())),
-        }
+        self.db.run(sql, args).map(|_| ()).map_err(said)
     }
 
     /// What is cached for a video, without entries older than 30 days.
     pub fn get(&self, id: &str, now: i64) -> Result<Entry, String> {
-        let st = self.prepare("SELECT details, details_at, social, social_at, streams, streams_at FROM video WHERE id = ?1")?;
-        self.bind(&st, 1, &Bind::Text(id))?;
-        let mut e = Entry::default();
-        // SAFETY: a live statement; column text is copied before the next step.
-        unsafe {
-            if sqlite3_step(st.0) != ROW {
-                return Ok(e);
+        let sql = "SELECT details, details_at, social, social_at, streams, streams_at FROM video WHERE id = ?1";
+        let found = self.db.row(sql, &[Bind::Text(id)], |r| {
+            let text = |i: i32| (now - r.int(i + 1) <= KEEP_S).then(|| r.text(i)).flatten();
+            Entry {
+                details: text(0).and_then(|t| serde_json::from_str(&t).ok()),
+                social: text(2).and_then(|t| serde_json::from_str(&t).ok()),
+                streams: text(4).and_then(|t| serde_json::from_str(&t).ok()),
             }
-            let text = |i: c_int| -> Option<String> {
-                let p = sqlite3_column_text(st.0, i);
-                if p.is_null() {
-                    return None;
-                }
-                let n = sqlite3_column_bytes(st.0, i) as usize;
-                Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).into_owned())
-            };
-            let fresh = |i: c_int| now - sqlite3_column_int64(st.0, i) <= KEEP_S;
-            if fresh(1) {
-                e.details = text(0).and_then(|t| serde_json::from_str(&t).ok());
-            }
-            if fresh(3) {
-                e.social = text(2).and_then(|t| serde_json::from_str(&t).ok());
-            }
-            if fresh(5) {
-                e.streams = text(4).and_then(|t| serde_json::from_str(&t).ok());
-            }
-        }
-        Ok(e)
+        });
+        Ok(found.map_err(said)?.unwrap_or_default())
     }
 
     fn put(&self, id: &str, column: &str, json: &str, at: i64) -> Result<(), String> {
@@ -245,15 +103,9 @@ impl Cache {
         )
     }
     pub fn channel(&self, channel_id: &str, now: i64) -> Result<Option<u64>, String> {
-        let st = self.prepare("SELECT subscribers, at FROM channel WHERE id = ?1")?;
-        self.bind(&st, 1, &Bind::Text(channel_id))?;
-        // SAFETY: a live statement.
-        unsafe {
-            if sqlite3_step(st.0) != ROW || now - sqlite3_column_int64(st.0, 1) > KEEP_S {
-                return Ok(None);
-            }
-            Ok(Some(sqlite3_column_int64(st.0, 0) as u64))
-        }
+        let sql = "SELECT subscribers, at FROM channel WHERE id = ?1";
+        let found = self.db.row(sql, &[Bind::Text(channel_id)], |r| (r.int(0) as u64, r.int(1)));
+        Ok(found.map_err(said)?.filter(|(_, at)| now - at <= KEEP_S).map(|(n, _)| n))
     }
 
     /// Drop what is older than 30 days.
@@ -265,36 +117,14 @@ impl Cache {
 
     /// How many videos and channels are cached.
     pub fn counts(&self) -> Result<(i64, i64), String> {
-        let one = |sql: &str| -> Result<i64, String> {
-            let st = self.prepare(sql)?;
-            // SAFETY: a live statement.
-            unsafe {
-                Ok(if sqlite3_step(st.0) == ROW {
-                    sqlite3_column_int64(st.0, 0)
-                } else {
-                    0
-                })
-            }
-        };
+        let one = |sql: &str| Ok::<i64, String>(self.db.row(sql, &[], |r| r.int(0)).map_err(said)?.unwrap_or(0));
         Ok((one("SELECT count(*) FROM video")?, one("SELECT count(*) FROM channel")?))
     }
 }
 
-enum Bind<'a> {
-    Text(&'a str),
-    Int(i64),
-}
-
-/// Empty the cache: the file is removed (with SQLite's journal beside it), so nothing of it stays on disk.
+/// Empty the cache: the file is removed, so nothing of it stays on disk.
 pub fn clear(path: &Path) -> Result<(), String> {
-    for p in [path.to_path_buf(), path.with_extension("sqlite-journal")] {
-        match std::fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", p.display())),
-        }
-    }
-    Ok(())
+    crate::sqlite::remove(path)
 }
 
 #[cfg(test)]

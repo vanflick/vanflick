@@ -341,6 +341,7 @@ static NSTextField *small_label(void) {
 - (void)startDetails:(id)sender { vf_send_command(@"details:start"); }
 
 - (void)grid:(VFGrid *)g open:(NSString *)videoId { vf_send_command([@"pick:" stringByAppendingString:videoId]); }
+- (void)grid:(VFGrid *)g send:(NSString *)command { vf_send_command(command); }
 - (void)grid:(VFGrid *)g clicked:(NSInteger)f add:(BOOL)add {
   [self took:[grid act:@{@"do" : @"click", @"f" : @(f), @"add" : @(add)}]];
   [self toTop];
@@ -365,7 +366,7 @@ static NSTextField *small_label(void) {
     NSString *title = [[grid.table tableColumnWithIdentifier:@(f).stringValue].title copy] ?: @"";
     [self item:@"Sort Ascending" action:@selector(sortBy:) with:@[ @(f), @NO ] in:m];
     [self item:@"Sort Descending" action:@selector(sortBy:) with:@[ @(f), @YES ] in:m];
-    NSMenuItem *none = [self item:@"YouTube's Order" action:@selector(sortNone:) with:nil in:m];
+    NSMenuItem *none = [self item:[list isEqualToString:@"watched"] ? @"Last Watched First" : @"YouTube's Order" action:@selector(sortNone:) with:nil in:m];
     none.hidden = !arranged;
     [m addItem:NSMenuItem.separatorItem];
     for (NSDictionary *t in info_[@"terms"]) {
@@ -413,7 +414,10 @@ static NSTextField *small_label(void) {
   if (a == @selector(searchWithLimits:)) return [self isSearch];
   return YES;
 }
-- (BOOL)validateMenuItem:(NSMenuItem *)i { return [self validateUserInterfaceItem:i]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+  if (i.action == @selector(toggleRemember:)) i.state = [[grid act:@{@"do" : @"remembers"}][@"on"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+  return [self validateUserInterfaceItem:i];
+}
 
 - (void)sortBy:(NSMenuItem *)i {
   NSArray *w = i.representedObject;
@@ -495,6 +499,19 @@ static NSTextField *small_label(void) {
 - (void)showHistory:(id)sender { vf_send_event(VF_EV_HISTORY, 0); }
 - (void)showWatchLater:(id)sender { vf_send_event(VF_EV_WATCH_LATER, 0); }
 - (void)showFeed:(id)sender { vf_send_event(VF_EV_FEED, 0); }
+- (void)showWatched:(id)sender { vf_send_command(@"watched"); }
+- (void)toggleRemember:(id)sender { vf_send_command(@"set:remember_watched=toggle"); }
+- (void)clearWatched:(id)sender {
+  vf_window_show(NULL);
+  NSAlert *a = [NSAlert new];
+  a.messageText = @"Clear the watched list?";
+  a.informativeText = @"It is deleted from this Mac and cannot be brought back. Every video then starts at its beginning.";
+  [a addButtonWithTitle:@"Clear List"];
+  [a addButtonWithTitle:@"Cancel"];
+  [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+    if (r == NSAlertFirstButtonReturn) vf_send_command(@"watched:clear");
+  }];
+}
 @end
 
 // ---- For Rust (ffi.rs)
@@ -524,11 +541,15 @@ void vf_library_enable(void) {
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
     NSInteger at = vf_signin_offered ? 4 : 3;  // after About, Search, Sign In and their separator
     add_item(app, at++, @"New Videos", @selector(showFeed:), @"n", cmd);
+    add_item(app, at++, @"Watched", @selector(showWatched:), @"y", cmd);
     if (vf_signin_offered) {
-      add_item(app, at++, @"History (signed in)", @selector(showHistory:), @"y", cmd);
+      add_item(app, at++, @"History (signed in)", @selector(showHistory:), @"y", cmd | NSEventModifierFlagShift);
       add_item(app, at++, @"Watch Later (signed in)", @selector(showWatchLater:), @"l", cmd);
     }
     [app insertItem:vf_menu_item(@"Clear Table Cache", @"cache:clear") atIndex:at++];  // the fetched details (cache.rs)
+    [app insertItem:NSMenuItem.separatorItem atIndex:at++];
+    add_item(app, at++, @"Remember Watched Videos", @selector(toggleRemember:), @"", 0);
+    add_item(app, at++, @"Clear Watched List\u2026", @selector(clearWatched:), @"", 0);
     [app insertItem:NSMenuItem.separatorItem atIndex:at];
     NSMenu *t = [[NSMenu alloc] initWithTitle:@"Table"];
     add_item(t, 0, @"Filter\u2026", @selector(focusFilter:), @"f", cmd | NSEventModifierFlagOption);

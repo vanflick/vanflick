@@ -1,6 +1,6 @@
 # The table
 
-The window lists search results, New Videos and, with sign-in on, History and Watch Later as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
+The window lists search results, New Videos, Watched and, with sign-in on, History and Watch Later as a table you can sort, filter and copy like a spreadsheet. This page describes the window's table first, then the data behind it: the rows, how their details are fetched, the filter language, sorting, the control protocol, and the interface between the two.
 
 ## In the window
 
@@ -16,7 +16,7 @@ The window lists search results, New Videos and, with sign-in on, History and Wa
 - **Cells without a value:** `…` is still loading, `?` is not known (the fetching stopped, this request failed, or the answer does not say it, as with the language), `—` is not available (YouTube gives no such value, such as hidden likes).
 - **Under the table:** how many rows match among the loaded results, how many details are still to come, and why the fetching stopped if it did, with a button to start it again.
 
-## The four lists
+## The lists
 
 They are one table, with the same sorting, filter bar, header menus, copying, saved views, detail fetching, footer, keyboard and VoiceOver text. What differs:
 
@@ -24,6 +24,7 @@ They are one table, with the same sorting, filter bar, header menus, copying, sa
 | -------------- | ------------------------------- | ------------------------------------------------------------ |
 | Search results | YouTube's ranking               | #, Title, Channel, Length, Language, Views, Published, Likes |
 | New Videos     | newest first, over all channels | Title, Channel, Published, Length, Language, Views, Likes    |
+| Watched        | last watched first              | Title, Channel, Length, Stopped at, % Watched, Last watched, Language |
 | History        | last watched first              | #, Title, Channel, Length, Language, Published, Views        |
 | Watch Later    | the playlist's order            | #, Title, Channel, Length, Language, Published, Views        |
 
@@ -31,7 +32,8 @@ They are one table, with the same sorting, filter bar, header menus, copying, sa
 - **What could not be loaded is said.** When some channels fail, the rows of the others are listed and the line under the table says "2 of 5 channels could not be loaded". When all fail, the last good list stays or comes back, and the window says "New videos could not be loaded", why, and when it asks again ([feed.md](feed.md)). "No new videos" means that every channel was read and has none; `feed` gives each channel's own error. History and Watch Later say an expired sign-in the same way: yt-dlp only warns of it and then lists nothing.
 - **A video is listed once.** One that the history has twice stands where it was watched last.
 - **Only a search is sent to YouTube.** "Search YouTube with These Limits" takes the search's own filter and sort, also from the command line while another list is shown: a filter typed for the history stays on this Mac.
-- **Opening a row** plays the video with that row's id, whatever is listed by the time it starts.
+- **Opening a row** plays the video with that row's id, whatever is listed by the time it starts, from where it was stopped the last time ([watched.md](watched.md)).
+- **Watched** is VanFlick's own list. Nothing is asked of YouTube for its rows: their details come from the cache only.
 
 **The account and the details.** yt-dlp lists History and Watch Later with the sign-in cookie; the cookie goes nowhere else. Their rows' details are asked for as any other list's: signed out, from the video id alone, within the same budget, stopped by the same refusal. Private videos therefore show "not available". The details are cached for all four lists alike, keyed by video id, because an entry does not say which list it came from: the cache has no column for it, and a video found by a search leaves the same entry. When sign-in is on, what yt-dlp says about a played video goes into its row but not into the cache, since a signed-in answer can describe a private video. The log does not name the video at which fetching stopped.
 
@@ -58,6 +60,7 @@ A field gets its value from one of these sources:
 - **social:** InnerTube `next`. Gives the comment count and the channel's subscribers, both rounded as YouTube shows them. Fetched only while a column, the filter or the sort uses them. A channel's subscribers are kept per channel, so other videos of that channel need no request for them. The same answer says whether the channel is verified, which is fetched only for rows whose list does not say (Shorts, the feed) and only while the verified field is used.
 - **streams:** InnerTube `player`, IOS client, metadata only. Gives the caption languages, the highest resolution, frame rate and the codecs, and the language of the sound with the number of dubs (see "Language" below). Fetched only while used, which the language column, shown at first, is.
 - **computed:** views per day and likes per 100 views.
+- **watched:** the watched list on this Mac, for every kind of list. A video that was never watched here has empty cells.
 
 The title column shows the original title once the details are fetched, and the title as listed (which YouTube may have translated) until then. The listed title, when it differs, is the optional column `title_search`.
 
@@ -171,6 +174,7 @@ While the table is sorted or filtered, scrolling to the end no longer loads the 
 | `copy`  | `vanflick copy --ids a,b \| --selected \| --all`                                                                                     | Rows as tab-separated text with a header line, which Excel and Numbers paste as cells.                                                                                              |
 | `enrich` | `vanflick enrich [start\|stop\|status]` | The fetcher's progress; start (also after a refusal), stop. |
 | `cache` | `vanflick cache [status\|clear]` | The cache's size; clear it. |
+| `watched` | `vanflick watched [--show]`, `watched remove <id>…`, `watched clear` | The watched list ([watched.md](watched.md)). |
 | `view` | `vanflick view save\|load\|delete <name>`, `view list`, `view export <name>` | Saved views. |
 | `search` | `vanflick search <link or ID>` | Lists that video, on top and selected ([docs/search.md](search.md)). |
 | `search` | `vanflick search <query> --youtube-filter` | A search with YouTube's own limits taken from the filter. |

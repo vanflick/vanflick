@@ -127,7 +127,7 @@ fn audio_language_method(status: Value) -> Value {
 
 /// The playback options (options.rs): `status.options`, and the params of `options`.
 fn options_schema() -> Value {
-    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top and jump_step_s apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
+    json!({"type": "object", "description": "Playback options, set from the Playback menu, the video's context menu, the options method or the CLI, and remembered in the app's state file (state.json in its data folder; never the settings folder). Volume, mute, keep_on_top, jump_step_s and remember_watched apply at once; the others pick the video's streams again from those the extractor listed (no new request to YouTube) and restart it at its position, or apply to the next video when none is loaded. docs/playback-options.md says what each one costs.",
         "properties": {
             "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}], "description": "Highest video height; auto: player.max_height from the settings. Also accepted as \"720\" or \"720p\"."},
             "fps": {"oneOf": [{"const": "auto"}, {"const": 30}], "description": "Highest frame rate; auto: whatever the video has (up to 60)."},
@@ -139,6 +139,7 @@ fn options_schema() -> Value {
             "volume": {"type": "number", "minimum": 0, "maximum": 1},
             "mute": {"type": "boolean"},
             "jump_step_s": {"enum": [2, 5, 10, 15, 30, 60, 300], "description": "Seconds of one jump with [ or ] (the jump method). From the next video on it also says how much is kept loaded: three jumps ahead and back, at least 60 s and 30 s (docs/jumps.md)."},
+            "remember_watched": {"type": "boolean", "description": "Put what is played into the watched list (docs/watched.md). false: nothing new is remembered; the list stays as it is."},
             "keep_on_top": {"type": "boolean", "description": "The video window above all others, on every desktop and over other apps' full-screen windows, also while another app is used; the results window stays an ordinary one (docs/windows.md)."}}})
 }
 
@@ -156,15 +157,15 @@ fn yt_dlp_schema() -> Value {
 
 /// The `options` method (its own value: inside `schema` it would pass the json! macro's recursion limit).
 fn options_method() -> Value {
-    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, and keeping the video window on top of all others. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
-             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--reset]",
+    json!({"name": "options", "summary": "Show or set the playback options (the Playback menu's): quality and frame-rate caps, codec, audio only, buffer, hardware decoding, speed, volume, mute, the step of a jump, keeping the video window on top of all others, and remembering what is watched. Applied to the loaded video at once where possible, else to the next one; remembered in the app's state. With no params it changes nothing and returns status (status.options).",
+             "cli": "options [--quality auto|2160|1440|1080|720|480|360] [--fps auto|30] [--codec auto|av1|vp9|h264] [--audio-only on|off] [--buffer small|normal|large] [--hw-decode on|off] [--speed <0.25..4>] [--volume <0..1>] [--mute|--unmute] [--keep-on-top on|off] [--jump-step 2|5|10|15|30|60|300] [--remember-watched on|off] [--reset]",
              "params": {"type": "object", "additionalProperties": false, "properties": {
                 "quality": {"oneOf": [{"const": "auto"}, {"enum": [2160, 1440, 1080, 720, 480, 360]}]},
                 "fps": {"oneOf": [{"const": "auto"}, {"const": 30}]},
                 "codec": {"enum": ["auto", "av1", "vp9", "h264"]},
                 "audio_only": {"type": "boolean"}, "buffer": {"enum": ["small", "normal", "large"]}, "hw_decode": {"type": "boolean"},
                 "speed": {"type": "number", "minimum": 0.25, "maximum": 4}, "volume": {"type": "number", "minimum": 0, "maximum": 1}, "mute": {"type": "boolean"},
-                "keep_on_top": {"type": "boolean"}, "jump_step_s": {"enum": [2, 5, 10, 15, 30, 60, 300]},
+                "keep_on_top": {"type": "boolean"}, "remember_watched": {"type": "boolean"}, "jump_step_s": {"enum": [2, 5, 10, 15, 30, 60, 300]},
                 "reset": {"type": "boolean", "description": "Back to the defaults from the settings (applied like any other change)."}}},
              "result": {"description": "status, with changed (the options that changed), applied (each changed option: now or next video) and saved (written to the state file)."}})
 }
@@ -172,7 +173,7 @@ fn options_method() -> Value {
 /// The window's table: how it is set up (`table`).
 fn table_state_schema() -> Value {
     json!({"type": "object", "properties": {
-        "list": {"type": ["object", "null"], "description": "What the table lists: {list: search, query}, {list: feed}, {list: history} or {list: watch_later}; null before the first list."},
+        "list": {"type": ["object", "null"], "description": "What the table lists: {list: search, query}, {list: feed}, {list: watched}, {list: history} or {list: watch_later}; null before the first list."},
         "columns": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "title": {"type": "string"}, "width": {"type": "integer"}}}},
         "sort": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}}},
         "filter": {"type": "string"},
@@ -181,7 +182,7 @@ fn table_state_schema() -> Value {
         "playing": {"type": ["string", "null"], "description": "The id of the video in the video window, whose row is marked in whichever list has it; null when none is loaded, it could not be played, or it is not a YouTube video."},
         "summary": summary_schema(),
         "window": {"type": "object", "description": "What the window says under and beside the table: summary, filter_notice (says so while a filter set before this list hides rows of it, else empty), out_of_order, named (after a search for a video's link or ID: where it starts, what YouTube says against playing it, or why an ID gave no video; else null), missing (what of the list could not be loaded, such as \"2 of 5 channels could not be loaded\", else null), details (the fetcher's progress, or why it stopped), details_stopped, paging (loading, a page that failed, the end, the limit of 500, or how many a list without further pages was asked for), more (another page can be loaded: search with more), loading, loads_by_scrolling (only in YouTube's order: not while sorted or filtered, nor after a page that failed) and youtube_limits (after a search with youtube_filter: what YouTube was asked for and what is applied here only)."},
-        "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed), on_demand, shown (in a new search table), description."}}})
+        "fields": {"type": "array", "description": "Every field a row has: name, aliases (the filter accepts them too), title (the column's), kind (text, count, number, date, seconds, bool, list, language), source (search, details, social, streams, computed, watched), on_demand, shown (in a new search table), description."}}})
 }
 
 fn summary_schema() -> Value {
@@ -191,10 +192,10 @@ fn summary_schema() -> Value {
 }
 
 fn table_method() -> Value {
-    json!({"name": "table", "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. Each kind of list (search, new videos, history, Watch Later) has its own columns, sort and filter, remembered when the app quits; this shows and sets those of the listed one. With no params it changes nothing.",
+    json!({"name": "table", "summary": "Show or set up the window's table: columns, sort and filter (docs/table.md). Sorting and filtering are local and instant; the shown order is then held until the next change or resort, so rows never move by themselves. Each kind of list (search, new videos, watched, history, Watch Later) has its own columns, sort and filter, remembered when the app quits; this shows and sets those of the listed one. With no params it changes nothing.",
         "cli": "table [--sort <field,-field,...>] [--filter <text>] [--columns default|<field,field:width,...>] [--resort] [--reset] [--visible <first>-<last>] [--select <id,...>]",
         "params": {"type": "object", "additionalProperties": false, "properties": {
-            "sort": {"type": "array", "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order: the list's own (newest first for new videos, last watched first for the history, the playlist's for Watch Later).", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}, "required": ["field"]}]}},
+            "sort": {"type": "array", "description": "Sort keys, the first decides: field names (a leading - sorts descending) or {field, descending}. Ties keep YouTube's order; unknown values go last either way; text sorts in this Mac's language order. [] is YouTube's order: the list's own (newest first for new videos, last watched first for the watched list and the history, the playlist's for Watch Later).", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "descending": {"type": "boolean"}}, "required": ["field"]}]}},
             "filter": {"type": "string", "description": "The filter line (filter.rs): space AND, | OR (binds before AND), ! NOT, \"phrases\", field:value, field>v, field:a..b, units by field (length:>20m, views>1m, published:7days), field:unknown, is:short, has:captions. A parse error says where, and changes nothing."},
             "columns": {"type": "array", "description": "The shown columns in order: field names or {field, width}. [] is the listed kind's default columns.", "items": {"oneOf": [{"type": "string"}, {"type": "object", "properties": {"field": {"type": "string"}, "width": {"type": "integer"}}, "required": ["field"]}]}},
             "resort": {"type": "boolean", "description": "Work the shown order out again from the filter and the sort (the Re-sort button)."},
@@ -253,6 +254,23 @@ fn cache_method() -> Value {
         "result": {"type": "object", "properties": {"path": {"type": "string"}, "videos": {"type": "integer"}, "channels": {"type": "integer"}, "bytes": {"type": "integer"}, "keep_days": {"type": "integer"}}}})
 }
 
+fn watched_method() -> Value {
+    json!({"name": "watched", "summary": "The watched list: the videos played in this app, last watched first, with where each stopped (docs/watched.md). It is kept on this Mac only and is not YouTube's history. A video is in it once it has played for 10 seconds or to its end. list gives entries (and lists them in the window with show), remove takes some out, clear deletes the whole list for good.",
+        "cli": "watched [list] [--limit <n>] [--offset <n>] [--show] | watched remove <id or link>... | watched clear",
+        "params": {"type": "object", "additionalProperties": false, "properties": {
+            "action": {"enum": ["list", "remove", "clear"], "default": "list"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Entries to give: 100 without it, 500 with show."},
+            "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Entries to skip, the last watched first."},
+            "show": {"type": "boolean", "default": false, "description": "Also list them in the app's window and bring it forward."},
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "For remove: video ids or links."}}},
+        "result": {"type": "object", "required": ["remembers"], "properties": {
+            "videos": {"type": "array", "items": crate::rows::row_schema(Some(&crate::watched::answer_fields()))},
+            "total": {"type": "integer", "description": "Entries in the whole list."},
+            "removed": {"type": "integer", "description": "After remove and clear: how many entries there were."},
+            "remembers": {"type": "boolean", "description": "Whether what is played now goes into the list (options.remember_watched)."},
+            "keep_days": {"type": ["integer", "null"], "description": "Entries older than this many days are removed (watched.keep_days); null: none is."}}}})
+}
+
 fn view_method() -> Value {
     json!({"name": "view", "summary": "Saved views: the table's columns, sort and filter under a name, saved into the app's data folder (views/<name>.json). load applies one (looked for in the data folder, then the settings folder's views.d/); list gives both folders' views with their source; delete removes one from the data folder. The command view export copies one into the settings folder.",
         "cli": "view (save <name> | load <name> | list | delete <name>)",
@@ -273,11 +291,12 @@ pub fn schema() -> Value {
         "app": {"display_name": crate::brand::DISPLAY_NAME, "command": crate::brand::COMMAND, "bundle_id": crate::brand::BUNDLE_ID},
         "methods": [
             {"name": "play", "summary": "Play a YouTube video (resolved by the extractor), a plain http(s) media address, or a local file. It plays in a window of its own, which opens beside the results or keeps its place when a video is playing already (the new one replaces it); the results window stays as it is.",
-             "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--mute] [--no-wait]",
+             "cli": "play <url> [--codec auto|vp9|h264|av1] [--start <seconds>] [--resume] [--mute] [--no-wait]",
              "params": {"type": "object", "required": ["url"], "additionalProperties": false, "properties": {
                 "url": {"type": "string", "description": "A YouTube link (https://www.youtube.com/watch?v=...), a plain http(s) media address, or an absolute path or file:// URI of a local file."},
                 "codec": {"enum": ["auto", "vp9", "h264", "av1"], "default": "auto", "description": "auto: the first codec in settings that this Mac decodes in hardware."},
                 "start_s": {"type": "number", "minimum": 0, "description": "Without it, a YouTube link's own start time (t=90, t=1m30s, start=90) counts."},
+                "resume": {"type": "boolean", "default": false, "description": "Go on where the watched list says that this video was stopped, as a double-click in the window does, unless start_s or the link names a start. One that was seen to the end, or stopped in its first 10 seconds, starts at the beginning."},
                 "mute": {"type": "boolean", "description": "Mute this video only. The app's own mute (the volume method, or player.mute in the settings) is not changed, so the next video plays with it."}}},
              "result": status.clone()},
             {"name": "search", "summary": "Search YouTube, one page of about 20 videos per request (YouTube's own search API through curl; the extractor only if that answer cannot be read). Continue with the answer's next as cursor, or with more for the window's list. Runs while a video plays too (one request at a time, at background priority); only the extractor's search is refused then, with the reason. The query may be a video's link or its bare ID: see query.",
@@ -378,6 +397,8 @@ pub fn schema() -> Value {
         m.insert(at, audio_language_method(status.clone()));
         let at = m.iter().position(|x| x["name"] == "seek").map_or(m.len(), |i| i + 1);
         m.insert(at, jump_method(status));
+        let at = m.iter().position(|x| x["name"] == "history").unwrap_or(m.len());
+        m.insert(at, watched_method());
     }
     v
 }
