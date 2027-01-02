@@ -116,10 +116,7 @@ for (const [cmd, title] of [
 ] as const) {
   extractor('{"entries":[]}', EXPIRED, 0);
   await app.cli(cmd, "--show");
-  await says_(
-    `${cmd}: an expired sign-in is said`,
-    `${title} could not be loaded: the stored YouTube sign-in is no longer`,
-  );
+  await says_(`${cmd}: an expired sign-in is said`, `${title} could not be loaded: your YouTube sign-in has expired`);
   await silent("and not as an empty list", "Nothing here");
   extractor("", "ERROR: [youtube:tab] x: Unable to download API page: Could not resolve host", 1);
   await app.cli(cmd, "--show");
@@ -130,7 +127,7 @@ for (const [cmd, title] of [
   await shot(`44-${cmd}-failed`);
   extractor(one, EXPIRED, 0);
   await app.cli(cmd, "--show");
-  await says_(`${cmd}: a list with a warning says so`, "This list may be incomplete: the stored YouTube sign-in");
+  await says_(`${cmd}: a list with a warning says so`, "This list may be incomplete: your YouTube sign-in");
   check("with its row", (await views()).rows === 1);
   extractor('{"entries":[]}', "WARNING: Your yt-dlp version (2026.01.01) is older than 90 days!", 0);
   await app.cli(cmd, "--show");
